@@ -32,7 +32,9 @@ compiled in and exits with code 1. No ratatui/crossterm code is linked.
 
 - Interactive stdin and stdout. In a pipe, CI job, or redirected output,
   `aliasmgr tui` fails immediately with a clear message and exit code 1 instead
-  of blocking or emitting escape sequences.
+  of blocking or emitting escape sequences. That rejection message follows the
+  shared language mode read permissively from the config root (Chinese or
+  English), matching the CLI's localized error prefix.
 - Usable from 80x24. At 120 columns or more the browser shows the alias list
   and the detail pane side by side; 80–119 columns use a single pane where
   `Enter` opens detail, `Tab`/`Shift+Tab` switch focus, and `Esc` goes back.
@@ -312,7 +314,7 @@ vice versa.
 - The footer is a grouped key bar: navigation (`Up/Down`, `Enter`, `/`),
   edit/actions (`n` new, `e` edit, `r` rename, `Space` on/off, `d` delete),
   sync/view (`s` sync, `p` preview, `D` doctor), configuration (`I` import,
-  `X` export, `S` settings, `R` refresh) and help/quit (`?` help, `L` lang,
+  `X` export, `S` settings, `L` lang, `R` refresh) and help/quit (`?` help,
   `q` quit). Shortcuts render in the primary accent + bold and labels in a
   neutral/dim style, so they remain distinguishable without colour. A dim `│`
   separates groups only; hints inside a group use `·` (or spaces), never a
@@ -322,10 +324,11 @@ vice versa.
   settings screen, Import/Export and the Shell setup screen (standalone
   `doctor` and embedded).
 - The key bar adapts to width. Hints wrap as whole tokens (never a truncated
-  `d ...` or `…`); at 80x24 the lowest-priority group is dropped whole (for
-  Browse, the configuration group) so the primary groups fit in at most two
-  key lines, while 120x40 shows every group. The status line remains visible at
-  both 80x24 and 120x40.
+  `d ...` or `…`); at 80x24 the lowest-priority group is dropped whole in both
+  languages (for Browse, the configuration group including `I`/`X`/`S`/`L`/`R`)
+  so navigation, edit/actions, sync/view (`s`/`p`/`D`) and help/quit (`?`/`q`)
+  all stay visible in at most two key lines, while 120x40 shows every group.
+  The status line remains visible at both 80x24 and 120x40.
 - `ALIASMGR_TUI_ASCII=1` (or `TERM=dumb`) uses `+ - |` borders and replaces the
   group/item separators with `|` and `-`; `...` replaces `…`. It changes glyphs
   only and does not disable colour; combine it with `NO_COLOR` or `TERM=dumb`
@@ -450,7 +453,10 @@ the next sync emits the cleanup block, matching `aliasmgr rename`.
 Shell, stable code, message, action and detail. Findings are localized in the
 TUI by their stable `code` in both language packs (en/zh) with the core message
 and action kept only as a fallback for an unknown code, so the English TUI
-never shows raw Chinese core findings; core/CLI behavior is unchanged. `s`
+never shows raw Chinese core findings; core/CLI behavior is unchanged. The two
+`stale` remedies are pinned by `aliasmgr_core::doctor::STALE_ACTION_SYNC` and
+`STALE_ACTION_MANUAL`, the documented cross-crate contract used by the TUI
+localizer (an unknown future remedy falls back to the raw core text). `s`
 starts a sync (the actionable fix for stale/missing generated files); `r`
 rescans. To enable a Shell or install/repair a loader, use the
 first-run/settings shell panel; the advanced uninstall action remains

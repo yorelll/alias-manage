@@ -1578,6 +1578,26 @@ export function shouldAdoptExternalSettings(
   return true;
 }
 
+export type ExternalLanguageDecision = "apply" | "defer" | "ignore";
+
+/**
+ * Decides how App handles an external `config_get` language snapshot. While
+ * the Settings editor is clean the snapshot applies. While dirty (including a
+ * busy action reported as dirty by SettingsPanel), compare against the
+ * persisted baseline language from `loaded`, never the live UI language: the
+ * live value may hold an unsaved draft, so an unchanged external language must
+ * be ignored and a changed one deferred until the draft is saved/discarded and
+ * the shared config is re-read.
+ */
+export function decideExternalLanguage(
+  settingsDirty: boolean,
+  externalLanguage: Language,
+  baselineLanguage: Language,
+): ExternalLanguageDecision {
+  if (!settingsDirty) return "apply";
+  return externalLanguage === baselineLanguage ? "ignore" : "defer";
+}
+
 export interface UninstallRiskSummary {
   kept: string[];
   removed: string[];

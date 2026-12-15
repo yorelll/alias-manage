@@ -25,8 +25,20 @@ const KNOWN_SHELLS: [ShellKind; 4] = [
     ShellKind::PowerShell7,
 ];
 
-/// One diagnostic finding. `code` is stable and localized by the GUI; messages
-/// stay in the backend for the CLI and unknown-code fallbacks.
+/// Action text for a `stale` finding whose shell is still referenced by
+/// aliases or tombstones. Part of the cross-crate localization contract: the
+/// TUI matches this text when localizing by stable finding code.
+pub const STALE_ACTION_SYNC: &str = "执行同步";
+
+/// Action text for a `stale` finding whose shell has no alias/tombstone and
+/// therefore can only be fixed by manually removing the leftover file. Part of
+/// the same cross-crate localization contract as [`STALE_ACTION_SYNC`].
+pub const STALE_ACTION_MANUAL: &str =
+    "该 Shell 已无别名；请手动删除对应生成文件，或创建别名后重新同步";
+
+/// One diagnostic finding. `code` is stable and localized by the GUI/TUI;
+/// messages stay in the backend for the CLI and unknown-code fallbacks, and
+/// stale actions are pinned by [`STALE_ACTION_SYNC`] / [`STALE_ACTION_MANUAL`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorFinding {
     pub shell: Option<ShellKind>,
@@ -363,9 +375,9 @@ pub fn diagnose(
         // leftover file or a shell_state-only shell cannot be cleared by it,
         // so point at the manual remedy instead of an ineffective sync action.
         value.action = Some(if referenced_shells.contains(&shell) {
-            "执行同步".into()
+            STALE_ACTION_SYNC.into()
         } else {
-            "该 Shell 已无别名；请手动删除对应生成文件，或创建别名后重新同步".into()
+            STALE_ACTION_MANUAL.into()
         });
         value.detail = Some(detail);
         findings.push(value);
@@ -530,5 +542,15 @@ mod tests {
             "marker errors must have their own headline: {findings:?}"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stale_action_constants_are_the_pinned_cross_crate_contract() {
+        assert_eq!(STALE_ACTION_SYNC, "执行同步");
+        assert_eq!(
+            STALE_ACTION_MANUAL,
+            "该 Shell 已无别名；请手动删除对应生成文件，或创建别名后重新同步"
+        );
+        assert!(STALE_ACTION_MANUAL.contains("删除"));
     }
 }

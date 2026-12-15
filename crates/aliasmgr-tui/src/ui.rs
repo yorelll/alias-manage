@@ -2094,6 +2094,7 @@ fn footer_groups(app: &App) -> Vec<Group> {
                     hint(language, "I", Key::KeyImport),
                     hint(language, "X", Key::KeyExport),
                     hint(language, "S", Key::KeySettings),
+                    hint(language, "L", Key::KeyLanguage),
                     hint(language, "R", Key::KeyRefresh),
                 ],
             ),
@@ -2101,7 +2102,6 @@ fn footer_groups(app: &App) -> Vec<Group> {
                 99,
                 vec![
                     hint(language, "?", Key::KeyHelp),
-                    hint(language, "L", Key::KeyLanguage),
                     hint(language, "q", Key::KeyQuit),
                 ],
             ),
@@ -4418,8 +4418,8 @@ mod tests {
         assert_eq!(keys(&groups[1]), vec!["n", "e", "r", "Space", "d"]);
         assert!(groups[1].hints.last().unwrap().destructive);
         assert_eq!(keys(&groups[2]), vec!["s", "p", "D"]);
-        assert_eq!(keys(&groups[3]), vec!["I", "X", "S", "R"]);
-        assert_eq!(keys(&groups[4]), vec!["?", "L", "q"]);
+        assert_eq!(keys(&groups[3]), vec!["I", "X", "S", "L", "R"]);
+        assert_eq!(keys(&groups[4]), vec!["?", "q"]);
 
         // 120 columns keeps every group; labels use `·` inside a group and
         // `│` only between groups (never between every command).
@@ -4457,13 +4457,33 @@ mod tests {
             assert!(!line.contains('…') && !line.contains("..."));
         }
 
-        // 80 columns drops the low-priority config group whole; never truncates.
+        // 80 columns drops the low-priority config group whole (including the
+        // language hint), keeps the essential sync/view group, and never
+        // truncates a token.
         let narrow = keybar::render_groups(Theme::mono(), &groups, 80, 2);
         assert!(narrow.len() <= 2, "{:?}", keybar::plain_text(&narrow));
         let narrow_text = keybar::plain_text(&narrow).join("\n");
-        assert!(narrow_text.contains("d delete (!)"), "{narrow_text}");
-        assert!(narrow_text.contains("q quit"), "{narrow_text}");
-        for token in ["I import", "X export", "S settings", "R refresh"] {
+        for token in [
+            "Up/Down move",
+            "Enter detail",
+            "/ search",
+            "n new",
+            "e edit",
+            "r rename",
+            "Space on/off",
+            "d delete (!)",
+            "s sync",
+            "p preview",
+            "D doctor",
+            "? help",
+            "q quit",
+        ] {
+            assert!(
+                narrow_text.contains(token),
+                "essential token {token} must stay visible at 80x24: {narrow_text}"
+            );
+        }
+        for token in ["I import", "X export", "S settings", "L lang", "R refresh"] {
             assert!(
                 !narrow_text.contains(token),
                 "config group must be dropped whole, found {token}: {narrow_text}"
@@ -4485,6 +4505,49 @@ mod tests {
         }
         drop(app);
         let _ = std::fs::remove_dir_all(root);
+
+        // Chinese keeps the same group retention/removal rules at 80x24.
+        let (zh_root, mut zh_app) = test_app_zh("footer-groups-zh");
+        seed(&zh_app, "gs", "tool");
+        zh_app.reload();
+        let zh_groups = footer_groups(&zh_app);
+        assert_eq!(keys(&zh_groups[3]), vec!["I", "X", "S", "L", "R"]);
+        assert_eq!(keys(&zh_groups[4]), vec!["?", "q"]);
+        let zh_narrow = keybar::render_groups(Theme::mono(), &zh_groups, 80, 2);
+        assert!(zh_narrow.len() <= 2, "{:?}", keybar::plain_text(&zh_narrow));
+        let zh_text = keybar::plain_text(&zh_narrow).join("\n");
+        for token in [
+            "Up/Down 移动",
+            "Enter 详情",
+            "/ 搜索",
+            "n 新建",
+            "e 编辑",
+            "r 重命名",
+            "Space 启停",
+            "d 删除 (!)",
+            "s 同步",
+            "p 预览",
+            "D 诊断",
+            "? 帮助",
+            "q 退出",
+        ] {
+            assert!(
+                zh_text.contains(token),
+                "essential zh token {token} must stay visible at 80x24: {zh_text}"
+            );
+        }
+        for token in ["I 导入", "X 导出", "S 设置", "L 语言", "R 刷新"] {
+            assert!(
+                !zh_text.contains(token),
+                "zh config group must be dropped whole, found {token}: {zh_text}"
+            );
+        }
+        for line in keybar::plain_text(&zh_narrow) {
+            assert!(text::display_width(&line) <= 80, "{line}");
+            assert!(!line.contains('…') && !line.contains("..."));
+        }
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
     }
 
     #[test]
@@ -5146,14 +5209,38 @@ mod tests {
         assert!(matches!(app.screen, Screen::Settings(_)));
         let settings = render_string(&mut app, 120, 40);
         assert!(settings.contains("Settings [field:"), "{settings}");
+        // Opening Settings after an external language change resets the old
+        // Chinese status to the new language's localized Ready line.
+        assert!(
+            settings.contains("[info] Ready. Press ? for help."),
+            "{settings}"
+        );
+        assert!(!settings.contains("就绪"), "{settings}");
 
-        // Next startup reads the same persisted mode.
+        // Reverse direction: Chinese was written externally while Settings was
+        // clean; opening Settings resets the English Ready status too.
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert!(matches!(app.screen, Screen::Browse));
+        let mut config = paths.load_config().unwrap();
+        config.runtime.language = "zh".into();
+        config.save(&paths).unwrap();
+        press(&mut app, crossterm::event::KeyCode::Char('S'));
+        assert_eq!(app.lang, crate::i18n::Language::Zh);
+        let settings_zh = render_string(&mut app, 120, 40);
+        assert!(
+            settings_zh.contains("[info] 就绪。按 ? 查看帮助。"),
+            "{settings_zh}"
+        );
+        assert!(
+            !settings_zh.contains("Ready. Press ? for help."),
+            "{settings_zh}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Next startup reads the same persisted Chinese mode.
         drop(app);
-        aliasmgr_core::config::AppConfig::default()
-            .save(&paths)
-            .unwrap();
         let reopened = App::new(root.clone()).unwrap();
-        assert_eq!(reopened.lang, crate::i18n::Language::En);
+        assert_eq!(reopened.lang, crate::i18n::Language::Zh);
         drop(reopened);
         let _ = std::fs::remove_dir_all(root);
     }

@@ -20,6 +20,7 @@ import {
   createAliasPayload,
   aliasFiltersActive,
   clearAliasFilters,
+  decideExternalLanguage,
   mergeEditedAlias,
   nextDataVersion,
   normalizeDeleteAliasResult,
@@ -349,8 +350,9 @@ export function App() {
   const [dataVersion, setDataVersion] = useState(0);
   const [language, setLanguage] = useState<Language>(DEFAULT_LANGUAGE);
   const languageRef = useRef<Language>(DEFAULT_LANGUAGE);
+  const baselineLanguageRef = useRef<Language>(DEFAULT_LANGUAGE);
   const settingsDirtyRef = useRef(false);
-  const pendingLanguageRef = useRef<Language | null>(null);
+  const deferredExternalConfigRef = useRef(false);
   const [pendingExternalLanguage, setPendingExternalLanguage] = useState<Language | null>(null);
   const [externalSettings, setExternalSettings] = useState<Settings | null>(null);
   const [externalRefreshToken, setExternalRefreshToken] = useState(0);
@@ -405,16 +407,13 @@ export function App() {
   }, [language]);
 
   useEffect(() => {
-    pendingLanguageRef.current = pendingExternalLanguage;
-  }, [pendingExternalLanguage]);
-
-  useEffect(() => {
     let cancelled = false;
     // Default stays English when config cannot be read.
     tauriInvoke("config_get")
       .then((value) => {
         if (!cancelled) {
           const loaded = normalizeSettings(value as Settings);
+          baselineLanguageRef.current = loaded.language;
           languageRef.current = loaded.language;
           setExternalSettings(loaded);
           setLanguage(normalizeSettings(value as Settings).language);
@@ -425,17 +424,33 @@ export function App() {
   }, []);
 
   // Window focus / returning to the tab re-reads the shared language mode so a
-  // CLI/TUI change applies without a restart. A dirty Settings draft is never
-  // clobbered: the language update is deferred behind a notice until clean.
+  // CLI/TUI change applies without a restart. While Settings is dirty, compare
+  // the external snapshot against the persisted baseline (loaded Settings
+  // language), never the live UI language which may hold an unsaved draft: an
+  // unchanged external language is ignored, while a real external change is
+  // deferred and re-read once the draft is saved or discarded.
   const refreshSharedConfig = useCallback(async () => {
     try {
       const value = normalizeSettings(await tauriInvoke("config_get"));
-      if (settingsDirtyRef.current) {
-        if (value.language !== languageRef.current) {
-          setPendingExternalLanguage(value.language);
+      const decision = decideExternalLanguage(
+        settingsDirtyRef.current,
+        value.language,
+        baselineLanguageRef.current,
+      );
+      if (decision === "ignore") {
+        if (deferredExternalConfigRef.current) {
+          deferredExternalConfigRef.current = false;
+          setPendingExternalLanguage(null);
         }
         return;
       }
+      if (decision === "defer") {
+        deferredExternalConfigRef.current = true;
+        setPendingExternalLanguage(value.language);
+        return;
+      }
+      baselineLanguageRef.current = value.language;
+      deferredExternalConfigRef.current = false;
       languageRef.current = value.language;
       setPendingExternalLanguage(null);
       setLanguage(value.language);
@@ -461,10 +476,16 @@ export function App() {
 
   const handleSettingsDirtyChange = useCallback((dirty: boolean) => {
     settingsDirtyRef.current = dirty;
-    if (!dirty && pendingLanguageRef.current !== null) {
+    if (!dirty && deferredExternalConfigRef.current) {
+      // Always re-read the shared config on a clean transition when a deferred
+      // external snapshot exists (even if it matched the live UI draft).
       void refreshSharedConfig();
     }
   }, [refreshSharedConfig]);
+
+  const handleBaselineLanguageChange = useCallback((baseline: Language) => {
+    baselineLanguageRef.current = baseline;
+  }, []);
 
   useEffect(() => {
     if (page === "sync" && focusSyncAfterNavigation.current) {
@@ -569,6 +590,7 @@ export function App() {
                 externalRefreshToken={externalRefreshToken}
                 externalSettings={externalSettings}
                 onDirtyChange={handleSettingsDirtyChange}
+                onBaselineLanguageChange={handleBaselineLanguageChange}
               />
               <UninstallPanel onUninstalled={invalidateAliasData} />
             </div>

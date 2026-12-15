@@ -34,7 +34,11 @@ use std::{io::IsTerminal, path::PathBuf};
 /// path, including a panic.
 pub fn run(config_dir: Option<PathBuf>) -> Result<(), AliasError> {
     let root = AppPaths::discover(config_dir.as_deref()).root;
+    // Read the shared language permissively before the TTY check so a non-TTY
+    // rejection is localized in the same mode as the CLI/config.
+    let language = i18n::language_for_root(&root);
     terminal::check_interactive(
+        language,
         std::io::stdin().is_terminal(),
         std::io::stdout().is_terminal(),
     )?;

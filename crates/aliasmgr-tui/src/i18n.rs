@@ -6,7 +6,9 @@
 //! through this table so both packs stay complete and reviewable.
 
 use aliasmgr_core::{
-    config::normalize_language, doctor::DoctorFinding, shell_setup::ShellReadinessProblem,
+    config::normalize_language,
+    doctor::{DoctorFinding, STALE_ACTION_MANUAL, STALE_ACTION_SYNC},
+    shell_setup::ShellReadinessProblem,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -533,6 +535,7 @@ text_keys! {
 
     // ── App status / errors / logic messages ─────────────────────────
     UnsupportedLanguage => ("unsupported language: {}", "不支持的语言：{}"),
+    NonInteractiveTerminal => ("the TUI requires an interactive terminal (stdin and stdout must both be TTYs); use the non-interactive CLI commands instead", "TUI 需要交互式终端（stdin 和 stdout 都必须是 TTY）；请改用非交互 CLI 命令"),
     ErrSyncLockUnavailable => ("sync lock unavailable: {}", "同步锁不可用：{}"),
     ErrCannotInspectJournal => ("cannot inspect the journal: {}", "无法检查日志文件：{}"),
     RecoveredInterruptedSync => ("recovered an interrupted sync; verify with Doctor and sync again", "已恢复中断的同步；请用诊断（Doctor）验证并重新同步"),
@@ -860,6 +863,17 @@ text_keys! {
     SetupDoctorNoChanges => ("doctor: no changes", "doctor: 无变更"),
 }
 
+/// Reads `runtime.language` permissively from the shared config root before
+/// terminal setup (for example non-TTY startup errors), defaulting to English.
+pub fn language_for_root(root: &std::path::Path) -> Language {
+    aliasmgr_core::config::AppPaths {
+        root: root.to_path_buf(),
+    }
+    .load_config()
+    .map(|config| Language::from_config_value(&config.runtime.language))
+    .unwrap_or(Language::En)
+}
+
 /// Replaces positional `{}` placeholders in order. Missing arguments leave the
 /// placeholder visible instead of panicking.
 pub fn fill(template: &str, args: &[String]) -> String {
@@ -980,13 +994,13 @@ pub fn readiness_problem_message(language: Language, problem: &ShellReadinessPro
 pub fn doctor_action(language: Language, finding: &DoctorFinding) -> Option<String> {
     let core_action = finding.action.as_ref()?;
     if finding.code == "stale" {
-        // Core uses the first spelling for a syncable shell and a manual
-        // removal remedy for an orphan; preserve which remedy applies.
-        let syncable = core_action == "执行同步";
-        let key = if syncable {
-            Key::DoctorStaleActionSync
-        } else {
-            Key::DoctorStaleActionManual
+        // Cross-crate contract: core pins its two stale remedies as
+        // STALE_ACTION_SYNC / STALE_ACTION_MANUAL. Match both explicitly and
+        // fall back to the raw core text if a future remedy is added.
+        let key = match core_action.as_str() {
+            STALE_ACTION_SYNC => Key::DoctorStaleActionSync,
+            STALE_ACTION_MANUAL => Key::DoctorStaleActionManual,
+            other => return Some(other.to_string()),
         };
         return Some(key.text(language).to_string());
     }
@@ -1239,7 +1253,7 @@ mod tests {
             severity: "warning",
             code: "stale",
             message: "Shell Bash 生成文件过期".into(),
-            action: Some("该 Shell 已无别名；请手动删除对应生成文件，或创建别名后重新同步".into()),
+            action: Some(STALE_ACTION_MANUAL.into()),
             detail: None,
         };
         assert!(doctor_action(Language::En, &manual_stale)
@@ -1248,5 +1262,40 @@ mod tests {
         assert!(doctor_action(Language::Zh, &manual_stale)
             .unwrap()
             .contains("手动删除对应生成文件"));
+        let unknown_stale = DoctorFinding {
+            shell: Some(ShellKind::Bash),
+            severity: "warning",
+            code: "stale",
+            message: "Shell Bash 生成文件过期".into(),
+            action: Some("未来新增的 core 操作".into()),
+            detail: None,
+        };
+        assert_eq!(
+            doctor_action(Language::En, &unknown_stale).as_deref(),
+            Some("未来新增的 core 操作")
+        );
+        assert_eq!(STALE_ACTION_SYNC, "执行同步");
+    }
+
+    #[test]
+    fn language_for_root_reads_shared_config_permissively() {
+        let root = std::env::temp_dir().join(format!(
+            "aliasmgr-tui-i18n-root-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(language_for_root(&root), Language::En);
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut config = aliasmgr_core::config::AppConfig::default();
+        config.runtime.language = "zh".into();
+        config.save(&paths).unwrap();
+        assert_eq!(language_for_root(&root), Language::Zh);
+        std::fs::write(paths.config_file(), "not = [valid").unwrap();
+        assert_eq!(language_for_root(&root), Language::En);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

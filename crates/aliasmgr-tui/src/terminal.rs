@@ -1,6 +1,10 @@
 //! Terminal lifecycle: interactive check, raw mode/alternate screen, and a
 //! panic hook that restores the terminal even if a render panics.
 
+use crate::{
+    i18n::{Key, Language},
+    tr,
+};
 use aliasmgr_core::error::AliasError;
 use crossterm::{
     cursor::Show,
@@ -28,14 +32,16 @@ fn previous_hook() -> &'static Mutex<Option<Hook>> {
 
 /// A non-TTY invocation must fail clearly instead of blocking on crossterm or
 /// printing escape sequences into a pipe.
-pub fn check_interactive(stdin_tty: bool, stdout_tty: bool) -> Result<(), AliasError> {
+pub fn check_interactive(
+    language: Language,
+    stdin_tty: bool,
+    stdout_tty: bool,
+) -> Result<(), AliasError> {
     if stdin_tty && stdout_tty {
         Ok(())
     } else {
         Err(AliasError::Config(
-            "the TUI requires an interactive terminal (stdin and stdout must both be TTYs); \
-use the non-interactive CLI commands instead"
-                .to_string(),
+            tr!(language, Key::NonInteractiveTerminal).to_string(),
         ))
     }
 }
@@ -155,12 +161,16 @@ mod tests {
     static HOOK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn non_tty_is_rejected_with_an_actionable_error() {
+    fn non_tty_is_rejected_with_a_localized_actionable_error() {
         for (stdin, stdout) in [(false, true), (true, false), (false, false)] {
-            let error = check_interactive(stdin, stdout).unwrap_err();
-            assert!(error.to_string().contains("interactive terminal"));
+            let english = check_interactive(Language::En, stdin, stdout).unwrap_err();
+            assert!(english.to_string().contains("interactive terminal"));
+            let chinese = check_interactive(Language::Zh, stdin, stdout).unwrap_err();
+            assert!(chinese.to_string().contains("交互式终端"), "{chinese}");
+            assert!(!chinese.to_string().contains("interactive terminal"));
         }
-        assert!(check_interactive(true, true).is_ok());
+        assert!(check_interactive(Language::En, true, true).is_ok());
+        assert!(check_interactive(Language::Zh, true, true).is_ok());
     }
 
     #[test]

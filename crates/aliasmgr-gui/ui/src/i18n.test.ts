@@ -12,7 +12,7 @@ import {
   translationKeys,
   untranslatedKeys,
 } from "./i18n.ts";
-import { normalizeSettings, shouldAdoptExternalSettings } from "./lib.ts";
+import { decideExternalLanguage, normalizeSettings, shouldAdoptExternalSettings } from "./lib.ts";
 
 test("English is the default language and unknown values fall back to it", () => {
   assert.equal(DEFAULT_LANGUAGE, "en");
@@ -165,18 +165,28 @@ test("external language changes are re-read on focus and visibility without clob
   const refreshEnd = app.indexOf("useEffect", refreshStart);
   const refresh = app.slice(refreshStart, refreshEnd);
   assert.match(refresh, /tauriInvoke\("config_get"\)/);
-  assert.match(refresh, /if \(settingsDirtyRef\.current\)/);
+  assert.match(refresh, /decideExternalLanguage\(/);
+  assert.match(refresh, /settingsDirtyRef\.current/);
+  assert.match(refresh, /baselineLanguageRef\.current/);
+  assert.doesNotMatch(refresh, /value\.language !== languageRef\.current/);
+  assert.match(refresh, /if \(decision === "ignore"\)/);
+  assert.match(refresh, /if \(decision === "defer"\)/);
+  assert.match(refresh, /deferredExternalConfigRef\.current = true/);
   assert.ok(
-    refresh.indexOf("settingsDirtyRef.current") < refresh.indexOf("setLanguage(value.language)"),
-    "the dirty guard must run before applying an external language",
+    refresh.indexOf("decideExternalLanguage(") < refresh.indexOf("setLanguage(value.language)"),
+    "the dirty/baseline guard must run before applying an external language",
   );
   assert.match(refresh, /setPendingExternalLanguage\(value\.language\)/);
   assert.match(refresh, /setExternalSettings\(value\)/);
   assert.match(refresh, /setExternalRefreshToken\(/);
+  assert.match(refresh, /baselineLanguageRef\.current = value\.language/);
+  assert.match(refresh, /deferredExternalConfigRef\.current = false/);
   assert.match(app, /data-testid="language-deferred-notice"/);
   assert.match(app, /settings\.externalLanguagePending/);
   assert.match(app, /onDirtyChange=\{handleSettingsDirtyChange\}/);
-  assert.match(app, /pendingLanguageRef\.current !== null/);
+  assert.match(app, /onBaselineLanguageChange=\{handleBaselineLanguageChange\}/);
+  assert.match(app, /baselineLanguageRef\.current = loaded\.language/);
+  assert.match(app, /if \(!dirty && deferredExternalConfigRef\.current\)/);
   assert.match(app, /void refreshSharedConfig\(\)/);
 
   const settings = await readFile(new URL("./components/SettingsPanel.tsx", import.meta.url), "utf8");
@@ -185,6 +195,9 @@ test("external language changes are re-read on focus and visibility without clob
   assert.match(settings, /onDirtyChange\?\.\(draftDirty \|\| busy\)/);
   assert.match(settings, /externalSettings\?: Settings \| null/);
   assert.match(settings, /onDirtyChange\?: \(dirty: boolean\) => void/);
+  assert.match(settings, /onBaselineLanguageChange\?: \(language: Language\) => void/);
+  assert.match(settings, /const loadedLanguage = loaded\?\.language \?\? null;/);
+  assert.match(settings, /onBaselineLanguageChange\?\.\(loadedLanguage\)/);
   const adoptStart = settings.indexOf("External config changes");
   assert.ok(adoptStart >= 0);
   const adoptEnd = settings.indexOf("const edit =", adoptStart);
@@ -209,6 +222,22 @@ test("external settings adoption is clean-only and never clobbers a dirty or bus
   assert.equal(shouldAdoptExternalSettings(loaded, { ...loaded }, true), false);
   assert.equal(shouldAdoptExternalSettings(null, null, false), true);
   assert.equal(shouldAdoptExternalSettings(null, null, true), false);
+});
+
+test("dirty Settings compares external language against the persisted baseline, not the live draft", () => {
+  // Repro A: baseline/loaded en, UI draft zh, external snapshot still en.
+  // Comparing against the live UI would show a false "external change" notice;
+  // comparing against the persisted baseline ignores it.
+  assert.equal(decideExternalLanguage(true, "en", "en"), "ignore");
+  // Repro B: baseline/loaded en, UI draft zh, another frontend saves zh.
+  // Comparing against the live UI would skip deferral; baseline comparison
+  // records the deferred snapshot so the clean transition re-reads config.
+  assert.equal(decideExternalLanguage(true, "zh", "en"), "defer");
+  // Clean editors apply the snapshot directly, and dirty editors with an
+  // external change to the other language defer it.
+  assert.equal(decideExternalLanguage(false, "zh", "en"), "apply");
+  assert.equal(decideExternalLanguage(false, "en", "en"), "apply");
+  assert.equal(decideExternalLanguage(true, "en", "zh"), "defer");
 });
 
 test("the deferred external-language notice is localized in both languages", () => {

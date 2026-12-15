@@ -1327,7 +1327,9 @@ fn event_loop(
 /// is restored.
 pub fn run_shell_setup(config_dir: Option<PathBuf>) -> Result<String, AliasError> {
     let paths = AppPaths::discover(config_dir.as_deref());
+    let language = crate::i18n::language_for_root(&paths.root);
     terminal::check_interactive(
+        language,
         std::io::stdin().is_terminal(),
         std::io::stdout().is_terminal(),
     )?;

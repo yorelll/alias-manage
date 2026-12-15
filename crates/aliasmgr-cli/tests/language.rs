@@ -770,3 +770,42 @@ fn no_default_build_reports_localized_tui_unavailable() {
     let _ = std::fs::remove_dir_all(zh);
     let _ = std::fs::remove_dir_all(en);
 }
+
+#[cfg(feature = "tui")]
+#[test]
+fn tui_non_tty_error_is_localized_from_shared_config() {
+    let zh = temp_root("tui-nontty-zh");
+    write_config(&zh, Some("zh"));
+    let output = run(&zh, &["tui"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let stderr_text = stderr(&output);
+    assert!(
+        stderr_text.contains("TUI 需要交互式终端"),
+        "Chinese non-TTY error was not localized: {stderr_text}"
+    );
+    assert!(
+        stderr_text.contains("配置错误:"),
+        "Chinese error prefix missing: {stderr_text}"
+    );
+    assert!(
+        !stderr_text.contains("the TUI requires an interactive terminal"),
+        "English message leaked in zh mode: {stderr_text}"
+    );
+
+    let en = temp_root("tui-nontty-en");
+    write_config(&en, Some("en"));
+    let output = run(&en, &["tui"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let stderr_text = stderr(&output);
+    assert!(
+        stderr_text.contains("the TUI requires an interactive terminal"),
+        "{stderr_text}"
+    );
+    assert!(
+        stderr_text.contains("configuration error:"),
+        "{stderr_text}"
+    );
+
+    let _ = std::fs::remove_dir_all(zh);
+    let _ = std::fs::remove_dir_all(en);
+}

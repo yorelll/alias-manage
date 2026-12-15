@@ -851,6 +851,14 @@ impl App {
     fn apply_language(&mut self, language: Language) {
         self.lang = language;
         self.sync_language_to_states();
+        // Replace any status text that may still be in the previous language
+        // with a localized Ready line; callers that have an action-specific
+        // status (language saved, refresh result, ...) overwrite it immediately
+        // afterwards.
+        self.status = Status {
+            kind: StatusKind::Info,
+            text: language.text(Key::Ready).to_string(),
+        };
         if let Screen::Help(state) = &mut self.screen {
             state.title = tr!(language, Key::HelpTitle).to_string();
             state.lines = help_lines_in(language);

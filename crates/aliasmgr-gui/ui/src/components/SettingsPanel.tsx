@@ -28,6 +28,7 @@ export function SettingsPanel({
   externalRefreshToken = 0,
   externalSettings = null,
   onDirtyChange,
+  onBaselineLanguageChange,
 }: {
   focusShellsToken?: number;
   onShellsChanged?: () => void;
@@ -39,6 +40,8 @@ export function SettingsPanel({
   externalSettings?: Settings | null;
   /** Reports whether the Settings editor is dirty or busy (App defers updates). */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Reports the persisted `loaded.language` baseline for dirty comparisons. */
+  onBaselineLanguageChange?: (language: Language) => void;
 }) {
   const { language, setLanguage, t } = useI18n();
   const [loaded, setLoaded] = useState<Settings | null>(null);
@@ -76,6 +79,11 @@ export function SettingsPanel({
   useEffect(() => {
     onDirtyChange?.(draftDirty || busy);
   }, [draftDirty, busy]);
+
+  const loadedLanguage = loaded?.language ?? null;
+  useEffect(() => {
+    if (loadedLanguage) onBaselineLanguageChange?.(loadedLanguage);
+  }, [loadedLanguage]);
 
   // External config changes (CLI/TUI or another window) are adopted only when
   // the editor is clean; a dirty draft is never clobbered and App shows a
