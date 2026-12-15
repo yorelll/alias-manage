@@ -41,6 +41,7 @@ name = "aliasmgr-tui"
 version = "0.1.0"
 dependencies = [
  "aliasmgr-core",
+ "chrono",
  "crossterm",
  "ratatui",
  "serde_json",

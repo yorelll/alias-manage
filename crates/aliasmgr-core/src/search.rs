@@ -85,12 +85,16 @@ pub fn search(aliases: &[AliasRecord], query: &SearchQuery) -> Vec<SearchResult>
         .collect();
     let explicit_sort = query.query.is_empty();
     results.sort_by(|left, right| {
-        if !explicit_sort {
-            return right
-                .score
-                .cmp(&left.score)
-                .then_with(|| left.alias.name.cmp(&right.alias.name));
-        }
+        // Without a query the selected sort field is primary. With a query,
+        // relevance stays primary and the selected sort orders equal-score
+        // matches, so search, tag filters and sorting combine deterministically
+        // without changing the CLI/GUI `find` relevance order (their default
+        // sort is name ascending, which matches the tie-break).
+        let relevance = if explicit_sort {
+            std::cmp::Ordering::Equal
+        } else {
+            right.score.cmp(&left.score)
+        };
         let ordering = match query.sort {
             SortField::Name => left.alias.name.cmp(&right.alias.name),
             SortField::UpdatedAt => left.alias.updated_at.cmp(&right.alias.updated_at),
@@ -104,7 +108,8 @@ pub fn search(aliases: &[AliasRecord], query: &SearchQuery) -> Vec<SearchResult>
         } else {
             ordering
         };
-        ordering
+        relevance
+            .then(ordering)
             .then_with(|| left.alias.name.cmp(&right.alias.name))
             .then_with(|| right.alias.updated_at.cmp(&left.alias.updated_at))
     });
@@ -244,12 +249,153 @@ mod tests {
         new.enabled = true;
         new.created_at = old.created_at + chrono::Duration::seconds(10);
         new.updated_at = old.updated_at + chrono::Duration::seconds(10);
-        let query = SearchQuery {
+        new.target_type = crate::model::TargetType::PythonScript;
+        let records = vec![old, new];
+        let names = |query: &SearchQuery| {
+            search(&records, query)
+                .into_iter()
+                .map(|result| result.alias.name)
+                .collect::<Vec<_>>()
+        };
+
+        let by_name = SearchQuery::default();
+        assert_eq!(names(&by_name), vec!["new", "old"], "name ascending");
+
+        let by_updated = SearchQuery {
+            sort: SortField::UpdatedAt,
+            ..Default::default()
+        };
+        assert_eq!(names(&by_updated), vec!["old", "new"]);
+
+        let by_updated_desc = SearchQuery {
             sort: SortField::UpdatedAt,
             descending: true,
             ..Default::default()
         };
-        let results = search(&[old, new], &query);
-        assert_eq!(results[0].alias.name, "new");
+        assert_eq!(names(&by_updated_desc), vec!["new", "old"]);
+
+        let by_created = SearchQuery {
+            sort: SortField::CreatedAt,
+            descending: true,
+            ..Default::default()
+        };
+        assert_eq!(names(&by_created), vec!["new", "old"]);
+
+        let by_target_type = SearchQuery {
+            sort: SortField::TargetType,
+            descending: true,
+            ..Default::default()
+        };
+        // Debug spellings: PythonScript > NativeExecutable.
+        assert_eq!(names(&by_target_type), vec!["new", "old"]);
+
+        let by_enabled = SearchQuery {
+            sort: SortField::Enabled,
+            ..Default::default()
+        };
+        assert_eq!(names(&by_enabled), vec!["old", "new"]);
+        let by_enabled_desc = SearchQuery {
+            sort: SortField::Enabled,
+            descending: true,
+            ..Default::default()
+        };
+        assert_eq!(names(&by_enabled_desc), vec!["new", "old"]);
+    }
+
+    #[test]
+    fn equal_sort_keys_break_ties_by_name_then_newest_update() {
+        let mut b = alias("b", "tool");
+        let mut a = alias("a", "tool");
+        b.created_at = a.created_at + chrono::Duration::seconds(10);
+        b.updated_at = a.updated_at + chrono::Duration::seconds(10);
+        // Same created_at makes the name tie-break decide.
+        a.created_at = b.created_at;
+        let records = vec![b, a];
+        for descending in [false, true] {
+            let query = SearchQuery {
+                sort: SortField::CreatedAt,
+                descending,
+                ..Default::default()
+            };
+            let names = search(&records, &query)
+                .into_iter()
+                .map(|result| result.alias.name)
+                .collect::<Vec<_>>();
+            assert_eq!(names, vec!["a", "b"], "descending={descending}");
+        }
+    }
+
+    #[test]
+    fn query_relevance_stays_primary_while_selected_sort_orders_equal_scores() {
+        let alpha = alias("alpha", "tool");
+        let mut zeta = alias("zeta", "tool");
+        zeta.updated_at = alpha.updated_at + chrono::Duration::seconds(30);
+        let records = vec![alpha, zeta];
+        let query = SearchQuery {
+            query: "tool".into(),
+            field: SearchField::Target,
+            sort: SortField::UpdatedAt,
+            descending: true,
+            ..Default::default()
+        };
+        let names = search(&records, &query)
+            .into_iter()
+            .map(|result| result.alias.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["zeta", "alpha"]);
+
+        let ascending = SearchQuery {
+            descending: false,
+            ..query.clone()
+        };
+        let names = search(&records, &ascending)
+            .into_iter()
+            .map(|result| result.alias.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["alpha", "zeta"]);
+
+        // Default name-ascending sort keeps the CLI `find` tie-break order.
+        let default_sort = SearchQuery {
+            query: "tool".into(),
+            field: SearchField::Target,
+            ..Default::default()
+        };
+        let names = search(&records, &default_sort)
+            .into_iter()
+            .map(|result| result.alias.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["alpha", "zeta"]);
+    }
+
+    #[test]
+    fn tag_filter_combines_with_sort_and_query_deterministically() {
+        let mut older = alias("older", "tool");
+        let mut newer = alias("newer", "tool");
+        let mut untagged = alias("untagged", "tool");
+        older.tags = vec!["git".into(), "work".into()];
+        newer.tags = vec!["git".into(), "work".into()];
+        untagged.tags = vec!["git".into()];
+        newer.updated_at = older.updated_at + chrono::Duration::seconds(20);
+        let records = vec![older, newer, untagged];
+        let query = SearchQuery {
+            tag_filter: vec!["git".into(), "WORK".into()],
+            sort: SortField::UpdatedAt,
+            descending: true,
+            ..Default::default()
+        };
+        let results = search(&records, &query);
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.alias.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["newer", "older"]
+        );
+        // Repeating the same query over the same snapshot is stable.
+        let again = search(&records, &query);
+        assert_eq!(results.len(), again.len());
+        for (left, right) in results.iter().zip(&again) {
+            assert_eq!(left.alias.name, right.alias.name);
+        }
     }
 }

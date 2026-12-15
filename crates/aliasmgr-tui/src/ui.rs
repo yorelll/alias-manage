@@ -3,8 +3,8 @@
 
 use crate::{
     app::{
-        filter_summary_in, App, DoctorState, Focus, Modal, PreviewState, Screen, ScrollState,
-        StatusKind, SyncReportState,
+        filter_summary_with_counts_in, parse_tag_input, App, BulkResultState, DoctorState, Focus,
+        Modal, PreviewState, Screen, ScrollState, StatusKind, SyncReportState,
     },
     data,
     i18n::{self, Key, Language},
@@ -19,6 +19,7 @@ use crate::{
     tr,
 };
 use aliasmgr_core::{
+    bulk::{BulkItemResult, BulkOutcome, BulkSkipReason},
     executor::render_argv,
     model::{AliasRecord, ShellKind, ShellStatus, TargetType},
     sync,
@@ -172,6 +173,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         Screen::Doctor(state) => render_doctor(frame, body, app, state),
         Screen::Help(state) => render_scroll(frame, body, app, state, false),
         Screen::SyncReport(state) => render_sync_report(frame, body, app, state),
+        Screen::BulkResult(state) => render_bulk_result(frame, body, app, state),
         Screen::Import(state) => render_import(frame, body, app, state),
         Screen::Export(state) => render_export(frame, body, app, state),
         Screen::Settings(state) => render_settings(frame, body, app, state),
@@ -224,6 +226,7 @@ fn screen_label(app: &App) -> &'static str {
         Screen::Doctor(_) => Key::ScreenDoctor,
         Screen::Help(_) => Key::ScreenHelp,
         Screen::SyncReport(_) => Key::ScreenSyncResults,
+        Screen::BulkResult(_) => Key::ScreenBulkResults,
         Screen::Import(_) => Key::ScreenImport,
         Screen::Export(_) => Key::ScreenExport,
         Screen::Settings(_) => Key::ScreenSettings,
@@ -249,6 +252,7 @@ fn focus_label(app: &App) -> String {
         Screen::Doctor(_) => tr!(language, Key::FocusDoctor).to_string(),
         Screen::Help(_) => tr!(language, Key::FocusHelp).to_string(),
         Screen::SyncReport(_) => tr!(language, Key::FocusSyncReport).to_string(),
+        Screen::BulkResult(_) => tr!(language, Key::FocusBulkResult).to_string(),
         Screen::Import(_) => tr!(language, Key::FocusImport).to_string(),
         Screen::Export(_) => tr!(language, Key::FocusExport).to_string(),
         Screen::Settings(settings) => tr!(
@@ -298,8 +302,18 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             app.theme.muted(),
         ),
         span("  |  ", app.theme.muted()),
-        span(filter_summary_in(language, &app.filter), app.theme.muted()),
+        span(
+            filter_summary_with_counts_in(language, &app.filter, &app.tag_counts),
+            app.theme.muted(),
+        ),
     ];
+    if app.selection_mode {
+        second_spans.push(span("  |  ", app.theme.muted()));
+        second_spans.push(span(
+            tr!(language, Key::SelectionHeader, app.marked.len()),
+            app.theme.accent(),
+        ));
+    }
     second_spans.push(span("  |  ", app.theme.muted()));
     second_spans.push(span(
         sync.0,
@@ -425,7 +439,16 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App) {
         .visible
         .iter()
         .filter_map(|index| app.snapshot.aliases.get(*index))
-        .map(|alias| ListItem::new(list_line(alias, inner.width as usize, app.theme, language)))
+        .map(|alias| {
+            let marked = app.selection_mode.then(|| app.marked.contains(&alias.id));
+            ListItem::new(list_line(
+                alias,
+                inner.width as usize,
+                app.theme,
+                language,
+                marked,
+            ))
+        })
         .collect::<Vec<_>>();
     let list = List::new(items)
         .block(container)
@@ -437,8 +460,27 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(list, area, &mut state);
 }
 
-fn list_line(alias: &AliasRecord, width: usize, theme: Theme, language: Language) -> Line<'static> {
+fn list_line(
+    alias: &AliasRecord,
+    width: usize,
+    theme: Theme,
+    language: Language,
+    marked: Option<bool>,
+) -> Line<'static> {
     let mut spans = Vec::new();
+    let mut used = 0usize;
+    if let Some(marked) = marked {
+        spans.push(span(
+            if marked { "[x]" } else { "[ ]" },
+            if marked {
+                theme.accent()
+            } else {
+                theme.muted()
+            },
+        ));
+        spans.push(span(" ", Style::default()));
+        used += 4;
+    }
     let marker_style = if alias.enabled {
         theme.success()
     } else {
@@ -446,7 +488,7 @@ fn list_line(alias: &AliasRecord, width: usize, theme: Theme, language: Language
     };
     spans.push(span(theme.enabled_marker(alias.enabled), marker_style));
     spans.push(span(" ", Style::default()));
-    let mut used = 5usize;
+    used += 5;
     let name_width = width.saturating_sub(used).clamp(8, 24);
     spans.push(span(
         text::fit(&alias.name, name_width, theme.ascii),
@@ -1927,6 +1969,95 @@ fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncRepo
     );
 }
 
+fn bulk_skip_label_in(language: Language, reason: BulkSkipReason) -> &'static str {
+    let key = match reason {
+        BulkSkipReason::AlreadyEnabled => Key::BulkSkipAlreadyEnabled,
+        BulkSkipReason::AlreadyDisabled => Key::BulkSkipAlreadyDisabled,
+        BulkSkipReason::TagAlreadyPresent => Key::BulkSkipTagAlreadyPresent,
+        BulkSkipReason::TagNotPresent => Key::BulkSkipTagNotPresent,
+    };
+    key.text(language)
+}
+
+fn bulk_outcome_text(language: Language, result: &BulkItemResult) -> String {
+    match &result.outcome {
+        BulkOutcome::Updated => tr!(language, Key::BulkItemUpdated).to_string(),
+        BulkOutcome::Skipped(reason) => tr!(
+            language,
+            Key::BulkItemSkipped,
+            bulk_skip_label_in(language, *reason)
+        ),
+        BulkOutcome::Conflict(message) => {
+            tr!(language, Key::BulkItemConflict, text::one_line(message))
+        }
+        BulkOutcome::NotFound => tr!(language, Key::BulkItemNotFound).to_string(),
+        BulkOutcome::Error(message) => {
+            tr!(language, Key::BulkItemError, text::one_line(message))
+        }
+    }
+}
+
+fn bulk_result_lines(
+    language: Language,
+    state: &BulkResultState,
+    theme: Theme,
+) -> Vec<Line<'static>> {
+    let updated = state.results.iter().filter(|r| r.is_updated()).count();
+    let skipped = state
+        .results
+        .iter()
+        .filter(|r| matches!(r.outcome, BulkOutcome::Skipped(_)))
+        .count();
+    let failed = state
+        .results
+        .iter()
+        .filter(|r| r.outcome.is_failed())
+        .count();
+    let mut lines = vec![
+        line(vec![span(
+            tr!(language, Key::BulkSummary, updated, skipped, failed),
+            theme.title(),
+        )]),
+        line(vec![span(
+            tr!(language, Key::BulkSyncNote, text::one_line(&state.sync)),
+            theme.muted(),
+        )]),
+        Line::default(),
+    ];
+    for result in &state.results {
+        let (marker, style) = match &result.outcome {
+            BulkOutcome::Updated => ("[ok]", theme.success()),
+            BulkOutcome::Skipped(_) => ("[skip]", theme.muted()),
+            BulkOutcome::Conflict(_) | BulkOutcome::NotFound => ("[warn]", theme.warning()),
+            BulkOutcome::Error(_) => ("[error]", theme.error()),
+        };
+        lines.push(line(vec![
+            span(format!("{marker} "), style),
+            span(text::one_line(&result.name), theme.label()),
+            span(": ", theme.muted()),
+            span(bulk_outcome_text(language, result), Style::default()),
+        ]));
+    }
+    lines
+}
+
+fn render_bulk_result(frame: &mut Frame, area: Rect, app: &App, state: &BulkResultState) {
+    let language = app.lang;
+    let title = tr!(
+        language,
+        Key::BulkResultTitle,
+        state.operation.label_in(language)
+    );
+    let lines = bulk_result_lines(language, state, app.theme);
+    frame.render_widget(
+        Paragraph::new(Text::from(lines))
+            .block(block(&title, app.theme))
+            .wrap(Wrap { trim: false })
+            .scroll((state.scroll, 0)),
+        area,
+    );
+}
+
 fn footer_line_count(app: &App, width: usize) -> usize {
     keybar::render_groups(app.theme, &footer_groups(app), width, 2).len()
 }
@@ -1978,6 +2109,20 @@ fn footer_groups(app: &App) -> Vec<Group> {
                 vec![
                     hint(language, "y", Key::KeyConfirmDeleteLabel).destructive(),
                     hint(language, "n/Esc", Key::KeyCancel),
+                ],
+            )],
+            Modal::ConfirmBulkDelete { .. } => vec![key_group(
+                100,
+                vec![
+                    hint(language, "y", Key::KeyConfirmDeleteLabel).destructive(),
+                    hint(language, "n/Esc", Key::KeyCancel),
+                ],
+            )],
+            Modal::BulkTag { .. } => vec![key_group(
+                100,
+                vec![
+                    hint(language, "Enter", Key::KeyApply),
+                    hint(language, "Esc", Key::KeyCancel),
                 ],
             )],
             Modal::ConfirmQuit => vec![key_group(
@@ -2065,6 +2210,32 @@ fn footer_groups(app: &App) -> Vec<Group> {
                 hint(language, "Esc", Key::KeyClear),
             ],
         )],
+        Screen::Browse if app.selection_mode => vec![
+            key_group(
+                100,
+                vec![
+                    Hint::note(tr!(language, Key::SelectedCount, app.marked.len())),
+                    hint(language, "Space", Key::KeyMark),
+                    hint(language, "a", Key::KeySelectAll),
+                    hint(language, "Esc", Key::KeyExitSelect),
+                ],
+            ),
+            key_group(
+                98,
+                vec![
+                    hint(language, "e", Key::KeyEnable),
+                    hint(language, "u", Key::KeyDisable),
+                    hint(language, "d", Key::KeyDeleteDestructive).destructive(),
+                ],
+            ),
+            key_group(
+                95,
+                vec![
+                    hint(language, "t", Key::KeyAddTag),
+                    hint(language, "T", Key::KeyRemoveTag),
+                ],
+            ),
+        ],
         Screen::Browse => vec![
             key_group(
                 100,
@@ -2100,6 +2271,7 @@ fn footer_groups(app: &App) -> Vec<Group> {
                     hint(language, "S", Key::KeySettings),
                     hint(language, "L", Key::KeyLanguage),
                     hint(language, "R", Key::KeyRefresh),
+                    hint(language, "v", Key::KeySelectMode),
                 ],
             ),
             key_group(
@@ -2206,6 +2378,23 @@ fn footer_groups(app: &App) -> Vec<Group> {
                 ],
             ),
             key_group(95, vec![hint(language, "r", Key::KeyRetryFailed)]),
+            key_group(
+                90,
+                vec![
+                    hint(language, "Esc", Key::KeyBack),
+                    hint(language, "q", Key::KeyQuit),
+                ],
+            ),
+        ],
+        Screen::BulkResult(_) => vec![
+            key_group(
+                100,
+                vec![
+                    hint(language, "j/k", Key::KeyScroll),
+                    hint(language, "PgUp/PgDn", Key::KeyPage),
+                    hint(language, "Home/End", Key::KeyEnds),
+                ],
+            ),
             key_group(
                 90,
                 vec![
@@ -2541,6 +2730,139 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                 ],
             )
         }
+        Modal::ConfirmBulkDelete { aliases } => {
+            let mut shells: std::collections::BTreeSet<ShellKind> =
+                std::collections::BTreeSet::new();
+            let mut tombstone_entries = 0usize;
+            let mut min_rev = i64::MAX;
+            let mut max_rev = i64::MIN;
+            for alias in aliases {
+                for shell in &alias.shells {
+                    shells.insert(shell.clone());
+                }
+                tombstone_entries += alias.shells.len();
+                let revision = alias.revision.saturating_add(1);
+                min_rev = min_rev.min(revision);
+                max_rev = max_rev.max(revision);
+            }
+            if aliases.is_empty() {
+                min_rev = 0;
+                max_rev = 0;
+            }
+            let shell_list = shells
+                .iter()
+                .map(shell_label)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut lines = vec![
+                line(vec![span(
+                    tr!(language, Key::ModalConfirmBulkDeleteQuestion, aliases.len()),
+                    theme.title(),
+                )]),
+                Line::default(),
+            ];
+            let max_names = 4usize;
+            for alias in aliases.iter().take(max_names) {
+                let alias_shells = alias
+                    .shells
+                    .iter()
+                    .map(shell_label)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                lines.push(line(vec![span(
+                    tr!(
+                        language,
+                        Key::ModalBulkNameLine,
+                        text::one_line(&alias.name),
+                        alias_shells,
+                        alias.revision,
+                        alias.revision.saturating_add(1)
+                    ),
+                    theme.muted(),
+                )]));
+            }
+            if aliases.len() > max_names {
+                lines.push(line(vec![span(
+                    tr!(language, Key::ModalBulkMoreNames, aliases.len() - max_names),
+                    theme.muted(),
+                )]));
+            }
+            lines.extend([
+                Line::default(),
+                line(vec![span(
+                    tr!(language, Key::ModalAffectedShells, shells.len(), shell_list),
+                    theme.label(),
+                )]),
+                line(vec![span(
+                    tr!(
+                        language,
+                        Key::ModalBulkTombstones,
+                        tombstone_entries,
+                        min_rev,
+                        max_rev
+                    ),
+                    theme.muted(),
+                )]),
+                line(vec![span(
+                    tr!(language, Key::ModalDeleteWarning),
+                    theme.warning(),
+                )]),
+                Line::default(),
+                line(vec![span(
+                    tr!(language, Key::ModalConfirmDeleteKeys),
+                    theme.warning(),
+                )]),
+            ]);
+            (
+                tr!(language, Key::ModalConfirmBulkDeleteTitle, aliases.len()).to_string(),
+                lines,
+            )
+        }
+        Modal::BulkTag {
+            operation,
+            targets,
+            input,
+        } => {
+            let normalized = parse_tag_input(input.value());
+            let mut spans = vec![span(tr!(language, Key::ModalBulkTagLabel), theme.label())];
+            spans.extend(input_spans(input, theme));
+            let mut lines = vec![
+                line(spans),
+                line(vec![span(
+                    tr!(language, Key::ModalBulkTagTargets, targets.len()),
+                    theme.muted(),
+                )]),
+            ];
+            if normalized.is_empty() {
+                lines.push(line(vec![span(
+                    tr!(language, Key::ModalBulkTagEmptyHint),
+                    theme.error(),
+                )]));
+            } else {
+                lines.push(line(vec![span(
+                    tr!(
+                        language,
+                        Key::ModalBulkTagPreview,
+                        normalized
+                            .iter()
+                            .map(|tag| text::one_line(tag))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    theme.success(),
+                )]));
+            }
+            lines.push(Line::default());
+            lines.push(line(vec![span(
+                tr!(language, Key::ModalBulkTagHint),
+                theme.muted(),
+            )]));
+            lines.push(line(vec![span(
+                tr!(language, Key::ModalBulkTagKeys),
+                theme.muted(),
+            )]));
+            (operation.label_in(language).to_string(), lines)
+        }
         Modal::ConfirmQuit => (
             tr!(language, Key::ModalUnsavedTitle).to_string(),
             vec![
@@ -2628,12 +2950,17 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
             let mut lines = Vec::new();
             let visible = area.height.saturating_sub(6).max(1) as usize;
             let start = cursor.saturating_sub(visible.saturating_sub(1));
-            for (index, (tag, checked)) in entries.iter().enumerate().skip(start).take(visible) {
+            for (index, entry) in entries.iter().enumerate().skip(start).take(visible) {
                 let selected = index == *cursor;
                 lines.push(line(vec![
                     span(if selected { "> " } else { "  " }, theme.accent()),
                     span(
-                        format!("{} {}", theme.checkbox(*checked), text::one_line(tag)),
+                        format!(
+                            "{} {} ({})",
+                            theme.checkbox(entry.selected),
+                            text::one_line(&entry.tag),
+                            entry.count
+                        ),
                         if selected {
                             theme.selected()
                         } else {
@@ -4430,7 +4757,7 @@ mod tests {
         assert_eq!(keys(&groups[1]), vec!["n", "e", "r", "Space", "d"]);
         assert!(groups[1].hints.last().unwrap().destructive);
         assert_eq!(keys(&groups[2]), vec!["s", "p", "D"]);
-        assert_eq!(keys(&groups[3]), vec!["I", "X", "S", "L", "R"]);
+        assert_eq!(keys(&groups[3]), vec!["I", "X", "S", "L", "R", "v"]);
         assert_eq!(keys(&groups[4]), vec!["?", "q"]);
 
         // 120 columns keeps every group; labels use `·` inside a group and
@@ -4523,7 +4850,7 @@ mod tests {
         seed(&zh_app, "gs", "tool");
         zh_app.reload();
         let zh_groups = footer_groups(&zh_app);
-        assert_eq!(keys(&zh_groups[3]), vec!["I", "X", "S", "L", "R"]);
+        assert_eq!(keys(&zh_groups[3]), vec!["I", "X", "S", "L", "R", "v"]);
         assert_eq!(keys(&zh_groups[4]), vec!["?", "q"]);
         let zh_narrow = keybar::render_groups(Theme::mono(), &zh_groups, 80, 2);
         assert!(zh_narrow.len() <= 2, "{:?}", keybar::plain_text(&zh_narrow));
@@ -4728,7 +5055,7 @@ mod tests {
 
         press(&mut app, crossterm::event::KeyCode::Esc);
         press(&mut app, crossterm::event::KeyCode::Char('?'));
-        let help = render_string(&mut app, 120, 70);
+        let help = render_string(&mut app, 120, 90);
         for expected in [
             "浏览",
             "编辑",
@@ -5421,5 +5748,384 @@ mod tests {
         assert!(export_en.contains("type a file path"), "{export_en}");
         drop(en_app);
         let _ = std::fs::remove_dir_all(en_root);
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for character in text.chars() {
+            press(app, crossterm::event::KeyCode::Char(character));
+        }
+    }
+
+    fn seed_tagged(app: &App, name: &str, tags: &[&str]) -> AliasRecord {
+        AliasService::new(&app.database)
+            .create(AliasRecord {
+                name: name.into(),
+                executable: "tool".into(),
+                shells: vec![ShellKind::Bash],
+                tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn tag_facet_modal_renders_counts_and_header_shows_active_counts() {
+        let (root, mut app) = test_app("tag-render");
+        seed_tagged(&app, "alpha", &["git", "work"]);
+        seed_tagged(&app, "beta", &["git"]);
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('t'));
+        let rendered = render_string(&mut app, 100, 30);
+        assert!(rendered.contains("Tag filter"), "{rendered}");
+        assert!(rendered.contains("[ ] git (2)"), "{rendered}");
+        assert!(rendered.contains("[ ] work (1)"), "{rendered}");
+        assert!(rendered.contains("Space toggle"), "{rendered}");
+        assert!(rendered.contains("c clear"), "{rendered}");
+        assert!(rendered.contains("Enter apply"), "{rendered}");
+
+        press(&mut app, crossterm::event::KeyCode::Char(' '));
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        let rendered = render_string(&mut app, 120, 40);
+        assert!(rendered.contains("tags: git(2)"), "{rendered}");
+        assert!(rendered.contains("sort: name"), "{rendered}");
+        assert!(rendered.contains("Aliases (2)"), "{rendered}");
+
+        // Apply both tags and verify the active counts and sort indicator.
+        press(&mut app, crossterm::event::KeyCode::Char('t'));
+        press(&mut app, crossterm::event::KeyCode::Down);
+        press(&mut app, crossterm::event::KeyCode::Char(' '));
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        press(&mut app, crossterm::event::KeyCode::Char('o'));
+        press(&mut app, crossterm::event::KeyCode::Char('O'));
+        let rendered = render_string(&mut app, 120, 40);
+        assert!(rendered.contains("tags: git(2),work(1)"), "{rendered}");
+        assert!(rendered.contains("sort: updated_at desc"), "{rendered}");
+        assert!(rendered.contains("Aliases (1)"), "{rendered}");
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn multi_select_and_bulk_modals_render_en_zh_ascii_and_mono() {
+        let (root, mut app) = test_app("bulk-render");
+        seed(&app, "alpha", "tool");
+        seed(&app, "beta", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('v'));
+        press(&mut app, crossterm::event::KeyCode::Char(' '));
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        press(&mut app, crossterm::event::KeyCode::Char(' '));
+
+        for (width, height) in [(80u16, 24u16), (120, 40)] {
+            let rendered = render_string(&mut app, width, height);
+            for token in [
+                "selected: 2",
+                "selected 2",
+                "Space mark",
+                "a all visible",
+                "Esc exit",
+                "e enable",
+                "u disable",
+                "d delete (!)",
+                "t add tag",
+                "T remove tag",
+                "[x] [on] alpha",
+            ] {
+                assert!(
+                    rendered.contains(token),
+                    "{width}x{height} missing {token}: {rendered}"
+                );
+            }
+        }
+
+        // Bulk delete confirmation lists count, shells, tombstones and target
+        // safety; it never claims target files are deleted.
+        press(&mut app, crossterm::event::KeyCode::Char('d'));
+        let rendered = render_string(&mut app, 80, 24);
+        for token in [
+            "Delete 2 aliases",
+            "Delete 2 selected aliases?",
+            "Affected shells (1): bash",
+            "Tombstones:",
+            "revision+1",
+            "NOT deleted",
+            "y confirm delete (!)",
+            "n/Esc cancel",
+        ] {
+            assert!(rendered.contains(token), "missing {token}: {rendered}");
+        }
+        press(&mut app, crossterm::event::KeyCode::Char('n'));
+
+        // Bulk tag input previews normalized tags and blocks an empty submit.
+        press(&mut app, crossterm::event::KeyCode::Char('t'));
+        let rendered = render_string(&mut app, 80, 24);
+        for token in [
+            "Bulk add tag",
+            "Tags (comma-separated): ",
+            "Targets: 2 selected alias(es)",
+            "enter at least one non-empty tag",
+            "Enter apply",
+            "Esc cancel",
+        ] {
+            assert!(rendered.contains(token), "missing {token}: {rendered}");
+        }
+        type_text(&mut app, " work , work ");
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("[ok] tags to apply: work"), "{rendered}");
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // ASCII + monochrome selection mode keeps text markers and separators.
+        app.theme = Theme::ascii_only();
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("selected: 2"), "{rendered}");
+        assert!(rendered.contains(" | "), "{rendered}");
+        assert!(rendered.contains(" - "), "{rendered}");
+        assert!(rendered.contains("[x]"), "{rendered}");
+        for unicode in ['│', '·', '╭', '╮', '╰', '╯'] {
+            assert!(
+                !rendered.contains(unicode),
+                "ascii leaked {}: {rendered}",
+                unicode
+            );
+        }
+        app.theme = Theme::mono();
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        for y in 0..24 {
+            for x in 0..80 {
+                let cell = &buffer[(x, y)];
+                assert_eq!(cell.fg, ratatui::style::Color::Reset);
+                assert_eq!(cell.bg, ratatui::style::Color::Reset);
+            }
+        }
+        assert!(render_string(&mut app, 80, 24).contains("d delete (!)"));
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert!(!app.selection_mode);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Chinese selection, delete confirmation and tag input are localized.
+        let (zh_root, mut zh_app) = test_app_zh("bulk-render-zh");
+        seed(&zh_app, "alpha", "tool");
+        seed(&zh_app, "beta", "tool");
+        zh_app.reload();
+        press(&mut zh_app, crossterm::event::KeyCode::Char('v'));
+        press(&mut zh_app, crossterm::event::KeyCode::Char('a'));
+        let rendered = render_string(&mut zh_app, 80, 24);
+        for token in [
+            "已选：2",
+            "已选 2",
+            "Space 标记",
+            "a 全选可见",
+            "Esc 退出",
+            "e 启用",
+            "u 禁用",
+            "d 删除 (!)",
+            "t 加标签",
+            "T 去标签",
+        ] {
+            assert!(rendered.contains(token), "zh missing {token}: {rendered}");
+        }
+        assert!(!rendered.contains("Space mark"), "{rendered}");
+        assert!(!rendered.contains("selected: 2"), "{rendered}");
+
+        press(&mut zh_app, crossterm::event::KeyCode::Char('d'));
+        let rendered = render_string(&mut zh_app, 80, 24);
+        for token in [
+            "删除 2 个别名",
+            "删除所选的 2 个别名？",
+            "受影响的 Shell（1）：bash",
+            "墓碑：",
+            "不会被删除",
+            "y 确认删除 (!)",
+        ] {
+            assert!(
+                rendered.contains(token),
+                "zh modal missing {token}: {rendered}"
+            );
+        }
+        assert!(!rendered.contains("Affected shells"), "{rendered}");
+        press(&mut zh_app, crossterm::event::KeyCode::Char('n'));
+
+        press(&mut zh_app, crossterm::event::KeyCode::Char('t'));
+        type_text(&mut zh_app, " 工作 , 工作 ");
+        let rendered = render_string(&mut zh_app, 80, 24);
+        for token in [
+            "批量添加标签",
+            "标签（逗号分隔）：",
+            "目标：已选 2 个别名",
+            "[ok] 将应用标签：工作",
+            "Enter 应用",
+            "Esc 取消",
+        ] {
+            assert!(
+                rendered.contains(token),
+                "zh tag modal missing {token}: {rendered}"
+            );
+        }
+        assert!(!rendered.contains("Bulk add tag"), "{rendered}");
+        press(&mut zh_app, crossterm::event::KeyCode::Esc);
+        press(&mut zh_app, crossterm::event::KeyCode::Esc);
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn bulk_result_screen_renders_every_outcome_in_both_languages() {
+        let (root, mut app) = test_app("bulk-result-render");
+        seed(&app, "alpha", "tool");
+        seed(&app, "beta", "tool");
+        app.reload();
+        // Enable all: both are already enabled -> skipped, no auto-sync.
+        press(&mut app, crossterm::event::KeyCode::Char('v'));
+        press(&mut app, crossterm::event::KeyCode::Char('a'));
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        let rendered = render_string(&mut app, 80, 24);
+        for token in [
+            "Bulk enable results",
+            "updated 0  skipped 2  failed 0",
+            "auto-sync: no successful changes",
+            "[skip] alpha: skipped (already enabled)",
+            "[skip] beta: skipped (already enabled)",
+            "Bulk enable: updated 0, skipped 2, failed 0",
+            "j/k scroll",
+            "Esc back",
+        ] {
+            assert!(rendered.contains(token), "missing {token}: {rendered}");
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Disable one row: updated, auto-sync off suffix.
+        press(&mut app, crossterm::event::KeyCode::Char('v'));
+        press(&mut app, crossterm::event::KeyCode::Char(' '));
+        press(&mut app, crossterm::event::KeyCode::Char('u'));
+        let rendered = render_string(&mut app, 120, 40);
+        assert!(rendered.contains("Bulk disable results"), "{rendered}");
+        assert!(rendered.contains("[ok] alpha: updated"), "{rendered}");
+        assert!(
+            rendered.contains("auto-sync: auto-sync is off"),
+            "{rendered}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // All outcome kinds in one deterministic result screen (English).
+        let (root, mut app) = test_app("bulk-result-mixed");
+        app.screen = Screen::BulkResult(BulkResultState {
+            operation: crate::app::BulkOperation::AddTag,
+            results: vec![
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "one".into(),
+                    outcome: BulkOutcome::Updated,
+                    shells: vec![ShellKind::Bash],
+                },
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "two".into(),
+                    outcome: BulkOutcome::Skipped(BulkSkipReason::TagAlreadyPresent),
+                    shells: Vec::new(),
+                },
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "three".into(),
+                    outcome: BulkOutcome::Conflict("changed externally".into()),
+                    shells: Vec::new(),
+                },
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "four".into(),
+                    outcome: BulkOutcome::NotFound,
+                    shells: Vec::new(),
+                },
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "five".into(),
+                    outcome: BulkOutcome::Error("disk full".into()),
+                    shells: Vec::new(),
+                },
+            ],
+            sync: "auto-sync is off; press s to sync".into(),
+            scroll: 0,
+        });
+        let rendered = render_string(&mut app, 120, 40);
+        for token in [
+            "Bulk add tag results",
+            "updated 1  skipped 1  failed 3",
+            "auto-sync: auto-sync is off; press s to sync",
+            "[ok] one: updated",
+            "[skip] two: skipped (tag already present)",
+            "[warn] three: conflict: changed externally",
+            "[warn] four: not found",
+            "[error] five: error: disk full",
+        ] {
+            assert!(rendered.contains(token), "missing {token}: {rendered}");
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Chinese result screen has no English outcome leakage.
+        let (zh_root, mut zh_app) = test_app_zh("bulk-result-zh");
+        zh_app.screen = Screen::BulkResult(BulkResultState {
+            operation: crate::app::BulkOperation::Enable,
+            results: vec![
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "one".into(),
+                    outcome: BulkOutcome::Updated,
+                    shells: vec![ShellKind::Bash],
+                },
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "two".into(),
+                    outcome: BulkOutcome::Skipped(BulkSkipReason::AlreadyDisabled),
+                    shells: Vec::new(),
+                },
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "three".into(),
+                    outcome: BulkOutcome::Conflict("changed externally".into()),
+                    shells: Vec::new(),
+                },
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "four".into(),
+                    outcome: BulkOutcome::NotFound,
+                    shells: Vec::new(),
+                },
+                BulkItemResult {
+                    id: uuid::Uuid::new_v4(),
+                    name: "five".into(),
+                    outcome: BulkOutcome::Error("disk full".into()),
+                    shells: Vec::new(),
+                },
+            ],
+            sync: "自动同步已关闭；按 s 同步".into(),
+            scroll: 0,
+        });
+        let rendered = render_string(&mut zh_app, 120, 40);
+        for token in [
+            "批量启用结果",
+            "已更新 1  已跳过 1  失败 3",
+            "自动同步：自动同步已关闭；按 s 同步",
+            "[ok] one: 已更新",
+            "[skip] two: 已跳过（已禁用）",
+            "[warn] three: 冲突：changed externally",
+            "[warn] four: 未找到",
+            "[error] five: 错误：disk full",
+            "滚动",
+            "返回",
+        ] {
+            assert!(rendered.contains(token), "zh missing {token}: {rendered}");
+        }
+        for old in ["Bulk enable results", "updated 1", "not found", "Esc back"] {
+            assert!(!rendered.contains(old), "english leak {old}: {rendered}");
+        }
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
     }
 }

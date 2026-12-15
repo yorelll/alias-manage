@@ -33,6 +33,30 @@ The TUI is a presentation and input-state layer:
   database `UPDATE`/transaction. Those transactions use `BEGIN IMMEDIATE` so a
   concurrent commit waits instead of surfacing `SQLITE_BUSY_SNAPSHOT`. A rename or a removed shell retires the old
   name through the same tombstone rules as the CLI.
+- Search/filter/sort and tag facets use core `search`/`SearchQuery` and
+  `AliasService::tag_counts`; the TUI does not count or filter tags itself.
+  The tag facet lists every tag with its count and applies AND semantics
+  matching CLI repeated `--tag`. TUI sorting covers every core `SortField`
+  (`name`, `updated_at`, `created_at`, `target_type`, `enabled`) plus
+  descending; core `search` keeps relevance primary when a query is present
+  and uses the selected sort/direction as the deterministic secondary order,
+  then the core tie-break (name ascending, updated_at descending). The CLI/GUI
+  `find` default (name ascending) is unchanged.
+- Bulk multi-select (TUI `v`) calls core
+  `AliasService::{bulk_set_enabled, bulk_delete, bulk_add_tags,
+  bulk_remove_tags}` in `crates/aliasmgr-core/src/bulk.rs`. Each selected
+  `BulkTarget` carries the id, expected revision and display name; every item
+  is checked independently through the same validated/checksummed/checked CRUD
+  path (and the same per-shell tombstone transaction for deletes), returning a
+  per-item `Updated`/`Skipped(reason)`/`Conflict`/`NotFound`/`Error` outcome and
+  the stored shells for changed items. A stale revision or externally deleted
+  record is reported and never overwritten; partial failures do not roll back
+  earlier items. Tag add/remove normalizes through core `normalize_tags`
+  (trim, drop blanks, dedupe, preserve order). The TUI accumulates the changed
+  items' shells (old ∪ affected for the shell-preserving operations), starts
+  one background `AutoSync` when `runtime.auto_sync` is on and no other job is
+  running, and shows a scrollable per-item result screen. The CLI and GUI do
+  not expose bulk commands/UI yet; they can reuse the same core APIs.
 - Sync uses `sync::sync_config_dir_collect_io`, so per-shell results, the
   monotonic revision, lock, backups, journal and atomic writes stay in core.
   Sync and Doctor actions run on a `std::thread` and report through an `mpsc`

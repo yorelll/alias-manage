@@ -422,15 +422,7 @@ impl AliasDraft {
 }
 
 fn trimmed_unique(values: &[String]) -> Vec<String> {
-    let mut result: Vec<String> = Vec::new();
-    for value in values {
-        let trimmed = value.trim();
-        if trimmed.is_empty() || result.iter().any(|existing| existing == trimmed) {
-            continue;
-        }
-        result.push(trimmed.to_string());
-    }
-    result
+    aliasmgr_core::bulk::normalize_tags(values)
 }
 
 fn canonical_shells(selected: &[ShellKind]) -> Vec<ShellKind> {

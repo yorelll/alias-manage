@@ -73,8 +73,9 @@ compiled in and exits with code 1. No ratatui/crossterm code is linked.
 | `s` | sync in the background |
 | `p` | per-alias preview (`f` switches to the whole-file fallback) |
 | `D` | Doctor |
-| `t` | tag filter |
-| `o` / `O` | cycle sort / toggle descending |
+| `t` | tag facet / filter (all tags with counts, multi-select) |
+| `o` / `O` | cycle sort field (name, updated_at, created_at, target_type, enabled) / toggle descending |
+| `v` | toggle multi-select mode (`Space` mark, `a` all visible, bulk actions) |
 | `R` | manual refresh; reports external changes |
 | `Esc` | clear applied search/tag/sort filters; from detail focus it returns to the list and clears them in one press |
 | `I` | import aliases from JSON/TOML |
@@ -87,6 +88,71 @@ compiled in and exits with code 1. No ratatui/crossterm code is linked.
 While the search field is active, letters such as `q`, `s`, `d` and `/` are
 text, not shortcuts. `Enter` applies the filter. `Esc` clears applied search, tag, sort and fuzzy filters and restores the full
 list; from detail focus a single `Esc` returns to the list and clears them too.
+
+### Tags and sorting
+
+`t` opens the tag facet. It lists every tag in the shared database with its
+count from core `AliasService::tag_counts` (`git (3)`), plus any active tag
+whose last record disappeared (count 0) so it can be cleared. `j`/`k` or
+`Up`/`Down` move, `Space` (or `x`) toggles the tag under the cursor, `c` clears
+all checks, `Enter` applies, and `Esc` cancels without changing the active
+filter. Selected tags use AND semantics, matching the CLI's repeated `--tag a
+--tag b`: an alias must carry every active tag. The header filter summary shows
+active tags with their counts (`tags: git(2),work(1)`), the search text and the
+sort indicator; `Esc` in Browse clears search, tags, sort and fuzzy together.
+
+`o` cycles all core sort fields — `name`, `updated_at`, `created_at`,
+`target_type`, `enabled` — without resetting the chosen direction, and `O`
+toggles ascending/descending. The current field and direction are always
+visible in the header (`sort: updated_at desc`). Ordering and tie-breaks come
+from core `search`/`SearchQuery` (field/direction, then name ascending, then
+updated_at descending), never from a TUI reimplementation. With a non-empty
+search query, relevance remains the primary order and the selected sort orders
+equal-score matches, so search, tag filters and sorting combine
+deterministically (the CLI/GUI `find` default name-ascending sort matches the
+core tie-break).
+
+### Bulk operations
+
+`v` enters multi-select mode on the browser (`Space` marks/unmarks the current
+row, `a` selects all currently visible rows, `Esc` or `v` exits and clears the
+marks). Marked rows show `[x]` in the list; the selected count is shown in the
+header and footer. Selection survives refresh for ids that still exist;
+records deleted externally are pruned on reload.
+
+| Key | Action |
+|---|---|
+| `Space` | mark / unmark the current row |
+| `a` | select all visible rows |
+| `e` | enable marked aliases |
+| `u` | disable marked aliases |
+| `d` | delete marked aliases `(!)` after confirmation |
+| `t` | add tags to marked aliases (comma-separated input) |
+| `T` | remove tags from marked aliases (comma-separated input) |
+| `Esc` / `v` | exit multi-select and clear marks |
+
+Everything goes through the shared core bulk APIs (`AliasService::bulk_*`),
+which apply the same validation, checksum and revision guards as single-item
+operations and never overwrite a stale record silently. Enable/disable skips
+rows already in the requested state; tag add/remove trims, drops blanks and
+dedupes input through core `normalize_tags` and skips no-op changes. Delete
+opens a confirmation listing the selected count, per-alias shells and tombstone
+revisions, affected shells and an explicit statement that target executable or
+files are NOT deleted; `y` confirms, `n`/`Esc` cancels and keeps the
+selection. Tag input shows the normalized preview and rejects an empty submit;
+`Esc` cancels and keeps marks. `Enter` applies the tag change.
+
+Per-item outcomes (updated / skipped / conflict / not found / error) are shown
+on a scrollable Bulk results screen with a summary; a partial failure is
+allowed and does not roll back items that already succeeded. Stale revisions
+and records deleted in another front end are reported as conflicts/not found
+with old values preserved. After a bulk write, one background auto-sync runs
+for the affected shells of successfully changed items when `runtime.auto_sync`
+is enabled (subject to the same busy-job refusal as single writes); the result
+screen and status report whether sync started, was off, or was busy. Single-
+item Browse keys remain unchanged outside multi-select mode, and the footer
+switches to the selection context while it is active. The CLI and GUI do not
+yet expose bulk commands/UI; the shared core APIs are ready for them.
 
 ### Edit
 
@@ -109,7 +175,7 @@ manual refresh is only the Browse `R`; typing `R` in a text field inserts text.
 `Ctrl+S` is the only save shortcut, and a save already in progress refuses a
 second submit.
 
-### Preview / Doctor / Help / Sync results
+### Preview / Doctor / Help / Sync results / Bulk results
 
 | Key | Action |
 |---|---|
@@ -506,11 +572,14 @@ remedy, and the finding disappears after it.
 
 ## Not implemented in the TUI (Phase 5 remainder)
 
-- Bulk multi-select operations.
 - `uninstall` (retain/purge).
 - Mouse and clipboard integration (deliberately out of scope).
 - Search-field selection beyond "all fields" (name/target/description/tags/
   shells/target type); tag filtering and sorting are available.
+- OR tag filters: tag facets combine with AND semantics only, matching the
+  CLI. Bulk operations (enable/disable/delete/add tag/remove tag) exist in the
+  TUI only through the shared core bulk APIs; the CLI and GUI do not expose
+  bulk commands or controls yet.
 
 ## Language and localization
 

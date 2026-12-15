@@ -16,6 +16,7 @@ use crate::{
     tr,
 };
 use aliasmgr_core::{
+    bulk::{self, BulkItemResult, BulkOutcome, BulkTarget},
     config::AppPaths,
     detection::{self, ShellInstallation},
     doctor::DoctorFinding,
@@ -32,11 +33,12 @@ use aliasmgr_core::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -90,6 +92,66 @@ impl Default for FilterState {
             descending: false,
         }
     }
+}
+
+/// One row of the tag facet picker: the tag, how many shared aliases carry it
+/// (from core `AliasService::tag_counts`) and whether it is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagFacetEntry {
+    pub tag: String,
+    pub count: usize,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkOperation {
+    Enable,
+    Disable,
+    Delete,
+    AddTag,
+    RemoveTag,
+}
+
+impl BulkOperation {
+    pub fn label_in(self, language: Language) -> &'static str {
+        let key = match self {
+            BulkOperation::Enable => Key::BulkEnableTitle,
+            BulkOperation::Disable => Key::BulkDisableTitle,
+            BulkOperation::Delete => Key::BulkDeleteTitle,
+            BulkOperation::AddTag => Key::BulkAddTagTitle,
+            BulkOperation::RemoveTag => Key::BulkRemoveTagTitle,
+        };
+        key.text(language)
+    }
+
+    /// Reason code reported by the background auto-sync job.
+    pub fn reason(self) -> &'static str {
+        match self {
+            BulkOperation::Enable => "bulk_enable",
+            BulkOperation::Disable => "bulk_disable",
+            BulkOperation::Delete => "bulk_delete",
+            BulkOperation::AddTag => "bulk_add_tag",
+            BulkOperation::RemoveTag => "bulk_remove_tag",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BulkResultState {
+    pub operation: BulkOperation,
+    pub results: Vec<BulkItemResult>,
+    /// Localized auto-sync status suffix (started / off / busy / no changes).
+    pub sync: String,
+    pub scroll: u16,
+}
+
+/// Comma-separated tag input normalized through core's shared rule.
+pub fn parse_tag_input(value: &str) -> Vec<String> {
+    let raw = value
+        .split(',')
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    bulk::normalize_tags(&raw)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,8 +229,16 @@ pub enum Modal {
         error: Option<String>,
     },
     TagFilter {
-        entries: Vec<(String, bool)>,
+        entries: Vec<TagFacetEntry>,
         cursor: usize,
+    },
+    ConfirmBulkDelete {
+        aliases: Vec<AliasRecord>,
+    },
+    BulkTag {
+        operation: BulkOperation,
+        targets: Vec<AliasRecord>,
+        input: TextInput,
     },
     Conflict {
         base: Box<AliasRecord>,
@@ -216,6 +286,7 @@ pub enum Screen {
     Doctor(DoctorState),
     Help(ScrollState),
     SyncReport(SyncReportState),
+    BulkResult(BulkResultState),
     Import(ImportState),
     Export(ExportState),
     Settings(Box<SettingsState>),
@@ -241,6 +312,12 @@ pub struct App {
     pub doctor_max_scroll: u16,
     pub doctor_rows: usize,
     pub filter: FilterState,
+    /// Tag counts from core `AliasService::tag_counts`, refreshed with the
+    /// snapshot. Used only for display; the picker re-reads the shared API.
+    pub tag_counts: BTreeMap<String, usize>,
+    /// Multi-select mode (`v`) and the ids marked with `Space`/`a`.
+    pub selection_mode: bool,
+    pub marked: BTreeSet<Uuid>,
     pub screen: Screen,
     pub focus: Focus,
     pub show_detail: bool,
@@ -303,6 +380,9 @@ impl App {
         };
         let database = Database::open(root.join("aliases.db"))?;
         let snapshot = data::load_snapshot(&database, &root)?;
+        let tag_counts = AliasService::new(&database)
+            .tag_counts()
+            .unwrap_or_default();
         let mut app = Self {
             root,
             database,
@@ -320,6 +400,9 @@ impl App {
             doctor_max_scroll: 0,
             doctor_rows: 0,
             filter: FilterState::default(),
+            tag_counts,
+            selection_mode: false,
+            marked: BTreeSet::new(),
             screen: Screen::Browse,
             focus: Focus::List,
             show_detail: false,
@@ -804,6 +887,16 @@ impl App {
         };
     }
 
+    /// Refreshes the display-only tag counts from the shared core API and drops
+    /// marks whose records disappeared from the latest snapshot.
+    fn refresh_tag_counts_and_prune_marks(&mut self) {
+        self.tag_counts = AliasService::new(&self.database)
+            .tag_counts()
+            .unwrap_or_default();
+        let known: BTreeSet<Uuid> = self.snapshot.aliases.iter().map(|alias| alias.id).collect();
+        self.marked.retain(|id| known.contains(id));
+    }
+
     pub fn reload(&mut self) -> bool {
         let selected_id = self.selected_alias().map(|alias| alias.id);
         match data::load_snapshot(&self.database, &self.root) {
@@ -811,6 +904,7 @@ impl App {
                 self.snapshot = snapshot;
                 self.external_pending = false;
                 self.last_refresh = Instant::now();
+                self.refresh_tag_counts_and_prune_marks();
                 self.recompute_visible();
                 if let Some(id) = selected_id {
                     if let Some(position) = self
@@ -971,6 +1065,7 @@ impl App {
         let editor_open = matches!(self.screen, Screen::Editor(_));
         if let Ok(snapshot) = data::load_snapshot(&self.database, &self.root) {
             self.snapshot = snapshot;
+            self.refresh_tag_counts_and_prune_marks();
             self.recompute_visible();
             if let Some(id) = selected_id {
                 if let Some(position) = self
@@ -1058,6 +1153,7 @@ impl App {
             Screen::Doctor(_) => self.handle_doctor_key(key),
             Screen::Help(_) => self.handle_scroll_key(key),
             Screen::SyncReport(_) => self.handle_sync_report_key(key),
+            Screen::BulkResult(_) => self.handle_scroll_key(key),
             Screen::Import(_) => self.handle_import_key(key),
             Screen::Export(_) => self.handle_export_key(key),
             Screen::Settings(_) => self.handle_settings_key(key),
@@ -1131,6 +1227,10 @@ impl App {
                     return;
                 }
             }
+        }
+        if self.selection_mode {
+            self.handle_selection_key(key);
+            return;
         }
         if self.focus == Focus::Detail {
             match key.code {
@@ -1210,16 +1310,8 @@ impl App {
             KeyCode::Char('t') => self.open_tag_filter(),
             KeyCode::Char('o') => self.cycle_sort(false),
             KeyCode::Char('O') => self.toggle_descending(),
-            KeyCode::Char('F') => {
-                self.filter.fuzzy = !self.filter.fuzzy;
-                self.recompute_visible();
-                let key = if self.filter.fuzzy {
-                    Key::FuzzySearchOn
-                } else {
-                    Key::FuzzySearchOff
-                };
-                self.set_status(StatusKind::Info, tr!(self.lang, key));
-            }
+            KeyCode::Char('F') => self.toggle_fuzzy(),
+            KeyCode::Char('v') => self.enter_selection_mode(),
             KeyCode::Char(' ') => self.toggle_selected_enabled(),
             KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = match self.focus {
@@ -1263,6 +1355,248 @@ impl App {
         self.list_offset = 0;
         self.recompute_visible();
         self.set_status(StatusKind::Info, tr!(self.lang, Key::FiltersCleared));
+    }
+
+    fn enter_selection_mode(&mut self) {
+        self.selection_mode = true;
+        self.marked.clear();
+        self.focus = Focus::List;
+        if !self.wide_layout {
+            self.show_detail = false;
+        }
+        self.set_status(StatusKind::Info, tr!(self.lang, Key::SelectionModeStatus));
+    }
+
+    fn exit_selection_mode(&mut self) {
+        self.selection_mode = false;
+        self.marked.clear();
+        self.set_status(StatusKind::Info, tr!(self.lang, Key::SelectionExited));
+    }
+
+    /// `Space` in multi-select mode: mark or unmark the highlighted row.
+    fn toggle_mark_selected(&mut self) {
+        let Some(id) = self.selected_alias().map(|alias| alias.id) else {
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::NoAliasSelectedStatus),
+            );
+            return;
+        };
+        if !self.marked.remove(&id) {
+            self.marked.insert(id);
+        }
+        self.dirty = true;
+    }
+
+    /// `a` in multi-select mode: add every currently visible row to the mark
+    /// set. Rows hidden by a filter are not selected.
+    fn select_all_visible(&mut self) {
+        for index in &self.visible {
+            if let Some(alias) = self.snapshot.aliases.get(*index) {
+                self.marked.insert(alias.id);
+            }
+        }
+        let count = self.marked.len();
+        self.set_status(
+            StatusKind::Info,
+            tr!(self.lang, Key::SelectionAllStatus, count),
+        );
+        self.dirty = true;
+    }
+
+    fn marked_records(&self) -> Vec<AliasRecord> {
+        self.snapshot
+            .aliases
+            .iter()
+            .filter(|alias| self.marked.contains(&alias.id))
+            .cloned()
+            .collect()
+    }
+
+    fn marked_records_or_warn(&mut self) -> Option<Vec<AliasRecord>> {
+        let records = self.marked_records();
+        if records.is_empty() {
+            self.set_status(StatusKind::Warning, tr!(self.lang, Key::NoAliasesMarked));
+            self.dirty = true;
+            None
+        } else {
+            Some(records)
+        }
+    }
+
+    fn handle_selection_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            || key.modifiers.contains(KeyModifiers::ALT)
+        {
+            return;
+        }
+        match key.code {
+            KeyCode::Char('v') | KeyCode::Esc => self.exit_selection_mode(),
+            KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
+            KeyCode::PageDown => self.page(1),
+            KeyCode::PageUp => self.page(-1),
+            KeyCode::Home | KeyCode::Char('g') => self.move_selection(-(self.visible.len() as i64)),
+            KeyCode::End | KeyCode::Char('G') => self.move_selection(self.visible.len() as i64),
+            KeyCode::Char(' ') => self.toggle_mark_selected(),
+            KeyCode::Char('a') => self.select_all_visible(),
+            KeyCode::Char('e') => self.start_bulk_enable(true),
+            KeyCode::Char('u') => self.start_bulk_enable(false),
+            KeyCode::Char('d') => self.open_bulk_delete(),
+            KeyCode::Char('t') => self.open_bulk_tag(BulkOperation::AddTag),
+            KeyCode::Char('T') => self.open_bulk_tag(BulkOperation::RemoveTag),
+            KeyCode::Char('/') => {
+                self.filter.active = true;
+                self.dirty = true;
+            }
+            KeyCode::Char('o') => self.cycle_sort(false),
+            KeyCode::Char('O') => self.toggle_descending(),
+            KeyCode::Char('F') => self.toggle_fuzzy(),
+            KeyCode::Char('R') => self.manual_refresh(),
+            KeyCode::Char('L') => self.toggle_language(),
+            KeyCode::Char('?') => self.open_help(),
+            KeyCode::Char('q') => self.request_quit(),
+            _ => {}
+        }
+    }
+
+    fn toggle_fuzzy(&mut self) {
+        self.filter.fuzzy = !self.filter.fuzzy;
+        self.recompute_visible();
+        let key = if self.filter.fuzzy {
+            Key::FuzzySearchOn
+        } else {
+            Key::FuzzySearchOff
+        };
+        self.set_status(StatusKind::Info, tr!(self.lang, key));
+    }
+
+    fn start_bulk_enable(&mut self, enabled: bool) {
+        if self.writes_blocked() {
+            return;
+        }
+        let Some(records) = self.marked_records_or_warn() else {
+            return;
+        };
+        let targets = records
+            .iter()
+            .map(BulkTarget::from_record)
+            .collect::<Vec<_>>();
+        let results = AliasService::new(&self.database).bulk_set_enabled(&targets, enabled);
+        let operation = if enabled {
+            BulkOperation::Enable
+        } else {
+            BulkOperation::Disable
+        };
+        self.finish_bulk(operation, results);
+    }
+
+    fn open_bulk_delete(&mut self) {
+        let Some(aliases) = self.marked_records_or_warn() else {
+            return;
+        };
+        self.modal = Some(Modal::ConfirmBulkDelete { aliases });
+        self.dirty = true;
+    }
+
+    fn perform_bulk_delete(&mut self, aliases: Vec<AliasRecord>) {
+        if self.writes_blocked() {
+            return;
+        }
+        let targets = aliases
+            .iter()
+            .map(BulkTarget::from_record)
+            .collect::<Vec<_>>();
+        let results = AliasService::new(&self.database).bulk_delete(&targets);
+        self.finish_bulk(BulkOperation::Delete, results);
+    }
+
+    fn open_bulk_tag(&mut self, operation: BulkOperation) {
+        let Some(targets) = self.marked_records_or_warn() else {
+            return;
+        };
+        self.modal = Some(Modal::BulkTag {
+            operation,
+            targets,
+            input: TextInput::default(),
+        });
+        self.dirty = true;
+    }
+
+    fn perform_bulk_tag(
+        &mut self,
+        operation: BulkOperation,
+        targets: &[AliasRecord],
+        tags: Vec<String>,
+    ) {
+        if self.writes_blocked() {
+            return;
+        }
+        let bulk_targets = targets
+            .iter()
+            .map(BulkTarget::from_record)
+            .collect::<Vec<_>>();
+        let service = AliasService::new(&self.database);
+        let results = match operation {
+            BulkOperation::AddTag => service.bulk_add_tags(&bulk_targets, &tags),
+            BulkOperation::RemoveTag => service.bulk_remove_tags(&bulk_targets, &tags),
+            _ => return,
+        };
+        self.finish_bulk(operation, results);
+    }
+
+    /// Records a bulk result, starts one auto-sync for the shells of items that
+    /// actually changed, clears the multi-selection and opens the scrollable
+    /// per-item result screen. A partial failure never rolls back committed
+    /// items.
+    fn finish_bulk(&mut self, operation: BulkOperation, results: Vec<BulkItemResult>) {
+        let updated = results.iter().filter(|result| result.is_updated()).count();
+        let skipped = results
+            .iter()
+            .filter(|result| matches!(result.outcome, BulkOutcome::Skipped(_)))
+            .count();
+        let failed = results
+            .iter()
+            .filter(|result| result.outcome.is_failed())
+            .count();
+        let affected = results
+            .iter()
+            .filter(|result| result.is_updated())
+            .flat_map(|result| result.shells.iter().cloned())
+            .collect::<Vec<_>>();
+        self.selection_mode = false;
+        self.marked.clear();
+        self.reload();
+        let sync = if updated == 0 {
+            tr!(self.lang, Key::BulkNoSyncNeeded).to_string()
+        } else {
+            self.auto_sync_after_write(&affected, operation.reason())
+        };
+        let kind = if failed > 0 {
+            StatusKind::Warning
+        } else if updated > 0 {
+            StatusKind::Success
+        } else {
+            StatusKind::Info
+        };
+        let label = operation.label_in(self.lang);
+        let message = tr!(
+            self.lang,
+            Key::BulkResultStatus,
+            label,
+            updated,
+            skipped,
+            failed,
+            sync.clone()
+        );
+        self.screen = Screen::BulkResult(BulkResultState {
+            operation,
+            results,
+            sync,
+            scroll: 0,
+        });
+        self.set_status(kind, message);
+        self.dirty = true;
     }
 
     fn edit_selected(&mut self) {
@@ -1319,17 +1653,30 @@ impl App {
     }
 
     fn open_tag_filter(&mut self) {
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for alias in &self.snapshot.aliases {
-            for tag in &alias.tags {
-                *counts.entry(tag.clone()).or_insert(0) += 1;
+        // Counts come from the shared core API so CLI, GUI and TUI agree on
+        // what a tag covers. Active tags whose last record disappeared stay in
+        // the facet with count 0 so they can still be cleared.
+        let counts = match AliasService::new(&self.database).tag_counts() {
+            Ok(counts) => counts,
+            Err(error) => {
+                self.set_status(
+                    StatusKind::Error,
+                    tr!(self.lang, Key::TagCountsFailed, error),
+                );
+                return;
             }
+        };
+        self.tag_counts = counts.clone();
+        let mut facets = counts;
+        for tag in &self.filter.tags {
+            facets.entry(tag.clone()).or_insert(0);
         }
-        let entries = counts
-            .into_keys()
-            .map(|tag| {
-                let selected = self.filter.tags.iter().any(|value| value == &tag);
-                (tag, selected)
+        let entries = facets
+            .into_iter()
+            .map(|(tag, count)| TagFacetEntry {
+                selected: self.filter.tags.iter().any(|value| value == &tag),
+                tag,
+                count,
             })
             .collect::<Vec<_>>();
         if entries.is_empty() {
@@ -1358,12 +1705,17 @@ impl App {
             (index + 1) % fields.len()
         };
         self.filter.sort = fields[next];
-        self.filter.descending = false;
         self.recompute_visible();
+        let direction = if self.filter.descending {
+            tr!(self.lang, Key::Descending)
+        } else {
+            tr!(self.lang, Key::Ascending)
+        };
         let message = tr!(
             self.lang,
-            Key::SortAscendingStatus,
-            sort_label_in(self.lang, self.filter.sort)
+            Key::SortStatus,
+            sort_label_in(self.lang, self.filter.sort),
+            direction
         );
         self.set_status(StatusKind::Info, message);
     }
@@ -1880,6 +2232,14 @@ impl App {
                     ScrollAction::None => {}
                 }
             }
+            Screen::BulkResult(state) => {
+                let max = state.results.len() + 8;
+                match scroll_event(&key, &mut state.scroll, max) {
+                    ScrollAction::Back => back = true,
+                    ScrollAction::Quit => quit = true,
+                    ScrollAction::None => {}
+                }
+            }
             _ => return,
         }
         if back {
@@ -1899,6 +2259,50 @@ impl App {
                     self.set_status(StatusKind::Info, tr!(self.lang, Key::DeleteCancelled));
                 }
                 _ => self.modal = Some(Modal::ConfirmDelete { alias }),
+            },
+            Modal::ConfirmBulkDelete { aliases } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => self.perform_bulk_delete(aliases),
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::BulkDeleteCancelled));
+                }
+                _ => self.modal = Some(Modal::ConfirmBulkDelete { aliases }),
+            },
+            Modal::BulkTag {
+                operation,
+                targets,
+                mut input,
+            } => match key.code {
+                KeyCode::Enter => {
+                    let tags = parse_tag_input(input.value());
+                    if tags.is_empty() {
+                        self.set_status(StatusKind::Error, tr!(self.lang, Key::BulkTagEmpty));
+                        self.modal = Some(Modal::BulkTag {
+                            operation,
+                            targets,
+                            input,
+                        });
+                    } else {
+                        self.perform_bulk_tag(operation, &targets, tags);
+                    }
+                }
+                KeyCode::Esc => {
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::BulkTagCancelled));
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    self.modal = Some(Modal::BulkTag {
+                        operation,
+                        targets,
+                        input,
+                    });
+                }
+                _ => {
+                    input.handle_key(key);
+                    self.modal = Some(Modal::BulkTag {
+                        operation,
+                        targets,
+                        input,
+                    });
+                }
             },
             Modal::ConfirmQuit => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => self.should_quit = true,
@@ -1996,21 +2400,22 @@ impl App {
                     self.modal = Some(Modal::TagFilter { entries, cursor });
                 }
                 KeyCode::Char(' ') | KeyCode::Char('x') => {
-                    if let Some((_tag, checked)) = entries.get_mut(cursor) {
-                        *checked = !*checked;
+                    if let Some(entry) = entries.get_mut(cursor) {
+                        entry.selected = !entry.selected;
                     }
                     self.modal = Some(Modal::TagFilter { entries, cursor });
                 }
                 KeyCode::Char('c') => {
-                    for (_tag, checked) in &mut entries {
-                        *checked = false;
+                    for entry in &mut entries {
+                        entry.selected = false;
                     }
                     self.modal = Some(Modal::TagFilter { entries, cursor });
                 }
                 KeyCode::Enter => {
                     self.filter.tags = entries
                         .into_iter()
-                        .filter_map(|(tag, checked)| checked.then_some(tag))
+                        .filter(|entry| entry.selected)
+                        .map(|entry| entry.tag)
                         .collect();
                     self.recompute_visible();
                     let count = self.filter.tags.len();
@@ -2721,6 +3126,20 @@ impl App {
                             auto: Some(reason_code),
                         });
                     }
+                    if let Screen::BulkResult(state) = &mut self.screen {
+                        state.sync = if failed {
+                            tr!(self.lang, Key::BulkSyncFailed).to_string()
+                        } else if !loader_missing.is_empty() {
+                            tr!(
+                                self.lang,
+                                Key::BulkSyncLoaderMissing,
+                                count,
+                                loader_missing.join(", ")
+                            )
+                        } else {
+                            tr!(self.lang, Key::BulkSyncCompleted, count)
+                        };
+                    }
                     if failed {
                         self.set_status(
                             StatusKind::Warning,
@@ -3025,6 +3444,17 @@ pub fn filter_summary(filter: &FilterState) -> String {
 }
 
 pub fn filter_summary_in(language: Language, filter: &FilterState) -> String {
+    filter_summary_with_counts_in(language, filter, &BTreeMap::new())
+}
+
+/// Filter summary with the shared per-tag counts appended to each active tag
+/// (`tags: git(2),work(1)`). The header uses this; callers without counts get
+/// plain tag names.
+pub fn filter_summary_with_counts_in(
+    language: Language,
+    filter: &FilterState,
+    counts: &BTreeMap<String, usize>,
+) -> String {
     let mut parts = Vec::new();
     if !filter.input.is_empty() {
         parts.push(tr!(
@@ -3034,16 +3464,17 @@ pub fn filter_summary_in(language: Language, filter: &FilterState) -> String {
         ));
     }
     if !filter.tags.is_empty() {
-        parts.push(tr!(
-            language,
-            Key::FilterTags,
-            filter
-                .tags
-                .iter()
-                .map(|tag| text::one_line(tag))
-                .collect::<Vec<_>>()
-                .join(",")
-        ));
+        let tags = filter
+            .tags
+            .iter()
+            .map(|tag| match counts.get(tag) {
+                Some(count) => format!("{}({})", text::one_line(tag), count),
+                None if !counts.is_empty() => format!("{}(0)", text::one_line(tag)),
+                None => text::one_line(tag),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        parts.push(tr!(language, Key::FilterTags, tags));
     }
     let descending = if filter.descending {
         tr!(language, Key::FilterDescendingSuffix).to_string()
@@ -3090,6 +3521,11 @@ pub fn help_lines_in(language: Language) -> Vec<String> {
         tr!(language, Key::HelpLineBrowse8).to_string(),
         tr!(language, Key::HelpLineBrowse9).to_string(),
         tr!(language, Key::HelpLineBrowse10).to_string(),
+        String::new(),
+        tr!(language, Key::HelpLineBulk).to_string(),
+        tr!(language, Key::HelpLineBulk1).to_string(),
+        tr!(language, Key::HelpLineBulk2).to_string(),
+        tr!(language, Key::HelpLineBulk3).to_string(),
         String::new(),
         tr!(language, Key::HelpLineEdit).to_string(),
         tr!(language, Key::HelpLineEdit1).to_string(),
@@ -3155,6 +3591,7 @@ mod tests {
     use super::*;
     use crate::import_export::{ExportPhase, ImportPhase};
     use crate::model::{visible_fields, Field};
+    use aliasmgr_core::bulk::BulkSkipReason;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5664,5 +6101,964 @@ mod tests {
         assert!(!help_zh.contains("BROWSE"));
         assert!(!help_zh.contains("python_script"));
         assert_ne!(help_en, help_zh);
+    }
+
+    fn seed_full(
+        app: &App,
+        name: &str,
+        shells: Vec<ShellKind>,
+        tags: &[&str],
+        enabled: bool,
+        target_type: aliasmgr_core::model::TargetType,
+        offset_seconds: i64,
+    ) -> AliasRecord {
+        let timestamp = chrono::Utc::now() + chrono::Duration::seconds(offset_seconds);
+        let mut alias = AliasRecord {
+            name: name.into(),
+            executable: "tool".into(),
+            shells,
+            tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
+            enabled,
+            target_type,
+            created_at: timestamp,
+            updated_at: timestamp,
+            ..Default::default()
+        };
+        alias.record_checksum = aliasmgr_core::model::record_checksum(&alias).unwrap();
+        app.database.insert_alias(&alias).unwrap();
+        alias
+    }
+
+    fn visible_names(app: &App) -> Vec<String> {
+        app.visible
+            .iter()
+            .map(|index| app.snapshot.aliases[*index].name.clone())
+            .collect()
+    }
+
+    fn marked_names(app: &App) -> Vec<String> {
+        app.snapshot
+            .aliases
+            .iter()
+            .filter(|alias| app.marked.contains(&alias.id))
+            .map(|alias| alias.name.clone())
+            .collect()
+    }
+
+    fn bulk_results(app: &App) -> &[BulkItemResult] {
+        match &app.screen {
+            Screen::BulkResult(state) => &state.results,
+            other => panic!("expected bulk result screen, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tag_facet_uses_core_counts_multi_selects_and_combines_filters() {
+        let root = temp_root("tag-facet");
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        seed_full(
+            &app,
+            "delta",
+            vec![ShellKind::Bash],
+            &["git", "work"],
+            true,
+            target.clone(),
+            0,
+        );
+        seed_full(
+            &app,
+            "eps",
+            vec![ShellKind::Bash],
+            &["git"],
+            true,
+            target.clone(),
+            10,
+        );
+        seed_full(
+            &app,
+            "gamma",
+            vec![ShellKind::Bash],
+            &["git", "work"],
+            false,
+            target,
+            20,
+        );
+        app.reload();
+        assert_eq!(app.tag_counts.get("git"), Some(&3));
+        assert_eq!(app.tag_counts.get("work"), Some(&2));
+
+        app.handle_key(key(KeyCode::Char('t')));
+        let Some(Modal::TagFilter { entries, cursor }) = &app.modal else {
+            panic!("tag facet modal");
+        };
+        assert_eq!(*cursor, 0);
+        assert_eq!(
+            entries,
+            &vec![
+                TagFacetEntry {
+                    tag: "git".into(),
+                    count: 3,
+                    selected: false,
+                },
+                TagFacetEntry {
+                    tag: "work".into(),
+                    count: 2,
+                    selected: false,
+                },
+            ]
+        );
+        // Space toggles multiple tags; Enter applies AND semantics.
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.filter.tags, vec!["git", "work"]);
+        assert_eq!(visible_names(&app), vec!["delta", "gamma"]);
+        let summary = filter_summary_with_counts_in(Language::En, &app.filter, &app.tag_counts);
+        assert!(summary.contains("tags: git(3),work(2)"), "{summary}");
+
+        // Reopening the facet reflects the active selection; c + Enter clears.
+        app.handle_key(key(KeyCode::Char('t')));
+        let Some(Modal::TagFilter { entries, .. }) = &app.modal else {
+            panic!("tag facet modal");
+        };
+        assert!(entries.iter().all(|entry| entry.selected));
+        app.handle_key(key(KeyCode::Char('c')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.filter.tags.is_empty());
+        assert_eq!(app.visible.len(), 3);
+
+        // Esc cancels the picker without changing the applied filter.
+        app.handle_key(key(KeyCode::Char('t')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        assert!(app.filter.tags.is_empty());
+        assert!(app.status.text.contains("unchanged"));
+
+        // Combine AND tag filter, search and descending sort deterministically.
+        app.handle_key(key(KeyCode::Char('t')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.filter.sort, SortField::UpdatedAt);
+        app.handle_key(key(KeyCode::Char('O')));
+        assert!(app.filter.descending);
+        app.filter.input = TextInput::new("a");
+        app.recompute_visible();
+        // Best match first: delta and gamma tie on substring score, so the
+        // selected updated_at descending sort decides (gamma is newest).
+        assert_eq!(visible_names(&app), vec!["gamma", "delta"]);
+        let summary = filter_summary_with_counts_in(Language::En, &app.filter, &app.tag_counts);
+        assert!(summary.contains("search: a"), "{summary}");
+        assert!(summary.contains("tags: git(3),work(2)"), "{summary}");
+        assert!(summary.contains("sort: updated_at desc"), "{summary}");
+
+        // One Esc clears search, tags, sort and descending together.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.filter.tags.is_empty());
+        assert_eq!(app.filter.sort, SortField::Name);
+        assert!(!app.filter.descending);
+        assert!(app.filter.input.is_empty());
+        assert_eq!(app.visible.len(), 3);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tag_facet_reports_no_tags_and_keeps_missing_active_tag_clearable() {
+        let root = temp_root("tag-empty");
+        let mut app = App::new(root.clone()).unwrap();
+        app.handle_key(key(KeyCode::Char('t')));
+        assert!(app.modal.is_none());
+        assert!(app.status.text.contains("no tags"));
+        seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &["git"],
+            true,
+            aliasmgr_core::model::TargetType::NativeExecutable,
+            0,
+        );
+        app.reload();
+        app.filter.tags = vec!["ghost".into()];
+        app.recompute_visible();
+        assert!(app.visible.is_empty());
+        let summary = filter_summary_with_counts_in(Language::En, &app.filter, &app.tag_counts);
+        assert!(summary.contains("tags: ghost"), "{summary}");
+        app.handle_key(key(KeyCode::Char('t')));
+        let Some(Modal::TagFilter { entries, cursor }) = &app.modal else {
+            panic!("tag facet modal");
+        };
+        assert_eq!(*cursor, 0);
+        assert_eq!(
+            entries,
+            &vec![
+                TagFacetEntry {
+                    tag: "ghost".into(),
+                    count: 0,
+                    selected: true,
+                },
+                TagFacetEntry {
+                    tag: "git".into(),
+                    count: 1,
+                    selected: false,
+                },
+            ]
+        );
+        // Deselect the stale tag and re-apply to restore the list.
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.filter.tags, vec!["git"]);
+        assert_eq!(visible_names(&app), vec!["alpha"]);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sort_cycle_covers_every_core_field_preserves_descending_and_matches_core() {
+        let root = temp_root("sort-all");
+        let mut app = App::new(root.clone()).unwrap();
+        seed_full(
+            &app,
+            "zeta",
+            vec![ShellKind::Bash],
+            &[],
+            true,
+            aliasmgr_core::model::TargetType::PythonScript,
+            10,
+        );
+        seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &[],
+            false,
+            aliasmgr_core::model::TargetType::NativeExecutable,
+            30,
+        );
+        app.reload();
+        assert_eq!(visible_names(&app), vec!["alpha", "zeta"]);
+
+        let assert_matches_core = |app: &App| {
+            let query = SearchQuery {
+                query: app.filter.input.value().to_string(),
+                fuzzy: app.filter.fuzzy,
+                field: app.filter.field,
+                limit: 0,
+                sort: app.filter.sort,
+                descending: app.filter.descending,
+                tag_filter: app.filter.tags.clone(),
+            };
+            let expected = search(&app.snapshot.aliases, &query)
+                .into_iter()
+                .map(|result| result.alias.name)
+                .collect::<Vec<_>>();
+            assert_eq!(visible_names(app), expected);
+        };
+
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.filter.sort, SortField::UpdatedAt);
+        assert!(!app.filter.descending);
+        assert!(app.status.text.contains("updated_at (ascending)"));
+        assert_eq!(visible_names(&app), vec!["zeta", "alpha"]);
+        assert_matches_core(&app);
+
+        app.handle_key(key(KeyCode::Char('O')));
+        assert!(app.filter.descending);
+        assert_eq!(visible_names(&app), vec!["alpha", "zeta"]);
+        assert_matches_core(&app);
+
+        // Cycling keeps the user's descending choice and reflects it in status.
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.filter.sort, SortField::CreatedAt);
+        assert!(app.filter.descending);
+        assert!(app.status.text.contains("created_at (descending)"));
+        assert_eq!(visible_names(&app), vec!["alpha", "zeta"]);
+        assert_matches_core(&app);
+
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.filter.sort, SortField::TargetType);
+        assert_eq!(visible_names(&app), vec!["zeta", "alpha"]);
+        assert_matches_core(&app);
+
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.filter.sort, SortField::Enabled);
+        assert_eq!(visible_names(&app), vec!["zeta", "alpha"]);
+        assert_matches_core(&app);
+
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.filter.sort, SortField::Name);
+        assert_eq!(visible_names(&app), vec!["zeta", "alpha"]);
+        assert_matches_core(&app);
+
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.filter.sort, SortField::UpdatedAt);
+        assert_matches_core(&app);
+
+        let summary = filter_summary_with_counts_in(Language::En, &app.filter, &app.tag_counts);
+        assert!(summary.contains("sort: updated_at desc"), "{summary}");
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.filter.sort, SortField::Name);
+        assert!(!app.filter.descending);
+        assert_eq!(visible_names(&app), vec!["alpha", "zeta"]);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn multi_select_marks_toggles_selects_visible_and_esc_clears() {
+        let root = temp_root("bulk-select");
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &[],
+            true,
+            target.clone(),
+            0,
+        );
+        seed_full(
+            &app,
+            "beta",
+            vec![ShellKind::Bash],
+            &[],
+            true,
+            target.clone(),
+            1,
+        );
+        seed_full(&app, "gamma", vec![ShellKind::Bash], &[], true, target, 2);
+        app.reload();
+
+        app.handle_key(key(KeyCode::Char('v')));
+        assert!(app.selection_mode);
+        assert!(app.marked.is_empty());
+        assert!(app.status.text.contains("multi-select"));
+
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert_eq!(marked_names(&app), vec!["alpha"]);
+        assert!(
+            app.database
+                .get_alias_by_name("alpha")
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
+
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert_eq!(marked_names(&app), vec!["alpha", "beta"]);
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert_eq!(marked_names(&app), vec!["alpha"]);
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert_eq!(marked_names(&app), vec!["alpha", "beta"]);
+
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(marked_names(&app), vec!["alpha", "beta", "gamma"]);
+        assert!(app.status.text.contains("selected 3"));
+
+        // v toggles the mode off and clears marks.
+        app.handle_key(key(KeyCode::Char('v')));
+        assert!(!app.selection_mode);
+        assert!(app.marked.is_empty());
+        assert!(app.status.text.contains("exited"));
+
+        // Single-item Space still toggles enable/disable outside selection mode.
+        select_name(&mut app, "alpha");
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert!(
+            !app.database
+                .get_alias_by_name("alpha")
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
+
+        // `a` selects only rows visible under the current filter.
+        app.handle_key(key(KeyCode::Char('v')));
+        app.filter.input = TextInput::new("gamma");
+        app.recompute_visible();
+        assert_eq!(visible_names(&app), vec!["gamma"]);
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(marked_names(&app), vec!["gamma"]);
+        // Esc exits multi-select without clearing the search filter.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.selection_mode);
+        assert!(app.marked.is_empty());
+        assert_eq!(app.filter.input.value(), "gamma");
+        assert_eq!(visible_names(&app), vec!["gamma"]);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn selection_prunes_deleted_records_on_refresh_and_editors_ignore_v() {
+        let root = temp_root("bulk-select-refresh");
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &[],
+            true,
+            target.clone(),
+            0,
+        );
+        seed_full(&app, "beta", vec![ShellKind::Bash], &[], true, target, 1);
+        app.reload();
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(marked_names(&app), vec!["alpha", "beta"]);
+
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        AliasService::new(&other).delete("beta").unwrap();
+        drop(other);
+        app.reload();
+        assert_eq!(marked_names(&app), vec!["alpha"]);
+        assert!(app.selection_mode);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.selection_mode);
+
+        // `v` is plain text inside a dirty editor and does not clear the draft.
+        select_name(&mut app, "alpha");
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        app.handle_key(key(KeyCode::Char('v')));
+        assert!(!app.selection_mode);
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "unsaved".into();
+        }
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.modal, Some(Modal::ConfirmDiscard)));
+        app.handle_key(key(KeyCode::Char('n')));
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor kept");
+        };
+        assert_eq!(editor.draft.description, "unsaved");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bulk_enable_disable_results_skip_and_start_one_auto_sync() {
+        let root = temp_root("bulk-enable");
+        set_runtime(&root, |config| config.runtime.auto_sync = true);
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        let alpha = seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &[],
+            false,
+            target.clone(),
+            0,
+        );
+        let beta = seed_full(
+            &app,
+            "beta",
+            vec![ShellKind::Zsh],
+            &[],
+            false,
+            target.clone(),
+            1,
+        );
+        let gamma = seed_full(
+            &app,
+            "gamma",
+            vec![ShellKind::Bash, ShellKind::Zsh],
+            &[],
+            true,
+            target,
+            2,
+        );
+        app.reload();
+
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('a')));
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(!app.selection_mode);
+        assert!(app.marked.is_empty());
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].name, "alpha");
+        assert_eq!(results[0].outcome, BulkOutcome::Updated);
+        assert_eq!(results[0].shells, vec![ShellKind::Bash]);
+        assert_eq!(results[1].name, "beta");
+        assert_eq!(results[1].outcome, BulkOutcome::Updated);
+        assert_eq!(results[1].shells, vec![ShellKind::Zsh]);
+        assert_eq!(results[2].name, "gamma");
+        assert_eq!(
+            results[2].outcome,
+            BulkOutcome::Skipped(BulkSkipReason::AlreadyEnabled)
+        );
+        assert!(results[2].shells.is_empty());
+        assert!(app.status.text.contains("updated 2, skipped 1, failed 0"));
+        assert!(app.status.text.contains("Bulk enable"));
+        assert!(app.database.get_alias(alpha.id).unwrap().unwrap().enabled);
+        assert_eq!(
+            app.database.get_alias(alpha.id).unwrap().unwrap().revision,
+            alpha.revision + 1
+        );
+        assert_eq!(
+            app.database.get_alias(beta.id).unwrap().unwrap().revision,
+            beta.revision + 1
+        );
+        assert_eq!(
+            app.database.get_alias(gamma.id).unwrap().unwrap().revision,
+            gamma.revision,
+            "skipped item must not bump its revision"
+        );
+        assert!(matches!(
+            app.jobs.running(),
+            Some(JobKind::AutoSync { shells, reason })
+                if shells == &vec![ShellKind::Bash, ShellKind::Zsh]
+                    && reason == "bulk_enable"
+        ));
+        wait_for_jobs(&mut app);
+        let Screen::BulkResult(state) = &app.screen else {
+            panic!("bulk results stay visible while auto-sync completes");
+        };
+        assert!(state.sync.contains("synced 2 shell(s)"), "{}", state.sync);
+        assert!(!app.jobs.is_busy());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // Disable all three: every item changes this time.
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('a')));
+        app.handle_key(key(KeyCode::Char('u')));
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results.len(), 3);
+        assert!(results
+            .iter()
+            .all(|result| result.outcome == BulkOutcome::Updated));
+        assert!(matches!(
+            app.jobs.running(),
+            Some(JobKind::AutoSync { shells, reason })
+                if shells == &vec![ShellKind::Bash, ShellKind::Zsh]
+                    && reason == "bulk_disable"
+        ));
+        wait_for_jobs(&mut app);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // No marks: warn and do not write or start a job.
+        app.handle_key(key(KeyCode::Char('v')));
+        let before = app.snapshot.fingerprint.clone();
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(app.selection_mode);
+        assert!(app.status.text.contains("no aliases marked"));
+        assert_eq!(app.snapshot.fingerprint, before);
+        assert!(!app.jobs.is_busy());
+
+        // A busy background job refuses the bulk write before touching the DB.
+        select_name(&mut app, "alpha");
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.jobs.mark_running_for_test(JobKind::Doctor);
+        app.handle_key(key(KeyCode::Char('u')));
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(app.status.text.contains("background job"));
+        assert!(!app.database.get_alias(alpha.id).unwrap().unwrap().enabled);
+        assert!(app.selection_mode);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bulk_enable_reports_stale_conflicts_without_overwriting() {
+        let root = temp_root("bulk-enable-conflict");
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &[],
+            false,
+            target.clone(),
+            0,
+        );
+        seed_full(&app, "beta", vec![ShellKind::Bash], &[], false, target, 1);
+        app.reload();
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('a')));
+
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        let beta = app.database.get_alias_by_name("beta").unwrap().unwrap();
+        let mut external = beta.clone();
+        external.description = "external edit".into();
+        let external = AliasService::new(&other)
+            .update_checked(external, beta.revision)
+            .unwrap();
+        drop(other);
+
+        app.handle_key(key(KeyCode::Char('e')));
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results[0].name, "alpha");
+        assert_eq!(results[0].outcome, BulkOutcome::Updated);
+        assert_eq!(results[1].name, "beta");
+        assert!(matches!(results[1].outcome, BulkOutcome::Conflict(_)));
+        assert!(app.status.text.contains("updated 1, skipped 0, failed 1"));
+        assert_eq!(app.status.kind, StatusKind::Warning);
+        let stored = app.database.get_alias_by_name("beta").unwrap().unwrap();
+        assert!(!stored.enabled, "conflict must not write the enable");
+        assert_eq!(stored.description, "external edit");
+        assert_eq!(stored.revision, external.revision);
+        assert!(!app.jobs.is_busy(), "auto-sync is off in temp_root");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bulk_delete_requires_confirmation_and_retires_tombstones_once() {
+        let root = temp_root("bulk-delete");
+        set_runtime(&root, |config| config.runtime.auto_sync = true);
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash, ShellKind::Zsh],
+            &[],
+            true,
+            target.clone(),
+            0,
+        );
+        seed_full(
+            &app,
+            "beta",
+            vec![ShellKind::Bash],
+            &[],
+            true,
+            target.clone(),
+            1,
+        );
+        seed_full(&app, "gamma", vec![ShellKind::Zsh], &[], true, target, 2);
+        app.reload();
+        app.handle_key(key(KeyCode::Char('v')));
+        select_name(&mut app, "alpha");
+        app.handle_key(key(KeyCode::Char(' ')));
+        select_name(&mut app, "beta");
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert_eq!(marked_names(&app), vec!["alpha", "beta"]);
+
+        app.handle_key(key(KeyCode::Char('d')));
+        let Some(Modal::ConfirmBulkDelete { aliases }) = &app.modal else {
+            panic!("bulk delete confirm modal");
+        };
+        assert_eq!(
+            aliases
+                .iter()
+                .map(|alias| alias.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta"]
+        );
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(app.modal.is_none());
+        assert!(app.selection_mode);
+        assert_eq!(marked_names(&app), vec!["alpha", "beta"]);
+        assert!(app.database.get_alias_by_name("alpha").unwrap().is_some());
+        assert!(app.status.text.contains("cancelled"));
+
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        assert!(app.selection_mode);
+        assert!(app.database.get_alias_by_name("beta").unwrap().is_some());
+
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(!app.selection_mode);
+        assert!(app.marked.is_empty());
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].outcome, BulkOutcome::Updated);
+        assert_eq!(results[0].shells, vec![ShellKind::Bash, ShellKind::Zsh]);
+        assert_eq!(results[1].outcome, BulkOutcome::Updated);
+        assert_eq!(results[1].shells, vec![ShellKind::Bash]);
+        assert!(app.status.text.contains("updated 2, skipped 0, failed 0"));
+        assert!(app.database.get_alias_by_name("alpha").unwrap().is_none());
+        assert!(app.database.get_alias_by_name("beta").unwrap().is_none());
+        assert!(app.database.get_alias_by_name("gamma").unwrap().is_some());
+        let mut bash_retired = app
+            .database
+            .managed_name_set(&ShellKind::Bash)
+            .unwrap()
+            .retired;
+        bash_retired.sort();
+        assert_eq!(bash_retired, vec!["alpha", "beta"]);
+        assert_eq!(
+            app.database
+                .managed_name_set(&ShellKind::Zsh)
+                .unwrap()
+                .retired,
+            vec!["alpha"]
+        );
+        assert!(matches!(
+            app.jobs.running(),
+            Some(JobKind::AutoSync { shells, reason })
+                if shells == &vec![ShellKind::Bash, ShellKind::Zsh]
+                    && reason == "bulk_delete"
+        ));
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::BulkResult(_)));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bulk_delete_reports_stale_and_missing_items_without_rollback() {
+        let root = temp_root("bulk-delete-partial");
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &[],
+            true,
+            target.clone(),
+            0,
+        );
+        seed_full(
+            &app,
+            "beta",
+            vec![ShellKind::Bash],
+            &[],
+            true,
+            target.clone(),
+            1,
+        );
+        seed_full(&app, "gamma", vec![ShellKind::Bash], &[], true, target, 2);
+        app.reload();
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('a')));
+
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        let beta = app.database.get_alias_by_name("beta").unwrap().unwrap();
+        let mut external = beta.clone();
+        external.description = "external edit".into();
+        AliasService::new(&other)
+            .update_checked(external, beta.revision)
+            .unwrap();
+        AliasService::new(&other).delete("gamma").unwrap();
+        drop(other);
+
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Char('y')));
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].name, "alpha");
+        assert_eq!(results[0].outcome, BulkOutcome::Updated);
+        assert_eq!(results[1].name, "beta");
+        assert!(matches!(results[1].outcome, BulkOutcome::Conflict(_)));
+        assert_eq!(results[2].name, "gamma");
+        assert_eq!(results[2].outcome, BulkOutcome::NotFound);
+        assert!(app.status.text.contains("updated 1, skipped 0, failed 2"));
+        assert_eq!(app.status.kind, StatusKind::Warning);
+        assert!(app.database.get_alias_by_name("alpha").unwrap().is_none());
+        let stored = app.database.get_alias_by_name("beta").unwrap().unwrap();
+        assert_eq!(stored.description, "external edit");
+        assert!(app.database.get_alias_by_name("gamma").unwrap().is_none());
+        let retired = app
+            .database
+            .managed_name_set(&ShellKind::Bash)
+            .unwrap()
+            .retired;
+        assert!(retired.contains(&"alpha".to_string()));
+        assert!(
+            !retired.contains(&"beta".to_string()),
+            "a conflicted delete must not write a tombstone for beta"
+        );
+        assert!(!app.jobs.is_busy(), "auto-sync is off in temp_root");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bulk_tag_modal_normalizes_adds_removes_skips_cancels_and_reports_conflicts() {
+        assert_eq!(
+            parse_tag_input(" work , ops , work , "),
+            vec!["work", "ops"]
+        );
+        assert!(parse_tag_input(" , ").is_empty());
+        let root = temp_root("bulk-tag");
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        let alpha = seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &["git"],
+            true,
+            target.clone(),
+            0,
+        );
+        let beta = seed_full(
+            &app,
+            "beta",
+            vec![ShellKind::Bash],
+            &["git"],
+            true,
+            target.clone(),
+            1,
+        );
+        let gamma = seed_full(
+            &app,
+            "gamma",
+            vec![ShellKind::Bash],
+            &["base"],
+            true,
+            target,
+            2,
+        );
+        app.reload();
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('a')));
+
+        app.handle_key(key(KeyCode::Char('t')));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::BulkTag {
+                operation: BulkOperation::AddTag,
+                ..
+            })
+        ));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.modal.is_some());
+        assert!(app.status.text.contains("at least one non-empty tag"));
+        assert_eq!(
+            app.database.get_alias(alpha.id).unwrap().unwrap().tags,
+            vec!["git"]
+        );
+
+        type_chars(&mut app, " work , ops , work ,");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(!app.selection_mode);
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results.len(), 3);
+        assert!(results
+            .iter()
+            .all(|result| result.outcome == BulkOutcome::Updated));
+        assert!(app.status.text.contains("updated 3, skipped 0, failed 0"));
+        assert_eq!(
+            app.database.get_alias(alpha.id).unwrap().unwrap().tags,
+            vec!["git", "work", "ops"]
+        );
+        assert_eq!(
+            app.database.get_alias(beta.id).unwrap().unwrap().tags,
+            vec!["git", "work", "ops"]
+        );
+        assert_eq!(
+            app.database.get_alias(gamma.id).unwrap().unwrap().tags,
+            vec!["base", "work", "ops"]
+        );
+        let Screen::BulkResult(state) = &app.screen else {
+            panic!("bulk result");
+        };
+        assert!(state.sync.contains("auto-sync is off"), "{}", state.sync);
+        assert!(!app.jobs.is_busy());
+        app.handle_key(key(KeyCode::Esc));
+
+        // Remove from two aliases; then remove an absent tag -> skip.
+        app.handle_key(key(KeyCode::Char('v')));
+        select_name(&mut app, "beta");
+        app.handle_key(key(KeyCode::Char(' ')));
+        select_name(&mut app, "gamma");
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('T')));
+        type_chars(&mut app, " work , nope ");
+        app.handle_key(key(KeyCode::Enter));
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results.len(), 2);
+        assert!(results
+            .iter()
+            .all(|result| result.outcome == BulkOutcome::Updated));
+        assert_eq!(
+            app.database.get_alias(beta.id).unwrap().unwrap().tags,
+            vec!["git", "ops"]
+        );
+        assert_eq!(
+            app.database.get_alias(gamma.id).unwrap().unwrap().tags,
+            vec!["base", "ops"]
+        );
+        app.handle_key(key(KeyCode::Esc));
+
+        app.handle_key(key(KeyCode::Char('v')));
+        select_name(&mut app, "beta");
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('T')));
+        type_chars(&mut app, "work");
+        app.handle_key(key(KeyCode::Enter));
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].outcome,
+            BulkOutcome::Skipped(BulkSkipReason::TagNotPresent)
+        );
+        assert!(app.status.text.contains("updated 0, skipped 1, failed 0"));
+        let Screen::BulkResult(state) = &app.screen else {
+            panic!("bulk result");
+        };
+        assert!(state.sync.contains("no successful changes"));
+        assert!(!app.jobs.is_busy());
+        app.handle_key(key(KeyCode::Esc));
+
+        // Esc cancels the tag modal and keeps marks and data untouched.
+        app.handle_key(key(KeyCode::Char('v')));
+        select_name(&mut app, "alpha");
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('T')));
+        type_chars(&mut app, "git");
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        assert!(app.selection_mode);
+        assert_eq!(marked_names(&app), vec!["alpha"]);
+        assert_eq!(
+            app.database.get_alias(alpha.id).unwrap().unwrap().tags,
+            vec!["git", "work", "ops"]
+        );
+        assert!(app.status.text.contains("cancelled"));
+        app.handle_key(key(KeyCode::Esc));
+
+        // A stale target reports a conflict and is not silently overwritten.
+        app.handle_key(key(KeyCode::Char('v')));
+        select_name(&mut app, "alpha");
+        app.handle_key(key(KeyCode::Char(' ')));
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        let stored = app.database.get_alias(alpha.id).unwrap().unwrap();
+        let mut external = stored.clone();
+        external.description = "external edit".into();
+        let external = AliasService::new(&other)
+            .update_checked(external, stored.revision)
+            .unwrap();
+        drop(other);
+        app.handle_key(key(KeyCode::Char('t')));
+        type_chars(&mut app, "fresh");
+        app.handle_key(key(KeyCode::Enter));
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results.len(), 1);
+        assert!(matches!(results[0].outcome, BulkOutcome::Conflict(_)));
+        let stored = app.database.get_alias(alpha.id).unwrap().unwrap();
+        assert_eq!(stored.description, "external edit");
+        assert_eq!(stored.revision, external.revision);
+        assert_eq!(stored.tags, vec!["git", "work", "ops"]);
+        assert!(app.status.text.contains("failed 1"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
