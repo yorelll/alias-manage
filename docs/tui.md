@@ -272,7 +272,8 @@ first-run and repair, with these additions:
   loader state (missing / valid / stale / other config root / unreadable /
   unsafe / unavailable / error), the profile change (write, replace/relocate,
   remove or none), the enabled-intent change, the backup directory and
-  `backups.rc_keep` (or that no backup is needed), the shared-profile caveat
+  effective retention `backups.rc_keep.max(1)` (a fresh backup is always kept,
+  so `rc_keep=0` displays 1; or that no backup is needed), the shared-profile caveat
   when another shell resolves to the same path, the block to write or the
   current block to remove/replace, and that the alias database, generated files
   and target files are never modified or deleted. `y` confirms exactly this

@@ -1416,32 +1416,82 @@ mod tests {
         let relative_state = inspect_loader_with_config(&config, &paths, "bash");
         assert_eq!(relative_state.state, LoaderBlockState::Stale);
 
-        // Case sensitivity follows the platform: a case-different root is
-        // OtherConfigRoot on Unix, while Windows folds ASCII case and reports
-        // the differing block as Stale instead.
-        let expected_str = expected_generated.to_string_lossy().into_owned();
-        let case_altered: String = expected_str
+        // Case sensitivity follows the platform: flip case only in a directory
+        // component above `generated/` while keeping `generated` and `bash.sh`
+        // exact. That is OtherConfigRoot on Unix, while Windows folds ASCII
+        // case and reports the differing block as Stale instead.
+        let generated_dir = expected_generated
+            .parent()
+            .expect("generated path has a parent");
+        assert_eq!(
+            generated_dir.file_name().and_then(|name| name.to_str()),
+            Some("generated")
+        );
+        let file_name = expected_generated
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("generated path has a file name");
+        assert_eq!(file_name, "bash.sh");
+        let root_dir = generated_dir.parent().expect("generated dir has a parent");
+        let root_str = root_dir.to_string_lossy().into_owned();
+        let (target_index, target_char) = root_str
+            .char_indices()
+            .rev()
+            .find(|(_, character)| character.is_ascii_alphabetic())
+            .expect("temp root contains an ASCII letter");
+        let flip = |character: char| {
+            if character.is_ascii_lowercase() {
+                character.to_ascii_uppercase()
+            } else {
+                character.to_ascii_lowercase()
+            }
+        };
+        let replaced = flip(target_char);
+        let altered_root: String = root_str
             .char_indices()
             .map(|(index, character)| {
-                if index > 0 && character.is_ascii_alphabetic() {
-                    if character.is_ascii_lowercase() {
-                        character.to_ascii_uppercase()
-                    } else {
-                        character.to_ascii_lowercase()
-                    }
+                if index == target_index {
+                    replaced
                 } else {
                     character
                 }
             })
             .collect();
-        assert_ne!(case_altered, expected_str);
-        let case_block = common::render_loader(Path::new(&case_altered));
+        assert_ne!(altered_root, root_str);
+        let case_altered = PathBuf::from(&altered_root)
+            .join("generated")
+            .join(file_name);
+        assert_eq!(
+            case_altered
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str()),
+            Some("generated")
+        );
+        assert_eq!(
+            case_altered.file_name().and_then(|name| name.to_str()),
+            Some(file_name)
+        );
+        let case_block = common::render_loader(&case_altered);
         fs::write(&profile, case_block).unwrap();
         let case_state = inspect_loader_with_config(&config, &paths, "bash");
         #[cfg(windows)]
         assert_eq!(case_state.state, LoaderBlockState::Stale);
         #[cfg(not(windows))]
         assert_eq!(case_state.state, LoaderBlockState::OtherConfigRoot);
+
+        // A case-only change in the generated filename is not a valid
+        // other-root shape on Unix and is folded on Windows; both are Stale.
+        let altered_file_name = if file_name == file_name.to_ascii_uppercase() {
+            file_name.to_ascii_lowercase()
+        } else {
+            file_name.to_ascii_uppercase()
+        };
+        assert_ne!(altered_file_name, file_name);
+        let filename_case_block = common::render_loader(&generated_dir.join(&altered_file_name));
+        fs::write(&profile, filename_case_block).unwrap();
+        let filename_case_state = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(filename_case_state.state, LoaderBlockState::Stale);
 
         let _ = fs::remove_dir_all(other_root);
         let _ = fs::remove_dir_all(root);
