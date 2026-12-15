@@ -336,6 +336,8 @@
 
 ## 10. Round 2：Phase 5 扩展（A3 → B3 → C3）
 
+> R2.4 状态：已完成（`15ac714` + `477df22` + `1502eb4`；B3k NO FINDINGS；C3k PASS：CLI 22/22×2、TUI 46/46×2、GUI/verify 通过）。
+
 > R2.3 状态：已完成（`618228c` + `57cb971`；B3j NO FINDINGS；C3j PASS：Win/Linux 各 36/36、CLI/GUI 测试通过）。
 
 > R2.2 状态：已完成（`0a2ab47` + `0a2a65f` + `b31a2c1`；B3i NO FINDINGS；C3i PASS：Windows 28/28、Linux 24/24、CLI/GUI 测试通过）。
