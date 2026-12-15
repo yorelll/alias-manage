@@ -244,7 +244,7 @@ non-blocking notice modal only when action is needed:
 - An enabled shell whose executable disappeared or whose loader block is
   missing/unavailable/invalid: `Enter` opens the repair preview, `i` ignores it
   for this session, `d` persists `enabled=false` (the loader block is left for
-  `aliasmgr shell uninstall`).
+  the settings shell panel `u` or `aliasmgr shell uninstall`).
 - A newly detected, non-WSL shell that is not enabled and was not dismissed:
   `Enter` opens the setup preview, `d` records the current executable in
   `shells.seen` (persisted), so it is not offered again; a reinstall at a
@@ -265,6 +265,36 @@ first-run and repair, with these additions:
   disables the selected shell immediately (persisted; loader block retained).
   An explicit deselect/disable is never re-added by a rescan or by the presence
   of a leftover valid loader.
+- `i` (install/repair loader) and `u` (remove loader) act on the selected shell
+  through the shared core `shell_setup::plan_loader_action` /
+  `apply_loader_action`. Neither key writes anything immediately: each opens an
+  impact confirmation modal showing the target profile/RC path, the current
+  loader state (missing / valid / stale / other config root / unreadable /
+  unsafe / unavailable / error), the profile change (write, replace/relocate,
+  remove or none), the enabled-intent change, the backup directory and
+  `backups.rc_keep` (or that no backup is needed), the shared-profile caveat
+  when another shell resolves to the same path, the block to write or the
+  current block to remove/replace, and that the alias database, generated files
+  and target files are never modified or deleted. `y` confirms exactly this
+  single-shell action; `n`/`Esc` cancels without touching the profile or
+  config. `Up`/`Down` scroll the preview.
+- Loader action ordering matches the CLI: install/repair writes the marked
+  block first and enables the shell only after success; remove deletes only the
+  marked block (other profile content, backups, the database, generated files
+  and target files stay) and disables the shell only after success. A failure
+  leaves `shells.enabled` unchanged, reports the error in the result view and
+  keeps the failure visible; success reports the block change, intent change,
+  backup path when one was created and the reload command for install/repair,
+  refreshes rows/plans and returns to Settings on the next key. Repeating an
+  action is idempotent.
+- WSL launcher rows, unpaired/duplicated markers, unreadable profiles, missing
+  profile targets and invalid profile overrides are refused before any modal
+  opens, with a localized explanation (run `aliasmgr doctor` inside the WSL
+  distribution, fix markers/profile path, or configure a profile override).
+  Shared profiles are allowed with the caveat that one loader block can source
+  only one generated file. Path-editor drafts are not clobbered by a loader
+  action; pending manual overrides for the selected shell are planned against
+  the persisted config that apply actually uses.
 - Loader status and target path are shown per shell. Applying is idempotent and
   does not rewrite a matching block.
 - The panel re-reads the shared config whenever it rescans or builds a preview,
@@ -458,9 +488,10 @@ never shows raw Chinese core findings; core/CLI behavior is unchanged. The two
 `STALE_ACTION_MANUAL`, the documented cross-crate contract used by the TUI
 localizer (an unknown future remedy falls back to the raw core text). `s`
 starts a sync (the actionable fix for stale/missing generated files); `r`
-rescans. To enable a Shell or install/repair a loader, use the
-first-run/settings shell panel; the advanced uninstall action remains
-`aliasmgr shell uninstall` with the CLI.
+rescans. To enable a Shell or install/repair/remove a loader with an impact
+preview and confirmation, use the first-run/settings shell panel (`i`/`u`);
+the CLI `aliasmgr shell install`/`shell uninstall` commands remain available
+with the same ordering and semantics.
 
 A leftover generated file with no alias or tombstone, and a `shell_state`-only
 shell, are not targeted by `sync`. They therefore never keep the header at

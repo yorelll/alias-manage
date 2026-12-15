@@ -884,6 +884,231 @@ export function shellSetupOutcomeLines(
   return lines;
 }
 
+// ── Per-shell loader actions (R2.2 install/repair/remove with impact preview) ──
+
+export type LoaderAction = "install_repair" | "uninstall";
+
+export interface LoaderActionBlocker {
+  /** wsl_manual | loader_unavailable | loader_unsafe | loader_unreadable | loader_permission | loader_io | loader_config */
+  code: string;
+  detail: string;
+}
+
+export interface LoaderActionPlan {
+  shell: string;
+  action: LoaderAction;
+  target: string | null;
+  /** missing | valid | stale | other_config_root | unreadable | unsafe | unavailable | error */
+  current: string;
+  sharedWith: string[];
+  enabled: boolean;
+  detected: boolean;
+  wsl: boolean;
+  block: string | null;
+  currentBlock: string | null;
+  /** none | write | replace | remove */
+  blockChange: string;
+  /** true enables, false disables, null leaves intent unchanged */
+  enabledChange: boolean | null;
+  backupDir: string | null;
+  backupKeep: number;
+  backupWillCreate: boolean;
+  blocked: LoaderActionBlocker | null;
+}
+
+export function normalizeLoaderActionPlan(value: unknown): LoaderActionPlan {
+  const source = isRecord(value) ? value : {};
+  const rawBlocked = isRecord(source.blocked) ? source.blocked : null;
+  return {
+    shell: normalizeShellValue(source.shell),
+    action: source.action === "uninstall" ? "uninstall" : "install_repair",
+    target: textOrNull(source.target),
+    current: typeof source.current === "string" && source.current ? source.current : "missing",
+    sharedWith: toStringList(source.shared_with).map(normalizeShellValue).filter(Boolean),
+    enabled: source.enabled === true,
+    detected: source.detected === true,
+    wsl: source.wsl === true,
+    block: textOrNull(source.block),
+    currentBlock: textOrNull(source.current_block),
+    blockChange: typeof source.block_change === "string" ? source.block_change : "none",
+    enabledChange: typeof source.enabled_change === "boolean" ? source.enabled_change : null,
+    backupDir: textOrNull(source.backup_dir),
+    backupKeep: typeof source.backup_keep === "number" && Number.isFinite(source.backup_keep) && source.backup_keep >= 0
+      ? Math.floor(source.backup_keep)
+      : 0,
+    backupWillCreate: source.backup_will_create === true,
+    blocked: rawBlocked
+      ? {
+          code: typeof rawBlocked.code === "string" && rawBlocked.code ? rawBlocked.code : "loader_failed",
+          detail: typeof rawBlocked.detail === "string" ? rawBlocked.detail : "",
+        }
+      : null,
+  };
+}
+
+export interface LoaderActionOutcome {
+  shell: string;
+  action: LoaderAction;
+  target: string;
+  loaderChanged: boolean;
+  /** none | write | replace | remove */
+  blockChange: string;
+  loaderInstalled: boolean;
+  enabled: boolean;
+  enabledChanged: boolean;
+  backupCreated: boolean;
+  backupDir: string | null;
+}
+
+export function normalizeLoaderActionOutcome(value: unknown): LoaderActionOutcome {
+  const source = isRecord(value) ? value : {};
+  return {
+    shell: normalizeShellValue(source.shell),
+    action: source.action === "uninstall" ? "uninstall" : "install_repair",
+    target: typeof source.target === "string" ? source.target : "",
+    loaderChanged: source.loader_changed === true,
+    blockChange: typeof source.block_change === "string" ? source.block_change : "none",
+    loaderInstalled: source.loader_installed === true,
+    enabled: source.enabled === true,
+    enabledChanged: source.enabled_changed === true,
+    backupCreated: source.backup_created === true,
+    backupDir: textOrNull(source.backup_dir),
+  };
+}
+
+/** Argument envelope for `shell_loader_plan`/`shell_loader_apply`. */
+export function shellLoaderActionArgs(
+  shell: string,
+  action: LoaderAction,
+): { shell: string; action: LoaderAction } {
+  return { shell: normalizeShellValue(shell), action: action === "uninstall" ? "uninstall" : "install_repair" };
+}
+
+export function loaderActionLabel(action: string, language: Language = DEFAULT_LANGUAGE): string {
+  return action === "uninstall"
+    ? t(language, "shellSetup.loaderAction.titleRemove")
+    : t(language, "shellSetup.loaderAction.titleInstall");
+}
+
+/** Localized current-loader state for the impact dialog. */
+export function loaderBlockStateLabel(state: string, language: Language = DEFAULT_LANGUAGE): string {
+  switch (state) {
+    case "missing": return t(language, "shellSetup.loaderAction.state.missing");
+    case "valid": return t(language, "shellSetup.loaderAction.state.valid");
+    case "stale": return t(language, "shellSetup.loaderAction.state.stale");
+    case "other_config_root": return t(language, "shellSetup.loaderAction.state.otherConfigRoot");
+    case "unreadable": return t(language, "shellSetup.loaderAction.state.unreadable");
+    case "unsafe": return t(language, "shellSetup.loaderAction.state.unsafe");
+    case "unavailable": return t(language, "shellSetup.loaderAction.state.unavailable");
+    case "error": return t(language, "shellSetup.loaderAction.state.error");
+    default: return state;
+  }
+}
+
+/** Localized description of what changes in the profile. */
+export function loaderBlockChangeLabel(change: string, language: Language = DEFAULT_LANGUAGE): string {
+  switch (change) {
+    case "write": return t(language, "shellSetup.loaderAction.change.write");
+    case "replace": return t(language, "shellSetup.loaderAction.change.replace");
+    case "remove": return t(language, "shellSetup.loaderAction.change.remove");
+    case "none": return t(language, "shellSetup.loaderAction.change.none");
+    default: return change;
+  }
+}
+
+/** Localized enabled-intent change line. */
+export function loaderEnabledIntentLabel(
+  plan: Pick<LoaderActionPlan, "shell" | "enabledChange">,
+  language: Language = DEFAULT_LANGUAGE,
+): string {
+  if (plan.enabledChange === true) {
+    return t(language, "shellSetup.loaderAction.willEnable", { shell: shellLabel(plan.shell, language) });
+  }
+  if (plan.enabledChange === false) {
+    return t(language, "shellSetup.loaderAction.willDisable", { shell: shellLabel(plan.shell, language) });
+  }
+  return t(language, "shellSetup.loaderAction.enabledUnchanged");
+}
+
+export function loaderSharedCaveat(plan: LoaderActionPlan, language: Language = DEFAULT_LANGUAGE): string | null {
+  if (plan.sharedWith.length === 0) return null;
+  return t(language, "shellSetup.loaderAction.shared", {
+    shells: plan.sharedWith.map((shell) => shellLabel(shell, language)).join(", "),
+  });
+}
+
+export function loaderBackupNotice(plan: LoaderActionPlan, language: Language = DEFAULT_LANGUAGE): string {
+  if (!plan.backupWillCreate) return t(language, "shellSetup.loaderAction.backupNone");
+  return t(language, "shellSetup.loaderAction.backupCreate", {
+    dir: plan.backupDir ?? "",
+    keep: plan.backupKeep,
+  });
+}
+
+/** Localized refusal text for a blocked loader action plan (null when applicable). */
+export function loaderBlockedText(plan: LoaderActionPlan, language: Language = DEFAULT_LANGUAGE): string | null {
+  if (!plan.blocked) return null;
+  const reason = plan.blocked.detail.trim();
+  switch (plan.blocked.code) {
+    case "wsl_manual": return t(language, "shellSetup.loaderAction.blockedWsl");
+    case "loader_unavailable": return t(language, "shellSetup.loaderAction.blockedUnavailable");
+    case "loader_unsafe": return t(language, "shellSetup.loaderAction.blockedUnsafe");
+    case "loader_unreadable":
+    case "loader_permission":
+    case "loader_io":
+      return t(language, "shellSetup.loaderAction.blockedUnreadable", {
+        reason: reason || loaderErrorMessage(plan.blocked.code, language),
+      });
+    case "loader_config":
+      return t(language, "shellSetup.loaderAction.blockedConfig", { reason });
+    default:
+      return t(language, "shellSetup.loaderAction.blockedGeneric", {
+        reason: loaderErrorMessage(plan.blocked.code, language),
+      });
+  }
+}
+
+/** Localized result lines for a confirmed loader action. */
+export function loaderActionOutcomeLines(
+  outcome: LoaderActionOutcome,
+  language: Language = DEFAULT_LANGUAGE,
+): string[] {
+  const label = shellLabel(outcome.shell, language);
+  const lines: string[] = [];
+  switch (outcome.blockChange) {
+    case "write":
+      lines.push(t(language, "shellSetup.loaderAction.result.loaderWritten", { target: outcome.target }));
+      break;
+    case "replace":
+      lines.push(t(language, "shellSetup.loaderAction.result.loaderReplaced", { target: outcome.target }));
+      break;
+    case "remove":
+      lines.push(t(language, "shellSetup.loaderAction.result.loaderRemoved", { target: outcome.target }));
+      break;
+    default:
+      lines.push(t(language, "shellSetup.loaderAction.result.loaderUnchanged", { target: outcome.target }));
+      break;
+  }
+  if (outcome.enabledChanged) {
+    lines.push(outcome.enabled
+      ? t(language, "shellSetup.loaderAction.result.enabled", { shell: label })
+      : t(language, "shellSetup.loaderAction.result.disabled", { shell: label }));
+  } else {
+    lines.push(t(language, "shellSetup.loaderAction.result.intentUnchanged"));
+  }
+  if (outcome.backupCreated && outcome.backupDir) {
+    lines.push(t(language, "shellSetup.loaderAction.result.backup", { dir: outcome.backupDir }));
+  }
+  return lines;
+}
+
+/** Localized error text for a loader action rejection (`loader_*` code). */
+export function loaderActionErrorMessage(reason: unknown, language: Language = DEFAULT_LANGUAGE): string {
+  const text = typeof reason === "string" ? reason : String(reason);
+  if (text.startsWith("loader_")) return loaderErrorMessage(text, language);
+  return text;
+}
+
 export interface SaveAliasOutcome {
   error: string | null;
   preflight: AliasPreflight | null;
@@ -1010,6 +1235,8 @@ export function loaderErrorMessage(reason: unknown, language: Language = DEFAULT
     case "loader_unsupported": return t(language, "loader.error.unsupported");
     case "loader_config": return t(language, "loader.error.config");
     case "loader_shared_path": return t(language, "loader.error.sharedPath");
+    case "loader_unavailable": return t(language, "loader.error.unavailable");
+    case "loader_not_ready": return t(language, "loader.error.notReady");
     default: return t(language, "loader.error.failed");
   }
 }

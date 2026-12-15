@@ -288,6 +288,187 @@ pub fn loader_error_code(error: &AliasError) -> &'static str {
     }
 }
 
+/// Rich read-only classification of the managed loader block for one shell.
+///
+/// `loader_status` answers the boolean "is the expected block installed?";
+/// the loader action preview needs to explain *why* a block is not valid
+/// (relocated/hand-edited, written for another config root, unreadable, or
+/// malformed markers) so the UI can show an accurate impact before writing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoaderBlockState {
+    /// The profile is missing or contains no Alias Manager markers.
+    Missing,
+    /// The expected managed block is at the end of the profile.
+    Valid,
+    /// A managed block exists but differs from the expected block or is not
+    /// at the end of the profile (hand-edited or relocated).
+    Stale,
+    /// The managed block sources a generated file from another config root
+    /// (or another location) rather than this root's generated file.
+    OtherConfigRoot,
+    /// No profile/RC target resolves for this shell on this platform/config.
+    Unavailable,
+    /// The profile exists but could not be read (permissions, encoding, ...).
+    Unreadable { code: String, detail: String },
+    /// Markers are unpaired, duplicated or out of order; never rewrite.
+    Unsafe { detail: String },
+    /// The loader target itself could not be resolved (for example an invalid
+    /// profile override in `config.toml`).
+    Error { code: String, detail: String },
+}
+
+impl LoaderBlockState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LoaderBlockState::Missing => "missing",
+            LoaderBlockState::Valid => "valid",
+            LoaderBlockState::Stale => "stale",
+            LoaderBlockState::OtherConfigRoot => "other_config_root",
+            LoaderBlockState::Unavailable => "unavailable",
+            LoaderBlockState::Unreadable { .. } => "unreadable",
+            LoaderBlockState::Unsafe { .. } => "unsafe",
+            LoaderBlockState::Error { .. } => "error",
+        }
+    }
+}
+
+/// Read-only inspection of one shell's profile/RC target and managed block.
+/// Never writes. `expected_block` is the block this config root would install;
+/// `current_block` is the safely-paired managed block currently in the profile
+/// (if any) so an impact preview can show exactly what would be replaced or
+/// removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoaderInspection {
+    pub target: Option<PathBuf>,
+    pub state: LoaderBlockState,
+    pub expected_block: Option<String>,
+    pub current_block: Option<String>,
+}
+
+/// Same as [`inspect_loader`] but uses an in-memory configuration.
+pub fn inspect_loader_with_config(
+    config: &AppConfig,
+    paths: &AppPaths,
+    shell: &str,
+) -> LoaderInspection {
+    let name = shell.to_ascii_lowercase();
+    let target = match loader_target(config, paths, &name) {
+        Ok(target) => target,
+        Err(AliasError::ShellNotInstalled) => {
+            return LoaderInspection {
+                target: None,
+                state: LoaderBlockState::Unavailable,
+                expected_block: None,
+                current_block: None,
+            }
+        }
+        Err(error) => {
+            return LoaderInspection {
+                target: None,
+                state: LoaderBlockState::Error {
+                    code: loader_error_code(&error).to_string(),
+                    detail: error.to_string(),
+                },
+                expected_block: None,
+                current_block: None,
+            }
+        }
+    };
+    let generated = paths.generated_path(&name);
+    let loader = render_loader(&generated, target.powershell);
+    let content = match profile_content(&target.path) {
+        Ok(content) => content,
+        Err(error) => {
+            return LoaderInspection {
+                target: Some(target.path),
+                state: LoaderBlockState::Unreadable {
+                    code: loader_error_code(&error).to_string(),
+                    detail: error.to_string(),
+                },
+                expected_block: Some(loader),
+                current_block: None,
+            }
+        }
+    };
+    let position = match common::loader_position(&content) {
+        Ok(position) => position,
+        Err(_) => {
+            return LoaderInspection {
+                target: Some(target.path),
+                state: LoaderBlockState::Unsafe {
+                    detail: "unpaired, duplicated or out-of-order Alias Manager markers".into(),
+                },
+                expected_block: Some(loader),
+                current_block: None,
+            }
+        }
+    };
+    let current_block = managed_block(&content).map(str::to_string);
+    let state = match position {
+        common::LoaderPosition::Missing => LoaderBlockState::Missing,
+        common::LoaderPosition::AtEnd => {
+            if target.path.exists() && block_matches(&content, &loader) {
+                LoaderBlockState::Valid
+            } else if current_block
+                .as_deref()
+                .is_some_and(|block| references_other_root(block, &generated))
+            {
+                LoaderBlockState::OtherConfigRoot
+            } else {
+                LoaderBlockState::Stale
+            }
+        }
+        common::LoaderPosition::NotAtEnd => {
+            if current_block
+                .as_deref()
+                .is_some_and(|block| references_other_root(block, &generated))
+            {
+                LoaderBlockState::OtherConfigRoot
+            } else {
+                LoaderBlockState::Stale
+            }
+        }
+    };
+    LoaderInspection {
+        target: Some(target.path),
+        state,
+        expected_block: Some(loader),
+        current_block,
+    }
+}
+
+/// Read-only inspection using the persisted configuration.
+pub fn inspect_loader(paths: &AppPaths, shell: &str) -> Result<LoaderInspection, AliasError> {
+    let config = paths.load_config()?;
+    Ok(inspect_loader_with_config(&config, paths, shell))
+}
+
+/// True when a paired managed block references a generated file for `shell`
+/// under a different root/location than `expected_generated`. Comparison
+/// normalizes separators, PowerShell quote doubling and ASCII case (Windows
+/// paths are case-insensitive) but never treats an arbitrary hand-edited
+/// block as "another config root".
+fn references_other_root(block: &str, expected_generated: &Path) -> bool {
+    let normalize = |value: &str| {
+        value
+            .replace("\r\n", "\n")
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+    };
+    let expected = normalize(&expected_generated.to_string_lossy());
+    let actual = normalize(&block.replace("''", "'"));
+    if actual.contains(&expected) {
+        return false;
+    }
+    let Some(file_name) = expected_generated
+        .file_name()
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    actual.contains(&format!("generated/{}", file_name.to_ascii_lowercase()))
+}
+
 /// Reports whether the expected loader block is installed for `shell` without
 /// writing.
 ///
@@ -950,5 +1131,123 @@ mod tests {
         );
         assert_eq!(bash, None);
         let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn inspect_loader_classifies_states_and_never_writes() {
+        let (root, profile) = configured_paths("inspect-states", "bash");
+        let paths = AppPaths { root: root.clone() };
+        let config = paths.load_config().unwrap();
+
+        // Missing profile and missing block both report Missing.
+        let missing = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(missing.target.as_deref(), Some(profile.as_path()));
+        assert_eq!(missing.state, LoaderBlockState::Missing);
+        assert!(missing
+            .expected_block
+            .as_deref()
+            .is_some_and(|block| block.contains(common::START_MARKER)));
+        assert!(missing.current_block.is_none());
+        assert_eq!(inspect_loader(&paths, "bash").unwrap(), missing);
+
+        fs::write(&profile, "user content\n").unwrap();
+        let missing_block = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(missing_block.state, LoaderBlockState::Missing);
+        assert!(missing_block.current_block.is_none());
+        assert_eq!(fs::read_to_string(&profile).unwrap(), "user content\n");
+
+        // Unsupported shell -> Unavailable.
+        let unsupported = inspect_loader_with_config(&config, &paths, "fish");
+        assert_eq!(unsupported.state, LoaderBlockState::Unavailable);
+        assert!(unsupported.target.is_none());
+        assert!(unsupported.expected_block.is_none());
+
+        // Valid expected block at the end.
+        install_loader(&paths, "bash").unwrap();
+        let valid = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(valid.state, LoaderBlockState::Valid);
+        let expected = valid.expected_block.clone().unwrap();
+        let expected_trimmed = expected.trim_end().to_string();
+        let current = valid.current_block.clone().unwrap();
+        assert_eq!(current, expected_trimmed);
+
+        // Relocated block is Stale with the current block still reported.
+        let relocated = format!("user before\n{expected}user after\n");
+        fs::write(&profile, &relocated).unwrap();
+        let stale = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(stale.state, LoaderBlockState::Stale);
+        assert_eq!(
+            stale.current_block.as_deref(),
+            Some(expected_trimmed.as_str())
+        );
+        assert_eq!(fs::read_to_string(&profile).unwrap(), relocated);
+
+        // A block pointing at another config root is distinguished.
+        let other_root = temp_root("inspect-other-root");
+        let other_paths = AppPaths {
+            root: other_root.clone(),
+        };
+        let mut other_config = AppConfig::default();
+        other_config.shells.bash_rc_path = Some(profile.clone());
+        other_config.save(&other_paths).unwrap();
+        install_loader(&other_paths, "bash").unwrap();
+        let other = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(other.state, LoaderBlockState::OtherConfigRoot);
+        assert!(other
+            .current_block
+            .as_deref()
+            .is_some_and(|block| block.contains(
+                &other_paths
+                    .generated_path("bash")
+                    .to_string_lossy()
+                    .into_owned()
+            )));
+        assert!(other
+            .expected_block
+            .as_deref()
+            .is_some_and(|block| block
+                .contains(&paths.generated_path("bash").to_string_lossy().into_owned())));
+
+        // A hand-edited block that no longer references any generated file
+        // is Stale rather than "another config root".
+        let hand_edited = expected.replace("__aliasmgr_generated_file", "hand_edited");
+        fs::write(&profile, &hand_edited).unwrap();
+        let edited = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(edited.state, LoaderBlockState::Stale);
+
+        // Unpaired markers are Unsafe; a directory path is Unreadable.
+        fs::write(&profile, format!("user\n{}\n", common::START_MARKER)).unwrap();
+        let unsafe_state = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(
+            unsafe_state.state,
+            LoaderBlockState::Unsafe {
+                detail: "unpaired, duplicated or out-of-order Alias Manager markers".into()
+            }
+        );
+        assert!(unsafe_state.current_block.is_none());
+
+        let directory = root.join("profile-dir");
+        fs::create_dir_all(&directory).unwrap();
+        let mut dir_config = config.clone();
+        dir_config.shells.bash_rc_path = Some(directory.clone());
+        let unreadable = inspect_loader_with_config(&dir_config, &paths, "bash");
+        assert!(matches!(
+            unreadable.state,
+            LoaderBlockState::Unreadable { .. }
+        ));
+        assert!(directory.is_dir());
+
+        // Invalid configured override -> Error, never a cwd-relative target.
+        let mut bad_config = config.clone();
+        bad_config.shells.bash_rc_path = Some(PathBuf::from("relative/.bashrc"));
+        let error = inspect_loader_with_config(&bad_config, &paths, "bash");
+        assert!(matches!(
+            error.state,
+            LoaderBlockState::Error { ref code, .. } if code == "loader_config"
+        ));
+        assert!(error.target.is_none());
+
+        let _ = fs::remove_dir_all(other_root);
+        let _ = fs::remove_dir_all(root);
     }
 }

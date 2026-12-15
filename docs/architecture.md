@@ -103,6 +103,20 @@ drift:
   sentinel removes a stored executable/profile override and falls back to
   defaults. It reuses the existing loader marker, backup, lock, journal and
   revision code instead of duplicating it.
+- R2.2 per-shell loader actions add `LoaderAction::{InstallRepair, Uninstall}`,
+  `plan_loader_action`/`plan_loader_action_with_installation` (read-only impact
+  preview: resolved target, current block state, shared-profile list, predicted
+  block change, enabled-intent change, backup directory/keep and blocker) and
+  `apply_loader_action` (confirmed; loader first, then `set_shell_enabled`,
+  matching CLI ordering; idempotent; only the marked block and
+  `shells.enabled` change). `integration::inspect_loader_with_config` supplies
+  the rich read-only `LoaderBlockState` classification (missing/valid/stale/
+  other config root/unreadable/unsafe/unavailable/error) and the current
+  managed block using the existing marker/path code; no marker or path logic is
+  duplicated in `shell_setup` or the front ends. WSL launcher rows are blocked
+  before writing; unreadable/unsafe/config failures propagate from
+  `integration` and leave enabled intent unchanged. Shared profiles are a
+  caveat, not an automatic refusal.
 - The interactive doctor previews every shell that will be applied and applies
   exactly that previewed set; a checked shell that still needs a path blocks
   the confirmation instead of being written un-previewed.
@@ -115,14 +129,24 @@ drift:
 - The GUI (`crates/aliasmgr-gui/src-tauri/src/commands.rs`) exposes read-only
   `shell_status` / `shell_startup_state`, plan/preview `shell_setup_plan`,
   confirmed `shell_setup_apply`, per-shell `shell_set_shell_enabled`,
-  `shell_set_enabled`, `shell_dismiss_detected`, `shell_setup_skip` and
-  `preflight_alias_shells`. Heavy commands use `#[tauri::command(async)]` so
-  detection, CRUD and sync run off the UI thread. `shell_startup_state.first_run`
-  is true only when `config.toml` is absent; skipping writes an empty
-  configuration so later launches show a compact notice instead of the full
-  wizard. Startup reports `invalid_enabled` (enabled but missing executable or
-  loader invalid) and `newly_detected` (detected, not enabled, non-WSL, and not
-  dismissed at the current executable path) without writing anything.
+  `shell_set_enabled`, `shell_dismiss_detected`, `shell_setup_skip`,
+  `preflight_alias_shells`, and the R2.2 loader action pair
+  `shell_loader_plan` / `shell_loader_apply` (both async; map failures to
+  stable `loader_*` codes). `ShellSettingsPanel` renders the per-shell actions
+  and the `ShellLoaderDialog` impact confirmation. Heavy commands use
+  `#[tauri::command(async)]` so detection, CRUD and sync run off the UI thread.
+  `shell_startup_state.first_run` is true only when `config.toml` is absent;
+  skipping writes an empty configuration so later launches show a compact notice
+  instead of the full wizard. Startup reports `invalid_enabled` (enabled but
+  missing executable or loader invalid) and `newly_detected` (detected, not
+  enabled, non-WSL, and not dismissed at the current executable path) without
+  writing anything.
+- The TUI settings shell panel (`crates/aliasmgr-tui/src/shell_setup_ui.rs`,
+  `SetupOrigin::Settings`) adds `i`/`u` for the same core loader actions. A
+  read-only `LoaderConfirm` modal shows the shared plan and requires `y`;
+  `n`/`Esc` cancels. Blocked plans (WSL, unsafe/unreadable/unavailable/config)
+  are reported in the status line without opening a modal; confirmed actions
+  refresh rows/plans and report results through the existing result state.
 - Each `shell_setup_apply`/`shell_setup_plan` call delegates path, marker,
   backup, lock and journal handling to `integration`/`sync`; the GUI never
   edits profile text itself. The status scan reports probed versions; previews

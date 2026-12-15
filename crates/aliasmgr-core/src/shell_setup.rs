@@ -6,6 +6,7 @@
 //! action does. Path resolution, marker handling, backups, atomic writes, the
 //! sync lock and the operation journal all stay in `integration` and `sync`.
 
+pub use crate::integration::LoaderBlockState;
 use crate::{
     config::{AppConfig, AppPaths},
     detection::{self, ShellDetectionSource, ShellInstallation},
@@ -638,6 +639,372 @@ pub fn apply_shell_setup(
     })
 }
 
+/// Per-shell loader operation offered by the GUI and TUI settings panels.
+/// These are the advanced single-shell actions; first-run/enable/doctor still
+/// use [`plan_shell_setup`] / [`apply_shell_setup`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoaderAction {
+    /// Install the marked loader block when missing, or replace/relocate a
+    /// stale, hand-edited, relocated or other-config-root block. Equivalent to
+    /// the CLI `shell install` ordering: enable intent only after success.
+    InstallRepair,
+    /// Remove the marked loader block (leaving other profile content intact)
+    /// and then disable the shell. Equivalent to CLI `shell uninstall` order.
+    Uninstall,
+}
+
+impl LoaderAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LoaderAction::InstallRepair => "install_repair",
+            LoaderAction::Uninstall => "uninstall",
+        }
+    }
+
+    /// Parses the stable IPC/CLI spelling. Unknown values are rejected so a
+    /// typo can never be treated as a destructive or enabling operation.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "install_repair" => Some(LoaderAction::InstallRepair),
+            "uninstall" => Some(LoaderAction::Uninstall),
+            _ => None,
+        }
+    }
+}
+
+/// What the operation will do to the managed block in the profile/RC file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoaderBlockChange {
+    /// The profile will not be modified by this action.
+    None,
+    /// No managed block exists; the expected block will be appended (creating
+    /// the profile and parent directory when needed).
+    Write,
+    /// An existing managed block will be replaced or relocated to the end.
+    Replace,
+    /// The managed block will be removed; all other profile content stays.
+    Remove,
+}
+
+impl LoaderBlockChange {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LoaderBlockChange::None => "none",
+            LoaderBlockChange::Write => "write",
+            LoaderBlockChange::Replace => "replace",
+            LoaderBlockChange::Remove => "remove",
+        }
+    }
+}
+
+/// Backup/retention impact of a loader operation. Profile writes keep a
+/// timestamped copy under `<profile parent>/backups/rc` (rotated to `keep`),
+/// matching `common::write_profile_content_with_keep`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoaderBackupPreview {
+    /// Directory where a backup is written when the profile is rewritten.
+    pub directory: Option<PathBuf>,
+    /// `backups.rc_keep`: maximum retained profile backups.
+    pub keep: usize,
+    /// True only when an existing profile will actually be rewritten; a new
+    /// profile, an unchanged block or a read-only plan never creates a backup.
+    pub will_create: bool,
+}
+
+/// Reason a loader action cannot be applied from the shared API. Stable
+/// `code` values: `wsl_manual`, `loader_unavailable`, `loader_unsafe`,
+/// `loader_unreadable`, `loader_permission`, `loader_io`, `loader_config`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoaderActionBlocker {
+    pub code: String,
+    pub detail: String,
+}
+
+/// Read-only impact preview for one shell loader operation. Building a plan
+/// never writes configuration, profiles, backups, generated files or the
+/// database. Apply only after the user has explicitly confirmed this preview.
+///
+/// Invariants shown to the user: the alias database, generated files and the
+/// user's target executables/files are never modified or deleted by a loader
+/// action; only the marked block in the resolved profile/RC target and the
+/// `shells.enabled` intent are changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoaderActionPlan {
+    pub kind: ShellKind,
+    pub action: LoaderAction,
+    /// Resolved profile/RC target, or `None` when no target exists/validates.
+    pub target: Option<PathBuf>,
+    /// Current state of the managed block (missing, valid, stale, written for
+    /// another config root, unreadable, unsafe, unavailable or config error).
+    pub current: LoaderBlockState,
+    /// Other supported shells whose profile path resolves to the same target.
+    /// One managed block can source only one generated file; this is a caveat,
+    /// not an automatic refusal (matching the CLI).
+    pub shared_with: Vec<ShellKind>,
+    pub enabled: bool,
+    pub detected: bool,
+    pub wsl: bool,
+    /// Expected managed block for `InstallRepair` (never written by planning).
+    pub block: Option<String>,
+    /// Managed block currently in the profile when markers are safely paired;
+    /// shown in the preview as the block that would be replaced/removed.
+    pub current_block: Option<String>,
+    /// Block change if confirmed. `None` when the action is blocked.
+    pub block_change: LoaderBlockChange,
+    /// Enabled-intent change if confirmed: `Some(true)` enables,
+    /// `Some(false)` disables, `None` leaves intent unchanged.
+    pub enabled_change: Option<bool>,
+    pub backup: LoaderBackupPreview,
+    /// Set when this operation is refused before writing anything.
+    pub blocked: Option<LoaderActionBlocker>,
+}
+
+impl LoaderActionPlan {
+    pub fn can_apply(&self) -> bool {
+        self.blocked.is_none()
+    }
+
+    pub fn is_shared(&self) -> bool {
+        !self.shared_with.is_empty()
+    }
+}
+
+fn backup_directory_for(target: &Path) -> PathBuf {
+    target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("backups")
+        .join("rc")
+}
+
+/// Plans one loader install/repair/remove operation without writing anything.
+/// The caller must obtain explicit confirmation for the returned plan before
+/// calling [`apply_loader_action`].
+pub fn plan_loader_action(
+    config: &AppConfig,
+    paths: &AppPaths,
+    kind: &ShellKind,
+    action: LoaderAction,
+) -> Result<LoaderActionPlan, AliasError> {
+    let installation = detection::detect_shell(config, kind);
+    plan_loader_action_with_installation(config, paths, &installation, action)
+}
+
+/// Same as [`plan_loader_action`] but reuses an installation row the caller
+/// already detected, avoiding a second bounded version probe.
+pub fn plan_loader_action_with_installation(
+    config: &AppConfig,
+    paths: &AppPaths,
+    installation: &ShellInstallation,
+    action: LoaderAction,
+) -> Result<LoaderActionPlan, AliasError> {
+    let kind = &installation.kind;
+    if !SUPPORTED_SHELLS.contains(kind) {
+        return Err(AliasError::Config(format!(
+            "unsupported shell for integration: {}",
+            kind.as_str()
+        )));
+    }
+    let inspection = integration::inspect_loader_with_config(config, paths, kind.as_str());
+    let target = inspection.target.clone();
+    let shared_with = match &target {
+        Some(path) => SUPPORTED_SHELLS
+            .iter()
+            .filter(|other| *other != kind)
+            .filter(|other| {
+                integration::loader_target(config, paths, other.as_str())
+                    .map(|candidate| candidate.path == *path)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect(),
+        None => Vec::new(),
+    };
+    let enabled = enabled_shells(config).contains(kind);
+    let blocked = if installation.wsl {
+        Some(LoaderActionBlocker {
+            code: "wsl_manual".to_string(),
+            detail: format!(
+                "{} resolves to the WSL launcher; run aliasmgr doctor inside the WSL distribution",
+                kind.label()
+            ),
+        })
+    } else {
+        match &inspection.state {
+            LoaderBlockState::Unavailable => Some(LoaderActionBlocker {
+                code: "loader_unavailable".to_string(),
+                detail: format!(
+                    "{} has no profile/RC target on this platform; configure a profile path first",
+                    kind.label()
+                ),
+            }),
+            LoaderBlockState::Unsafe { detail } => Some(LoaderActionBlocker {
+                code: "loader_unsafe".to_string(),
+                detail: detail.clone(),
+            }),
+            LoaderBlockState::Unreadable { code, detail } => Some(LoaderActionBlocker {
+                code: code.clone(),
+                detail: detail.clone(),
+            }),
+            LoaderBlockState::Error { code, detail } => Some(LoaderActionBlocker {
+                code: code.clone(),
+                detail: detail.clone(),
+            }),
+            LoaderBlockState::Missing
+            | LoaderBlockState::Valid
+            | LoaderBlockState::Stale
+            | LoaderBlockState::OtherConfigRoot => None,
+        }
+    };
+    let (block_change, enabled_change) = if blocked.is_some() {
+        (LoaderBlockChange::None, None)
+    } else {
+        match action {
+            LoaderAction::InstallRepair => {
+                let change = match inspection.state {
+                    LoaderBlockState::Valid => LoaderBlockChange::None,
+                    LoaderBlockState::Missing => LoaderBlockChange::Write,
+                    LoaderBlockState::Stale | LoaderBlockState::OtherConfigRoot => {
+                        LoaderBlockChange::Replace
+                    }
+                    _ => LoaderBlockChange::None,
+                };
+                let intent = if enabled { None } else { Some(true) };
+                (change, intent)
+            }
+            LoaderAction::Uninstall => {
+                let change = match inspection.state {
+                    LoaderBlockState::Missing => LoaderBlockChange::None,
+                    LoaderBlockState::Valid
+                    | LoaderBlockState::Stale
+                    | LoaderBlockState::OtherConfigRoot => LoaderBlockChange::Remove,
+                    _ => LoaderBlockChange::None,
+                };
+                let intent = if enabled { Some(false) } else { None };
+                (change, intent)
+            }
+        }
+    };
+    let profile_exists = target.as_ref().is_some_and(|path| path.exists());
+    let block_changes_profile = matches!(
+        block_change,
+        LoaderBlockChange::Write | LoaderBlockChange::Replace | LoaderBlockChange::Remove
+    );
+    let backup = LoaderBackupPreview {
+        directory: target.as_ref().map(|path| backup_directory_for(path)),
+        keep: config.backups.rc_keep,
+        will_create: blocked.is_none() && block_changes_profile && profile_exists,
+    };
+    let block = if action == LoaderAction::InstallRepair {
+        inspection.expected_block.clone()
+    } else {
+        None
+    };
+    Ok(LoaderActionPlan {
+        kind: kind.clone(),
+        action,
+        target,
+        current: inspection.state,
+        shared_with,
+        enabled,
+        detected: installation.detected,
+        wsl: installation.wsl,
+        block,
+        current_block: inspection.current_block,
+        block_change,
+        enabled_change,
+        backup,
+        blocked,
+    })
+}
+
+/// Per-step result of a confirmed loader action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoaderActionOutcome {
+    pub kind: ShellKind,
+    pub action: LoaderAction,
+    pub target: PathBuf,
+    /// True when the profile content actually changed.
+    pub loader_changed: bool,
+    /// What actually happened to the managed block (`None` when unchanged).
+    pub block_change: LoaderBlockChange,
+    /// Whether the expected block is installed after the action.
+    pub loader_installed: bool,
+    /// Enabled intent after the action.
+    pub enabled: bool,
+    /// True when this action changed `shells.enabled` for this shell.
+    pub enabled_changed: bool,
+    /// True when an existing profile was backed up before being rewritten.
+    pub backup_created: bool,
+    /// Backup directory when a backup was created.
+    pub backup_dir: Option<PathBuf>,
+}
+
+/// Confirmed loader action. The caller must have shown the plan preview and
+/// obtained explicit confirmation first.
+///
+/// Ordering matches the CLI: install writes the loader first and enables only
+/// after it succeeds; uninstall removes the loader first and disables only
+/// after it succeeds. A failure therefore leaves `shells.enabled` unchanged.
+/// Both actions are idempotent, only touch the marked block (plus
+/// `shells.enabled`), and never modify the alias database, generated files or
+/// user target files.
+pub fn apply_loader_action(
+    paths: &AppPaths,
+    kind: &ShellKind,
+    action: LoaderAction,
+) -> Result<LoaderActionOutcome, AliasError> {
+    if !SUPPORTED_SHELLS.contains(kind) {
+        return Err(AliasError::Config(format!(
+            "unsupported shell for integration: {}",
+            kind.as_str()
+        )));
+    }
+    let config = paths.load_config()?;
+    // Recompute the impact against the current shared config for WSL refusal
+    // and backup bookkeeping; the integration functions below re-read the
+    // profile immediately before writing.
+    let plan = plan_loader_action(&config, paths, kind, action)?;
+    if let Some(blocker) = plan
+        .blocked
+        .as_ref()
+        .filter(|blocker| blocker.code == "wsl_manual")
+    {
+        return Err(AliasError::ShellNotReady(blocker.detail.clone()));
+    }
+    let existed_before = plan.target.as_ref().is_some_and(|path| path.exists());
+    let backup_dir = plan.target.as_ref().map(|path| backup_directory_for(path));
+    let before_enabled = plan.enabled;
+    let outcome = match action {
+        LoaderAction::InstallRepair => integration::install_loader(paths, kind.as_str())?,
+        LoaderAction::Uninstall => integration::uninstall_loader(paths, kind.as_str())?,
+    };
+    let saved = set_shell_enabled(paths, kind, action == LoaderAction::InstallRepair)?;
+    let enabled = enabled_shells(&saved).contains(kind);
+    let backup_created = outcome.changed && existed_before;
+    let block_change = if outcome.changed {
+        match action {
+            LoaderAction::InstallRepair => plan.block_change,
+            LoaderAction::Uninstall => LoaderBlockChange::Remove,
+        }
+    } else {
+        LoaderBlockChange::None
+    };
+    Ok(LoaderActionOutcome {
+        kind: kind.clone(),
+        action,
+        target: outcome.target,
+        loader_changed: outcome.changed,
+        block_change,
+        loader_installed: outcome.installed,
+        enabled,
+        enabled_changed: enabled != before_enabled,
+        backup_created,
+        backup_dir: if backup_created { backup_dir } else { None },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1196,6 +1563,994 @@ mod tests {
         assert!(problems
             .iter()
             .all(|problem| problem.code == "shell_disabled"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn configure_shell(
+        root: &Path,
+        kind: &ShellKind,
+        profile: &Path,
+        executable: Option<PathBuf>,
+    ) -> (AppPaths, AppConfig) {
+        let paths = AppPaths {
+            root: root.to_path_buf(),
+        };
+        let mut config = AppConfig::default();
+        match kind {
+            ShellKind::Bash => config.shells.bash_rc_path = Some(profile.to_path_buf()),
+            ShellKind::Zsh => config.shells.zsh_rc_path = Some(profile.to_path_buf()),
+            ShellKind::PowerShell5 => {
+                config.shells.powershell5_profile_path = Some(profile.to_path_buf())
+            }
+            ShellKind::PowerShell7 => {
+                config.shells.powershell7_profile_path = Some(profile.to_path_buf())
+            }
+            _ => unreachable!(),
+        }
+        if let Some(executable) = executable {
+            config
+                .shells
+                .executables
+                .insert(kind.as_str().to_string(), executable);
+        }
+        config.save(&paths).unwrap();
+        (paths, config)
+    }
+
+    #[test]
+    fn loader_action_and_block_change_spellings_are_stable_and_strict() {
+        assert_eq!(LoaderAction::InstallRepair.as_str(), "install_repair");
+        assert_eq!(LoaderAction::Uninstall.as_str(), "uninstall");
+        assert_eq!(
+            LoaderAction::parse("install_repair"),
+            Some(LoaderAction::InstallRepair)
+        );
+        assert_eq!(
+            LoaderAction::parse(" uninstall "),
+            Some(LoaderAction::Uninstall)
+        );
+        for invalid in ["", "install", "remove", "INSTALL_REPAIR", "delete"] {
+            assert_eq!(LoaderAction::parse(invalid), None, "{invalid:?}");
+        }
+        assert_eq!(LoaderBlockChange::None.as_str(), "none");
+        assert_eq!(LoaderBlockChange::Write.as_str(), "write");
+        assert_eq!(LoaderBlockChange::Replace.as_str(), "replace");
+        assert_eq!(LoaderBlockChange::Remove.as_str(), "remove");
+        assert_eq!(LoaderBlockState::Missing.as_str(), "missing");
+        assert_eq!(LoaderBlockState::Valid.as_str(), "valid");
+        assert_eq!(LoaderBlockState::Stale.as_str(), "stale");
+        assert_eq!(
+            LoaderBlockState::OtherConfigRoot.as_str(),
+            "other_config_root"
+        );
+        assert_eq!(LoaderBlockState::Unavailable.as_str(), "unavailable");
+        assert_eq!(
+            LoaderBlockState::Unreadable {
+                code: "loader_unreadable".into(),
+                detail: String::new(),
+            }
+            .as_str(),
+            "unreadable"
+        );
+        assert_eq!(
+            LoaderBlockState::Unsafe {
+                detail: String::new(),
+            }
+            .as_str(),
+            "unsafe"
+        );
+        assert_eq!(
+            LoaderBlockState::Error {
+                code: "loader_config".into(),
+                detail: String::new(),
+            }
+            .as_str(),
+            "error"
+        );
+    }
+
+    #[test]
+    fn install_repair_plan_is_read_only_and_apply_is_idempotent_with_backup() {
+        let root = temp_root("loader-install-repair");
+        let profile = root.join("bashrc");
+        let executable = fake_executable(&root);
+        let (paths, mut config) =
+            configure_shell(&root, &ShellKind::Bash, &profile, Some(executable));
+        config.backups.rc_keep = 4;
+        config.save(&paths).unwrap();
+        let config_before = fs::read(paths.config_file()).unwrap();
+        let backup_dir = root.join("backups").join("rc");
+
+        // Missing profile: plan writes nothing and predicts a write with no backup.
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.kind, ShellKind::Bash);
+        assert_eq!(plan.action, LoaderAction::InstallRepair);
+        assert_eq!(plan.target.as_deref(), Some(profile.as_path()));
+        assert_eq!(plan.current, LoaderBlockState::Missing);
+        assert_eq!(plan.block_change, LoaderBlockChange::Write);
+        assert_eq!(plan.enabled_change, Some(true));
+        assert!(!plan.enabled);
+        assert!(plan.detected);
+        assert!(!plan.wsl);
+        assert!(!plan.is_shared());
+        assert!(plan.can_apply());
+        assert!(plan.blocked.is_none());
+        assert!(plan.current_block.is_none());
+        let block = plan.block.as_deref().unwrap();
+        assert!(block.contains(crate::shells::common::START_MARKER));
+        assert!(block.contains(crate::shells::common::END_MARKER));
+        assert!(block.contains(&paths.generated_path("bash").to_string_lossy().into_owned()));
+        assert_eq!(plan.backup.directory.as_deref(), Some(backup_dir.as_path()));
+        assert_eq!(plan.backup.keep, 4);
+        assert!(!plan.backup.will_create);
+        assert_eq!(fs::read(paths.config_file()).unwrap(), config_before);
+        assert!(!profile.exists(), "plan must not create the profile");
+        assert!(
+            fs::read_dir(&backup_dir)
+                .map(|entries| entries.count())
+                .unwrap_or(0)
+                == 0,
+            "plan must not create backups"
+        );
+
+        // Existing profile with user content: plan predicts a backup and apply
+        // preserves user content, writes the block, enables, and backs up.
+        fs::write(&profile, "user content\n").unwrap();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.current, LoaderBlockState::Missing);
+        assert_eq!(plan.block_change, LoaderBlockChange::Write);
+        assert!(plan.backup.will_create);
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert_eq!(outcome.kind, ShellKind::Bash);
+        assert_eq!(outcome.action, LoaderAction::InstallRepair);
+        assert_eq!(outcome.target, profile);
+        assert!(outcome.loader_changed);
+        assert!(outcome.loader_installed);
+        assert!(outcome.enabled);
+        assert!(outcome.enabled_changed);
+        assert!(outcome.backup_created);
+        assert_eq!(outcome.backup_dir.as_deref(), Some(backup_dir.as_path()));
+        let content = fs::read_to_string(&profile).unwrap();
+        assert!(content.starts_with("user content\n"));
+        assert_eq!(
+            content.matches(crate::shells::common::START_MARKER).count(),
+            1
+        );
+        let backups: Vec<_> = fs::read_dir(&backup_dir).unwrap().collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            fs::read_to_string(backups[0].as_ref().unwrap().path()).unwrap(),
+            "user content\n"
+        );
+        assert!(paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+
+        // Valid block: no profile change, no backup, and re-apply is idempotent.
+        let config = paths.load_config().unwrap();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.current, LoaderBlockState::Valid);
+        assert_eq!(plan.block_change, LoaderBlockChange::None);
+        assert_eq!(plan.enabled_change, None);
+        assert!(plan.enabled);
+        assert!(!plan.backup.will_create);
+        assert!(plan
+            .current_block
+            .as_deref()
+            .is_some_and(|block| block.contains(crate::shells::common::START_MARKER)));
+        let before_second = fs::read(&profile).unwrap();
+        let second =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert!(!second.loader_changed);
+        assert!(second.loader_installed);
+        assert!(second.enabled);
+        assert!(!second.enabled_changed);
+        assert!(!second.backup_created);
+        assert!(second.backup_dir.is_none());
+        assert_eq!(fs::read(&profile).unwrap(), before_second);
+        assert_eq!(fs::read_dir(&backup_dir).unwrap().count(), 1);
+
+        // Disabled shell with a valid block: repair only enables intent and
+        // does not rewrite the profile or create a backup.
+        set_shell_enabled(&paths, &ShellKind::Bash, false).unwrap();
+        let config = paths.load_config().unwrap();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.current, LoaderBlockState::Valid);
+        assert_eq!(plan.block_change, LoaderBlockChange::None);
+        assert_eq!(plan.enabled_change, Some(true));
+        assert!(!plan.backup.will_create);
+        let third =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert!(!third.loader_changed);
+        assert!(third.loader_installed);
+        assert!(third.enabled);
+        assert!(third.enabled_changed);
+        assert!(!third.backup_created);
+        assert_eq!(fs::read(&profile).unwrap(), before_second);
+        assert_eq!(fs::read_dir(&backup_dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn install_repair_creates_a_missing_profile_and_parent_directory_without_backup() {
+        let root = temp_root("loader-install-new");
+        let profile = root.join("nested").join("deeper").join("bashrc");
+        let executable = fake_executable(&root);
+        let (paths, config) = configure_shell(&root, &ShellKind::Bash, &profile, Some(executable));
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.block_change, LoaderBlockChange::Write);
+        assert!(!plan.backup.will_create);
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert!(outcome.loader_changed);
+        assert!(outcome.loader_installed);
+        assert!(!outcome.backup_created);
+        assert!(outcome.backup_dir.is_none());
+        assert!(profile.is_file());
+        assert!(fs::read_to_string(&profile)
+            .unwrap()
+            .contains(crate::shells::common::START_MARKER));
+        assert!(!root.join("nested").join("deeper").join("backups").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn uninstall_removes_only_the_block_disables_and_is_idempotent() {
+        let root = temp_root("loader-uninstall");
+        let profile = root.join("bashrc");
+        let executable = fake_executable(&root);
+        let (paths, _) = configure_shell(&root, &ShellKind::Bash, &profile, Some(executable));
+        fs::write(&profile, "before\nuser content\n").unwrap();
+        apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        let installed_content = fs::read_to_string(&profile).unwrap();
+        let backup_dir = root.join("backups").join("rc");
+        let backups_before = fs::read_dir(&backup_dir).unwrap().count();
+
+        let config = paths.load_config().unwrap();
+        let config_bytes = fs::read(paths.config_file()).unwrap();
+        let plan =
+            plan_loader_action(&config, &paths, &ShellKind::Bash, LoaderAction::Uninstall).unwrap();
+        assert_eq!(plan.current, LoaderBlockState::Valid);
+        assert_eq!(plan.block_change, LoaderBlockChange::Remove);
+        assert_eq!(plan.enabled_change, Some(false));
+        assert!(plan.enabled);
+        assert!(plan.block.is_none());
+        assert!(plan
+            .current_block
+            .as_deref()
+            .is_some_and(|block| block.contains(crate::shells::common::START_MARKER)));
+        assert!(plan.backup.will_create);
+        assert_eq!(plan.backup.directory.as_deref(), Some(backup_dir.as_path()));
+        // Plan is strictly read-only.
+        assert_eq!(fs::read_to_string(&profile).unwrap(), installed_content);
+        assert_eq!(fs::read(paths.config_file()).unwrap(), config_bytes);
+
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall).unwrap();
+        assert_eq!(outcome.action, LoaderAction::Uninstall);
+        assert!(outcome.loader_changed);
+        assert!(!outcome.loader_installed);
+        assert!(!outcome.enabled);
+        assert!(outcome.enabled_changed);
+        assert!(outcome.backup_created);
+        assert_eq!(outcome.backup_dir.as_deref(), Some(backup_dir.as_path()));
+        assert_eq!(
+            fs::read_to_string(&profile).unwrap(),
+            "before\nuser content\n"
+        );
+        assert!(!paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert_eq!(
+            fs::read_dir(&backup_dir).unwrap().count(),
+            backups_before + 1
+        );
+
+        // Re-uninstall is a no-op: no profile write, no backup, no intent change.
+        let profile_after = fs::read(&profile).unwrap();
+        let second =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall).unwrap();
+        assert!(!second.loader_changed);
+        assert!(!second.loader_installed);
+        assert!(!second.enabled);
+        assert!(!second.enabled_changed);
+        assert!(!second.backup_created);
+        assert!(second.backup_dir.is_none());
+        assert_eq!(fs::read(&profile).unwrap(), profile_after);
+        assert_eq!(
+            fs::read_dir(&backup_dir).unwrap().count(),
+            backups_before + 1
+        );
+
+        // Missing block but enabled intent: remove is a no-op, disable still
+        // happens and the profile is not rewritten or backed up.
+        set_shell_enabled(&paths, &ShellKind::Bash, true).unwrap();
+        fs::write(&profile, "only user content\n").unwrap();
+        let config = paths.load_config().unwrap();
+        let plan =
+            plan_loader_action(&config, &paths, &ShellKind::Bash, LoaderAction::Uninstall).unwrap();
+        assert_eq!(plan.current, LoaderBlockState::Missing);
+        assert_eq!(plan.block_change, LoaderBlockChange::None);
+        assert_eq!(plan.enabled_change, Some(false));
+        assert!(!plan.backup.will_create);
+        let third = apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall).unwrap();
+        assert!(!third.loader_changed);
+        assert!(!third.loader_installed);
+        assert!(!third.enabled);
+        assert!(third.enabled_changed);
+        assert!(!third.backup_created);
+        assert_eq!(fs::read_to_string(&profile).unwrap(), "only user content\n");
+        assert_eq!(
+            fs::read_dir(&backup_dir).unwrap().count(),
+            backups_before + 1
+        );
+
+        // Missing profile: uninstall still disables without creating a profile.
+        let missing_profile = root.join("missing-rc");
+        set_shell_enabled(&paths, &ShellKind::Bash, true).unwrap();
+        let mut config = paths.load_config().unwrap();
+        config.shells.bash_rc_path = Some(missing_profile.clone());
+        config.save(&paths).unwrap();
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall).unwrap();
+        assert!(!outcome.loader_changed);
+        assert!(!outcome.enabled);
+        assert!(outcome.enabled_changed);
+        assert!(!outcome.backup_created);
+        assert!(!missing_profile.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stale_relocated_and_other_root_loaders_are_replaced_with_backup() {
+        let root = temp_root("loader-stale-other-root");
+        let profile = root.join("bashrc");
+        let executable = fake_executable(&root);
+        let (paths, config) = configure_shell(&root, &ShellKind::Bash, &profile, Some(executable));
+        let backup_dir = root.join("backups").join("rc");
+
+        // Relocated expected block: valid markers but user content follows it.
+        let expected = preview_loader(&config, &paths, &ShellKind::Bash, None, None)
+            .unwrap()
+            .unwrap();
+        fs::write(&profile, format!("before\n{}after\n", expected.block)).unwrap();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.current, LoaderBlockState::Stale);
+        assert_eq!(plan.block_change, LoaderBlockChange::Replace);
+        assert!(plan.backup.will_create);
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert!(outcome.loader_changed);
+        assert!(outcome.backup_created);
+        let content = fs::read_to_string(&profile).unwrap();
+        assert!(content.starts_with("before\nafter\n"));
+        assert!(content
+            .trim_end()
+            .ends_with(crate::shells::common::END_MARKER));
+        assert_eq!(
+            content.matches(crate::shells::common::START_MARKER).count(),
+            1
+        );
+
+        // Hand-edited block (still paired) is stale, not "other config root".
+        let edited = expected
+            .block
+            .replace("__aliasmgr_generated_file", "hand_edited");
+        fs::write(&profile, &edited).unwrap();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.current, LoaderBlockState::Stale);
+        assert_eq!(plan.block_change, LoaderBlockChange::Replace);
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert!(outcome.loader_changed);
+        assert!(fs::read_to_string(&profile)
+            .unwrap()
+            .contains(&paths.generated_path("bash").to_string_lossy().into_owned()));
+
+        // A loader written by another config root is reported distinctly and
+        // replaced by this root; one managed block remains and a backup kept.
+        let other_root = temp_root("loader-other-root-source");
+        let other_paths = AppPaths {
+            root: other_root.clone(),
+        };
+        let mut other_config = AppConfig::default();
+        other_config.shells.bash_rc_path = Some(profile.clone());
+        other_config.shells.executables.insert(
+            "bash".into(),
+            root.join(if cfg!(windows) { "bash.exe" } else { "bash" }),
+        );
+        other_config.save(&other_paths).unwrap();
+        integration::install_loader(&other_paths, "bash").unwrap();
+        let other_content = fs::read_to_string(&profile).unwrap();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.current, LoaderBlockState::OtherConfigRoot);
+        assert_eq!(plan.block_change, LoaderBlockChange::Replace);
+        assert!(plan
+            .current_block
+            .as_deref()
+            .is_some_and(|block| block.contains(
+                &other_paths
+                    .generated_path("bash")
+                    .to_string_lossy()
+                    .into_owned()
+            )));
+        assert!(plan.backup.will_create);
+        let backups_before = fs::read_dir(&backup_dir).unwrap().count();
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert!(outcome.loader_changed);
+        assert!(outcome.backup_created);
+        let repaired = fs::read_to_string(&profile).unwrap();
+        assert!(repaired.contains(&paths.generated_path("bash").to_string_lossy().into_owned()));
+        assert!(!repaired.contains(
+            &other_paths
+                .generated_path("bash")
+                .to_string_lossy()
+                .into_owned()
+        ));
+        assert_eq!(
+            repaired
+                .matches(crate::shells::common::START_MARKER)
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read_dir(&backup_dir).unwrap().count(),
+            backups_before + 1
+        );
+        assert_ne!(other_content, repaired);
+        let _ = fs::remove_dir_all(other_root);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shared_profile_is_a_caveat_not_a_block_and_one_block_wins() {
+        let root = temp_root("loader-shared");
+        let shared_profile = root.join("shared.rc");
+        let bash_exe = fake_executable(&root);
+        let zsh_exe = root.join(if cfg!(windows) { "zsh.exe" } else { "zsh" });
+        fs::write(&zsh_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let mut config = AppConfig::default();
+        config.shells.bash_rc_path = Some(shared_profile.clone());
+        config.shells.zsh_rc_path = Some(shared_profile.clone());
+        config.shells.executables.insert("bash".into(), bash_exe);
+        config.shells.executables.insert("zsh".into(), zsh_exe);
+        config.save(&paths).unwrap();
+        let plans_dir = root.join("backups").join("rc");
+
+        // Shared path with no block yet: both plans are allowed and report the caveat.
+        let bash_plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(bash_plan.shared_with, vec![ShellKind::Zsh]);
+        assert!(bash_plan.is_shared());
+        assert!(bash_plan.can_apply());
+        assert_eq!(bash_plan.block_change, LoaderBlockChange::Write);
+        let zsh_plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Zsh,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(zsh_plan.shared_with, vec![ShellKind::Bash]);
+        assert!(zsh_plan.can_apply());
+        assert_eq!(zsh_plan.block_change, LoaderBlockChange::Write);
+        assert!(!shared_profile.exists());
+
+        // Installing Bash writes its block; Zsh now sees another root's file
+        // (same root, different shell generated path) as stale/replace.
+        apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        let config = paths.load_config().unwrap();
+        let zsh_plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Zsh,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(zsh_plan.shared_with, vec![ShellKind::Bash]);
+        assert!(matches!(
+            zsh_plan.current,
+            LoaderBlockState::Stale | LoaderBlockState::OtherConfigRoot
+        ));
+        assert_eq!(zsh_plan.block_change, LoaderBlockChange::Replace);
+        assert!(zsh_plan.can_apply());
+        apply_loader_action(&paths, &ShellKind::Zsh, LoaderAction::InstallRepair).unwrap();
+        let content = fs::read_to_string(&shared_profile).unwrap();
+        assert!(content.contains(&paths.generated_path("zsh").to_string_lossy().into_owned()));
+        assert!(!content.contains(&paths.generated_path("bash").to_string_lossy().into_owned()));
+        assert_eq!(
+            content.matches(crate::shells::common::START_MARKER).count(),
+            1
+        );
+
+        // Uninstall on the shared profile is allowed with the caveat, removes
+        // the block and disables only the selected shell.
+        let config = paths.load_config().unwrap();
+        assert_eq!(
+            enabled_shells(&config),
+            vec![ShellKind::Bash, ShellKind::Zsh]
+        );
+        let plan =
+            plan_loader_action(&config, &paths, &ShellKind::Zsh, LoaderAction::Uninstall).unwrap();
+        assert_eq!(plan.shared_with, vec![ShellKind::Bash]);
+        assert!(plan.can_apply());
+        assert_eq!(plan.block_change, LoaderBlockChange::Remove);
+        let backups_before = fs::read_dir(&plans_dir).unwrap().count();
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Zsh, LoaderAction::Uninstall).unwrap();
+        assert!(outcome.loader_changed);
+        assert!(outcome.backup_created);
+        assert_eq!(fs::read_to_string(&shared_profile).unwrap(), "");
+        let config = paths.load_config().unwrap();
+        assert_eq!(enabled_shells(&config), vec![ShellKind::Bash]);
+        assert_eq!(
+            fs::read_dir(&plans_dir).unwrap().count(),
+            backups_before + 1
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unsafe_markers_block_plans_and_leave_intent_and_profile_unchanged() {
+        let root = temp_root("loader-unsafe");
+        let profile = root.join("bashrc");
+        let executable = fake_executable(&root);
+        let (paths, _) = configure_shell(&root, &ShellKind::Bash, &profile, Some(executable));
+        let malformed = format!("user\n{}\n", crate::shells::common::START_MARKER);
+        fs::write(&profile, &malformed).unwrap();
+
+        // Disabled shell: install plan is blocked; apply fails without enabling.
+        let config = paths.load_config().unwrap();
+        for action in [LoaderAction::InstallRepair, LoaderAction::Uninstall] {
+            let plan = plan_loader_action(&config, &paths, &ShellKind::Bash, action).unwrap();
+            assert!(matches!(plan.current, LoaderBlockState::Unsafe { .. }));
+            assert_eq!(plan.blocked.as_ref().unwrap().code, "loader_unsafe");
+            assert_eq!(plan.block_change, LoaderBlockChange::None);
+            assert_eq!(plan.enabled_change, None);
+            assert!(!plan.can_apply());
+            assert!(!plan.backup.will_create);
+        }
+        assert!(matches!(
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair),
+            Err(AliasError::UnsafePath)
+        ));
+        assert!(!paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert_eq!(fs::read_to_string(&profile).unwrap(), malformed);
+
+        // Enabled shell: uninstall failure must not disable the shell.
+        set_shell_enabled(&paths, &ShellKind::Bash, true).unwrap();
+        assert!(matches!(
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall),
+            Err(AliasError::UnsafePath)
+        ));
+        assert!(paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert_eq!(fs::read_to_string(&profile).unwrap(), malformed);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unreadable_and_directory_profiles_block_without_rewriting() {
+        let root = temp_root("loader-unreadable");
+        let profile = root.join("bashrc");
+        let executable = fake_executable(&root);
+        let (paths, _) = configure_shell(&root, &ShellKind::Bash, &profile, Some(executable));
+        let invalid_utf8 = [0xFFu8, 0xFE, 0x00, 0x41];
+        fs::write(&profile, invalid_utf8).unwrap();
+
+        let config = paths.load_config().unwrap();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert!(matches!(
+            plan.current,
+            LoaderBlockState::Unreadable { ref code, .. } if code == "loader_unreadable"
+        ));
+        assert_eq!(plan.blocked.as_ref().unwrap().code, "loader_unreadable");
+        assert_eq!(plan.block_change, LoaderBlockChange::None);
+        assert!(!plan.can_apply());
+        assert!(
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).is_err()
+        );
+        assert!(apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall).is_err());
+        assert!(!paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert_eq!(fs::read(&profile).unwrap(), invalid_utf8);
+
+        // A directory at the profile path is an unreadable profile, never "not installed".
+        let directory = root.join("profile-dir");
+        fs::create_dir_all(&directory).unwrap();
+        let mut config = paths.load_config().unwrap();
+        config.shells.bash_rc_path = Some(directory.clone());
+        config.save(&paths).unwrap();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert!(matches!(plan.current, LoaderBlockState::Unreadable { .. }));
+        let code = plan.blocked.as_ref().unwrap().code.clone();
+        assert!(
+            code.starts_with("loader_") && code != "loader_unsafe",
+            "{code}"
+        );
+        assert!(
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).is_err()
+        );
+        assert!(directory.is_dir());
+        assert!(!paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn invalid_profile_overrides_and_unsupported_shells_block_without_enabling() {
+        let root = temp_root("loader-config-error");
+        let paths = AppPaths { root: root.clone() };
+        let mut config = AppConfig::default();
+        config.shells.bash_rc_path = Some(PathBuf::from("relative/.bashrc"));
+        config.save(&paths).unwrap();
+        let config_bytes = fs::read(paths.config_file()).unwrap();
+
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert!(matches!(
+            plan.current,
+            LoaderBlockState::Error { ref code, .. } if code == "loader_config"
+        ));
+        assert_eq!(plan.blocked.as_ref().unwrap().code, "loader_config");
+        assert!(plan.target.is_none());
+        assert_eq!(plan.block_change, LoaderBlockChange::None);
+        assert_eq!(plan.enabled_change, None);
+        assert!(!plan.can_apply());
+        assert!(!plan.backup.will_create);
+        assert!(matches!(
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair),
+            Err(AliasError::Config(message)) if message.contains("must be absolute")
+        ));
+        assert!(!root.join("relative").exists());
+        let saved = paths.load_config().unwrap();
+        assert!(saved.shells.enabled.is_empty());
+        assert_eq!(fs::read(paths.config_file()).unwrap(), config_bytes);
+
+        // Unsupported shells are rejected for both planning and applying.
+        for action in [LoaderAction::InstallRepair, LoaderAction::Uninstall] {
+            assert!(matches!(
+                plan_loader_action(&config, &paths, &ShellKind::Fish, action),
+                Err(AliasError::Config(message)) if message.contains("unsupported")
+            ));
+            assert!(matches!(
+                apply_loader_action(&paths, &ShellKind::Fish, action),
+                Err(AliasError::Config(message)) if message.contains("unsupported")
+            ));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unavailable_platform_profile_blocks_plan_and_apply() {
+        let root = temp_root("loader-unavailable");
+        let paths = AppPaths { root: root.clone() };
+        let config = AppConfig::default();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::PowerShell5,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.current, LoaderBlockState::Unavailable);
+        assert_eq!(plan.blocked.as_ref().unwrap().code, "loader_unavailable");
+        assert!(plan.target.is_none());
+        assert_eq!(plan.block_change, LoaderBlockChange::None);
+        assert!(!plan.can_apply());
+        assert!(matches!(
+            apply_loader_action(&paths, &ShellKind::PowerShell5, LoaderAction::InstallRepair),
+            Err(AliasError::ShellNotInstalled)
+        ));
+        assert!(!paths.config_file().exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wsl_bash_refuses_both_actions_and_native_override_is_allowed() {
+        let root = temp_root("loader-wsl");
+        let profile = root.join("bashrc");
+        let launcher = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("System32")
+            .join("bash.exe");
+        if !launcher.is_file() {
+            let _ = fs::remove_dir_all(root);
+            return;
+        }
+        let (paths, config) = configure_shell(&root, &ShellKind::Bash, &profile, Some(launcher));
+        for action in [LoaderAction::InstallRepair, LoaderAction::Uninstall] {
+            let plan = plan_loader_action(&config, &paths, &ShellKind::Bash, action).unwrap();
+            assert!(plan.wsl);
+            assert_eq!(plan.blocked.as_ref().unwrap().code, "wsl_manual");
+            assert_eq!(plan.block_change, LoaderBlockChange::None);
+            assert_eq!(plan.enabled_change, None);
+            assert!(!plan.can_apply());
+            assert!(!plan.backup.will_create);
+            assert!(matches!(
+                apply_loader_action(&paths, &ShellKind::Bash, action),
+                Err(AliasError::ShellNotReady(message)) if message.contains("WSL")
+            ));
+        }
+        assert!(!profile.exists());
+        assert!(paths.load_config().unwrap().shells.enabled.is_empty());
+
+        // Enabled WSL row: uninstall refusal must leave intent enabled.
+        set_shell_enabled(&paths, &ShellKind::Bash, true).unwrap();
+        assert!(matches!(
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall),
+            Err(AliasError::ShellNotReady(message)) if message.contains("WSL")
+        ));
+        assert!(paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert!(!profile.exists());
+
+        // Supplying a native executable makes the row integrable.
+        let native = fake_executable(&root);
+        let mut native_config = paths.load_config().unwrap();
+        native_config
+            .shells
+            .executables
+            .insert("bash".into(), native.clone());
+        native_config.save(&paths).unwrap();
+        let plan = plan_loader_action(
+            &native_config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert!(!plan.wsl);
+        assert!(plan.can_apply());
+        assert_eq!(plan.block_change, LoaderBlockChange::Write);
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert!(outcome.loader_installed);
+        assert!(profile.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn plan_with_detected_row_uses_that_rows_wsl_and_detection_flags() {
+        let root = temp_root("loader-row");
+        let profile = root.join("bashrc");
+        let executable = fake_executable(&root);
+        let (paths, config) = configure_shell(&root, &ShellKind::Bash, &profile, Some(executable));
+        let row = ShellInstallation {
+            kind: ShellKind::Bash,
+            executable: Some(PathBuf::from(r"C:\Windows\System32\bash.exe")),
+            detected: true,
+            source: ShellDetectionSource::Wsl,
+            version: None,
+            wsl: true,
+        };
+        let plan = plan_loader_action_with_installation(
+            &config,
+            &paths,
+            &row,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert!(plan.detected);
+        assert!(plan.wsl);
+        assert_eq!(plan.blocked.as_ref().unwrap().code, "wsl_manual");
+        assert!(!profile.exists());
+        assert!(!paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn loader_actions_keep_database_generated_targets_and_other_shells_untouched() {
+        let root = temp_root("loader-data-boundary");
+        let bash_profile = root.join("bashrc");
+        let zsh_profile = root.join("zshrc");
+        let bash_exe = fake_executable(&root);
+        let zsh_exe = root.join(if cfg!(windows) { "zsh.exe" } else { "zsh" });
+        fs::write(&zsh_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let mut config = AppConfig::default();
+        config.backups.rc_keep = 2;
+        config.shells.bash_rc_path = Some(bash_profile.clone());
+        config.shells.zsh_rc_path = Some(zsh_profile.clone());
+        config
+            .shells
+            .executables
+            .insert("bash".into(), bash_exe.clone());
+        config.shells.executables.insert("zsh".into(), zsh_exe);
+        config.shells.enabled = vec!["zsh".into()];
+        config.save(&paths).unwrap();
+
+        let database = Database::open(root.join("aliases.db")).unwrap();
+        database
+            .insert_alias(&crate::model::AliasRecord {
+                name: "gs".into(),
+                executable: bash_exe.to_string_lossy().into_owned(),
+                shells: vec![ShellKind::Bash],
+                ..Default::default()
+            })
+            .unwrap();
+        let aliases_before = database.list_aliases().unwrap();
+        drop(database);
+        let generated = paths.generated_path("bash");
+        fs::create_dir_all(generated.parent().unwrap()).unwrap();
+        fs::write(&generated, "sentinel generated content\n").unwrap();
+        fs::write(&bash_profile, "bash user content\n").unwrap();
+        fs::write(&zsh_profile, "zsh user content\n").unwrap();
+        let target_before = fs::read(&bash_exe).unwrap();
+        fs::write(&bash_profile, "bash user content\n").unwrap();
+
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert!(outcome.enabled);
+        assert!(outcome.enabled_changed);
+        // Other shell's intent, profile and overrides are preserved.
+        let saved = paths.load_config().unwrap();
+        assert!(saved.shells.enabled.contains(&"bash".to_string()));
+        assert!(saved.shells.enabled.contains(&"zsh".to_string()));
+        assert_eq!(saved.shells.zsh_rc_path, Some(zsh_profile.clone()));
+        assert_eq!(
+            fs::read_to_string(&zsh_profile).unwrap(),
+            "zsh user content\n"
+        );
+        // Database, generated file and target executable are untouched.
+        let database = Database::open_read_only(root.join("aliases.db")).unwrap();
+        assert_eq!(database.list_aliases().unwrap(), aliases_before);
+        assert_eq!(
+            fs::read_to_string(&generated).unwrap(),
+            "sentinel generated content\n"
+        );
+        assert_eq!(fs::read(&bash_exe).unwrap(), target_before);
+
+        // Repeated rewrites rotate profile backups to backups.rc_keep.
+        let backup_dir = root.join("backups").join("rc");
+        apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall).unwrap();
+        apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        let count = fs::read_dir(&backup_dir).unwrap().count();
+        assert!((1..=2).contains(&count), "retained {count} backups");
+        // zsh remains enabled after bash uninstall/install cycles.
+        let saved = paths.load_config().unwrap();
+        assert!(saved.shells.enabled.contains(&"zsh".to_string()));
+        assert!(saved.shells.enabled.contains(&"bash".to_string()));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn loader_action_install_failure_keeps_enabled_intent_unchanged() {
+        let root = temp_root("loader-install-order");
+        let profile = root.join("profile-dir");
+        fs::create_dir_all(&profile).unwrap();
+        let executable = fake_executable(&root);
+        let (paths, _) = configure_shell(&root, &ShellKind::Bash, &profile, Some(executable));
+        // Disabled shell: a failed install must not enable it.
+        assert!(
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).is_err()
+        );
+        assert!(!paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        // Enabled shell: a failed install keeps the prior enabled intent.
+        set_shell_enabled(&paths, &ShellKind::Bash, true).unwrap();
+        assert!(
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).is_err()
+        );
+        assert!(paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert!(profile.is_dir());
         let _ = fs::remove_dir_all(root);
     }
 }

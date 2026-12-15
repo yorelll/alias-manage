@@ -218,6 +218,7 @@ names survive. PowerShell doubles embedded single quotes; POSIX shells use
   - Default paths are derived from `%USERPROFILE%` / `~`; OneDrive-redirected Documents folders are not detected through the Windows known-folder API, so set the corresponding `shells.powershell*_profile_path` explicitly in that case.
   - The PowerShell block dot-sources the generated `.ps1` only when it exists and then removes its temporary variable; a missing generated file cannot break profile startup. Profile writes create a backup and respect the configured RC retention limit.
   - `shell install` is idempotent only when the existing block points at the *current* config root and sits at the end of the profile. A block pointing at another `ALIASMGR_CONFIG_DIR`, a relocated block, or a hand-edited block is replaced with the expected one.
+  - These CLI commands and outputs are unchanged. The GUI and TUI Settings shell panels expose the same install/repair and removal semantics for one shell through core `shell_setup::plan_loader_action` / `apply_loader_action` (`shell_loader_plan` / `shell_loader_apply` in the GUI), with a read-only impact preview and explicit confirmation. The shared API also reports the current block state (missing/valid/stale/other config root/unreadable/unsafe), backup/retention, shared-profile caveat and enabled-intent change, and refuses WSL launcher rows instead of writing a Windows profile; it does not sync or reload automatically.
   - `uninstall` uses the shared `integration` loader resolution: every configured path plus its built-in fallback candidate (config-root RC for Bash/Zsh, platform-default profile for PowerShell) is visited, so a loader installed without an explicit `shells.*_profile_path` is still removed.
 
 ## Transfer
@@ -280,9 +281,19 @@ GUI commands, visual acceptance, and installer workflows are outside this pre-GU
 - The Settings page's Shell integration panel supports per-shell enable/disable,
   rescan, loader status, path overrides for non-standard installs, explicit
   "use default" buttons that clear a stored executable/profile override, and
-  re-running setup. Per-shell toggles re-read the shared configuration, so a
-  shell enabled by another entry point is preserved. The same core
-  `detect_shells`/`shell_setup`/`integration` code backs the CLI and GUI.
+  re-running setup. It also offers per-shell **Install / Repair loader** and
+  **Remove loader** actions: the panel calls the async `shell_loader_plan`
+  command, shows an impact confirmation dialog (target path, current loader
+  state, block write/replace/remove, enabled-intent change, backup directory
+  and retention, shared-profile caveat, data boundary), and only a Confirm
+  invokes `shell_loader_apply`. Results/errors stay visible (errors in the
+  dialog), status refreshes, WSL/unavailable rows disable the buttons with the
+  existing instruction, and unsaved path-editor drafts are not cleared. Per-shell
+  toggles re-read the shared configuration, so a shell enabled by another entry
+  point is preserved. The same core `detect_shells`/`shell_setup`/`integration`
+  code backs the CLI and GUI; loader actions change only the marked block and
+  `shells.enabled` (never the database, generated files or targets) and do not
+  sync or reload automatically.
 - GUI create/update is strict: a target shell that is not enabled, or whose
   loader is not valid, blocks the save with a clear message and an "Open shell
   setup" button, and the wizard draft is kept. There is no GUI equivalent of

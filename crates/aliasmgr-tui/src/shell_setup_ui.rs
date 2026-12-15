@@ -17,7 +17,10 @@ use aliasmgr_core::{
     detection::{self, ShellInstallation},
     error::AliasError,
     model::{ShellKind, SUPPORTED_SHELLS},
-    shell_setup::{self, LoaderPreview, SetupAction, ShellSetupOptions, ShellSetupPlan},
+    shell_setup::{
+        self, LoaderAction, LoaderActionBlocker, LoaderActionPlan, LoaderBlockChange,
+        LoaderBlockState, LoaderPreview, SetupAction, ShellSetupOptions, ShellSetupPlan,
+    },
     sync,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
@@ -76,6 +79,13 @@ enum Mode {
     },
     Confirm {
         previews: Vec<PreviewEntry>,
+        scroll: u16,
+    },
+    /// R2.2 settings-panel loader action: impact preview awaiting y/n.
+    LoaderConfirm {
+        kind: ShellKind,
+        action: LoaderAction,
+        plan: Box<LoaderActionPlan>,
         scroll: u16,
     },
     NeedsPathChoice {
@@ -808,6 +818,152 @@ impl SetupApp {
         self.dirty = true;
     }
 
+    fn loader_action_blocker_text(
+        &self,
+        kind: &ShellKind,
+        blocker: &LoaderActionBlocker,
+    ) -> String {
+        match blocker.code.as_str() {
+            "wsl_manual" => tr!(self.lang, Key::SetupLoaderActionBlockedWsl).to_string(),
+            "loader_unavailable" => tr!(
+                self.lang,
+                Key::SetupLoaderActionBlockedUnavailable,
+                kind.label()
+            ),
+            "loader_unsafe" => tr!(self.lang, Key::SetupLoaderActionBlockedUnsafe).to_string(),
+            "loader_unreadable" | "loader_permission" | "loader_io" => tr!(
+                self.lang,
+                Key::SetupLoaderActionBlockedUnreadable,
+                blocker.code,
+                blocker.detail
+            ),
+            "loader_config" => tr!(
+                self.lang,
+                Key::SetupLoaderActionBlockedConfig,
+                blocker.detail
+            ),
+            _ => tr!(
+                self.lang,
+                Key::SetupLoaderActionBlockedGeneric,
+                kind.label(),
+                blocker.code
+            ),
+        }
+    }
+
+    /// Settings panel: build a read-only impact preview for the current row.
+    /// Nothing is written until the user confirms in `Mode::LoaderConfirm`.
+    fn begin_loader_action(&mut self, action: LoaderAction) {
+        let Some(row) = self.current_row().cloned() else {
+            return;
+        };
+        let kind = row.kind.clone();
+        self.reload_config();
+        // Reuse the already-detected row unless an unsaved manual-path override
+        // is pending for this shell; in that case plan against the persisted
+        // config that apply will actually use (and never clobber the draft).
+        let result = if self.pending_overrides.contains_key(&kind) {
+            shell_setup::plan_loader_action(&self.config, &self.paths, &kind, action)
+        } else {
+            shell_setup::plan_loader_action_with_installation(
+                &self.config,
+                &self.paths,
+                &row,
+                action,
+            )
+        };
+        let plan = match result {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.mode = Mode::List;
+                self.status = tr!(self.lang, Key::SetupShellError, kind.label(), error).to_string();
+                self.dirty = true;
+                return;
+            }
+        };
+        if let Some(blocker) = &plan.blocked {
+            self.mode = Mode::List;
+            self.status = self.loader_action_blocker_text(&kind, blocker);
+            self.dirty = true;
+            return;
+        }
+        self.mode = Mode::LoaderConfirm {
+            kind,
+            action,
+            plan: Box::new(plan),
+            scroll: 0,
+        };
+        self.status = tr!(self.lang, Key::SetupLoaderActionReview).to_string();
+        self.dirty = true;
+    }
+
+    /// Confirmed loader install/repair or removal. Applies exactly the
+    /// previewed single-shell action through the shared `shell_setup` API,
+    /// then refreshes rows/plans from the shared configuration.
+    fn apply_loader_confirmed(&mut self) {
+        let Mode::LoaderConfirm { kind, action, .. } = self.mode.clone() else {
+            return;
+        };
+        self.apply_attempts = 1;
+        self.apply_successes = 0;
+        let mut summary = Vec::new();
+        match shell_setup::apply_loader_action(&self.paths, &kind, action) {
+            Ok(outcome) => {
+                let change_word = match outcome.block_change {
+                    LoaderBlockChange::Write => tr!(self.lang, Key::SetupLoaderResultWritten),
+                    LoaderBlockChange::Replace => tr!(self.lang, Key::SetupLoaderResultReplaced),
+                    LoaderBlockChange::Remove => tr!(self.lang, Key::SetupLoaderResultRemoved),
+                    LoaderBlockChange::None => tr!(self.lang, Key::SetupLoaderResultUnchanged),
+                };
+                let intent_word = if outcome.enabled_changed {
+                    if outcome.enabled {
+                        tr!(self.lang, Key::SetupResultEnabled)
+                    } else {
+                        tr!(self.lang, Key::SetupLoaderResultDisabled)
+                    }
+                } else if outcome.enabled {
+                    tr!(self.lang, Key::SetupLoaderResultEnabledUnchanged)
+                } else {
+                    tr!(self.lang, Key::SetupLoaderResultDisabledUnchanged)
+                };
+                let mut facts = vec![change_word.to_string(), intent_word.to_string()];
+                if outcome.backup_created {
+                    if let Some(directory) = &outcome.backup_dir {
+                        facts.push(
+                            tr!(self.lang, Key::SetupLoaderResultBackup, directory.display())
+                                .to_string(),
+                        );
+                    }
+                }
+                summary.push(tr!(
+                    self.lang,
+                    Key::SetupShellLine,
+                    kind.label(),
+                    facts.join(tr!(self.lang, Key::SetupListSeparator))
+                ));
+                if outcome.loader_installed {
+                    summary.push(tr!(
+                        self.lang,
+                        Key::SetupReloadLine,
+                        sync::reload_command(&self.paths.root, &kind)
+                    ));
+                }
+                self.apply_successes = 1;
+            }
+            Err(error) => {
+                summary.push(tr!(self.lang, Key::SetupShellLine, kind.label(), error));
+            }
+        }
+        self.summary = summary.clone();
+        self.status = summary.join("\n");
+        self.mode = Mode::Result;
+        // Refresh rows/plans from the persisted config so the loader state,
+        // targets and TUI shell selector reflect the applied change.
+        self.reload_config();
+        self.rebuild_plans();
+        self.dirty = true;
+    }
+
     pub(crate) fn handle_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('c' | 'C'))
@@ -876,6 +1032,12 @@ impl SetupApp {
                 }
                 KeyCode::Char('d') if self.origin == SetupOrigin::Settings => {
                     self.disable_current();
+                }
+                KeyCode::Char('i') if self.origin == SetupOrigin::Settings => {
+                    self.begin_loader_action(LoaderAction::InstallRepair);
+                }
+                KeyCode::Char('u') if self.origin == SetupOrigin::Settings => {
+                    self.begin_loader_action(LoaderAction::Uninstall);
                 }
                 KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
                 _ => {}
@@ -1000,6 +1162,35 @@ impl SetupApp {
                 }
                 _ => {}
             },
+            Mode::LoaderConfirm { mut scroll, .. } => match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    scroll = scroll.saturating_sub(1);
+                    if let Mode::LoaderConfirm {
+                        scroll: current, ..
+                    } = &mut self.mode
+                    {
+                        *current = scroll;
+                    }
+                    self.dirty = true;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    scroll = scroll.saturating_add(1);
+                    if let Mode::LoaderConfirm {
+                        scroll: current, ..
+                    } = &mut self.mode
+                    {
+                        *current = scroll;
+                    }
+                    self.dirty = true;
+                }
+                KeyCode::Char('y' | 'Y') => self.apply_loader_confirmed(),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    self.mode = Mode::List;
+                    self.status = tr!(self.lang, Key::SetupCancelled).to_string();
+                    self.dirty = true;
+                }
+                _ => {}
+            },
             Mode::Result => {
                 if self.origin == SetupOrigin::Doctor {
                     match key.code {
@@ -1053,6 +1244,66 @@ fn loader_status_label(language: Language, status: &str) -> &'static str {
     }
 }
 
+fn loader_action_label(language: Language, action: LoaderAction) -> &'static str {
+    match action {
+        LoaderAction::InstallRepair => Key::SetupLoaderActionInstall.text(language),
+        LoaderAction::Uninstall => Key::SetupLoaderActionUninstall.text(language),
+    }
+}
+
+fn loader_block_state_label(language: Language, state: &LoaderBlockState) -> &'static str {
+    match state {
+        LoaderBlockState::Missing => Key::SetupLoaderStateMissing.text(language),
+        LoaderBlockState::Valid => Key::SetupLoaderStateValid.text(language),
+        LoaderBlockState::Stale => Key::SetupLoaderStateStale.text(language),
+        LoaderBlockState::OtherConfigRoot => Key::SetupLoaderStateOtherRoot.text(language),
+        LoaderBlockState::Unavailable => Key::SetupLoaderStateUnavailable.text(language),
+        LoaderBlockState::Unreadable { .. } => Key::SetupLoaderStateUnreadable.text(language),
+        LoaderBlockState::Unsafe { .. } => Key::SetupLoaderStateUnsafe.text(language),
+        LoaderBlockState::Error { .. } => Key::SetupLoaderStateError.text(language),
+    }
+}
+
+fn loader_block_change_label(language: Language, change: LoaderBlockChange) -> &'static str {
+    match change {
+        LoaderBlockChange::None => Key::SetupLoaderChangeNone.text(language),
+        LoaderBlockChange::Write => Key::SetupLoaderChangeWrite.text(language),
+        LoaderBlockChange::Replace => Key::SetupLoaderChangeReplace.text(language),
+        LoaderBlockChange::Remove => Key::SetupLoaderChangeRemove.text(language),
+    }
+}
+
+fn loader_intent_label(
+    language: Language,
+    kind: &ShellKind,
+    enabled_change: Option<bool>,
+) -> String {
+    match enabled_change {
+        Some(true) => tr!(language, Key::SetupLoaderWillEnable, kind.label()),
+        Some(false) => tr!(language, Key::SetupLoaderWillDisable, kind.label()),
+        None => tr!(language, Key::SetupLoaderIntentUnchanged).to_string(),
+    }
+}
+
+fn loader_backup_label(language: Language, plan: &LoaderActionPlan) -> String {
+    if plan.backup.will_create {
+        let directory = plan
+            .backup
+            .directory
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        tr!(
+            language,
+            Key::SetupLoaderBackupCreate,
+            directory,
+            plan.backup.keep
+        )
+    } else {
+        tr!(language, Key::SetupLoaderBackupNone).to_string()
+    }
+}
+
 /// Shared key groups for the embedded footer and the standalone setup screen's
 /// own Keys block. Doctor advertises only its own keys; other origins include
 /// the settings-panel actions.
@@ -1080,6 +1331,8 @@ pub(crate) fn key_groups(origin: SetupOrigin, language: Language) -> Vec<Group> 
         let mut shell_hints = vec![Hint::new("r", tr!(language, Key::KeyRescan))];
         if origin == SetupOrigin::Settings {
             shell_hints.push(Hint::new("d", tr!(language, Key::KeyDisable)));
+            shell_hints.push(Hint::new("i", tr!(language, Key::KeyInstallRepair)));
+            shell_hints.push(Hint::new("u", tr!(language, Key::KeyRemoveLoader)));
         }
         shell_hints.push(Hint::new("q", tr!(language, Key::KeySkipBack)));
         vec![
@@ -1268,6 +1521,69 @@ pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Th
             text.push_str(tr!(app.lang, Key::SetupConfirmKeys));
             Paragraph::new(text)
                 .block(styled_block(theme, tr!(app.lang, Key::SetupPreviewTitle)))
+                .wrap(Wrap { trim: false })
+                .scroll((*scroll, 0))
+        }
+        Mode::LoaderConfirm {
+            kind,
+            action,
+            plan,
+            scroll,
+        } => {
+            let target = plan
+                .target
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| tr!(app.lang, Key::SetupLoaderActionTargetNone).to_string());
+            let mut text = tr!(
+                app.lang,
+                Key::SetupLoaderActionHeading,
+                kind.label(),
+                loader_action_label(app.lang, *action),
+                target,
+                loader_block_state_label(app.lang, &plan.current),
+                loader_block_change_label(app.lang, plan.block_change),
+                loader_intent_label(app.lang, kind, plan.enabled_change),
+                loader_backup_label(app.lang, plan)
+            );
+            if !plan.shared_with.is_empty() {
+                let others = plan
+                    .shared_with
+                    .iter()
+                    .map(|other| other.label())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                text.push_str(&tr!(app.lang, Key::SetupLoaderActionShared, others));
+            }
+            text.push_str(tr!(app.lang, Key::SetupLoaderActionDataUntouched));
+            text.push_str("\n\n");
+            text.push_str(tr!(app.lang, Key::SetupLoaderActionConfirmKeys));
+            text.push_str("\n\n");
+            if let Some(current) = &plan.current_block {
+                if plan.action == LoaderAction::Uninstall
+                    || plan.block_change == LoaderBlockChange::Replace
+                {
+                    text.push_str(&format!(
+                        "{}\n{}\n\n",
+                        tr!(app.lang, Key::SetupLoaderActionCurrentBlock),
+                        current.trim_end()
+                    ));
+                }
+            }
+            if plan.action == LoaderAction::InstallRepair {
+                if let Some(block) = &plan.block {
+                    text.push_str(&format!(
+                        "{}\n{}\n\n",
+                        tr!(app.lang, Key::SetupLoaderActionBlockTitle),
+                        block.trim_end()
+                    ));
+                }
+            }
+            Paragraph::new(text)
+                .block(styled_block(
+                    theme,
+                    tr!(app.lang, Key::SetupLoaderActionTitle),
+                ))
                 .wrap(Wrap { trim: false })
                 .scroll((*scroll, 0))
         }
@@ -2316,6 +2632,8 @@ mod tests {
         }));
         let settings = labels(SetupOrigin::Settings);
         assert!(settings.iter().any(|label| label == "禁用"));
+        assert!(settings.iter().any(|label| label == "安装/修复"));
+        assert!(settings.iter().any(|label| label == "移除加载器"));
         let english = key_groups(SetupOrigin::FirstRun, Language::En)
             .into_iter()
             .flat_map(|group| group.hints)
@@ -2323,7 +2641,436 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(english.iter().any(|label| label == "preview/apply"));
         assert!(english.iter().any(|label| label == "select"));
+        let english_settings = key_groups(SetupOrigin::Settings, Language::En)
+            .into_iter()
+            .flat_map(|group| group.hints)
+            .map(|hint| hint.label)
+            .collect::<Vec<_>>();
+        assert!(english_settings
+            .iter()
+            .any(|label| label == "install/repair"));
+        assert!(english_settings
+            .iter()
+            .any(|label| label == "remove loader"));
+        let doctor_english = key_groups(SetupOrigin::Doctor, Language::En)
+            .into_iter()
+            .flat_map(|group| group.hints)
+            .map(|hint| hint.label)
+            .collect::<Vec<_>>();
+        assert!(!doctor_english
+            .iter()
+            .any(|label| label.contains("install/repair") || label.contains("remove loader")));
         drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn render_setup_string(app: &SetupApp, width: u16, height: u16, theme: Theme) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_in(frame, area, app, theme);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut output = String::new();
+        for y in 0..height {
+            let mut continuation = 0usize;
+            for x in 0..width {
+                if continuation > 0 {
+                    continuation -= 1;
+                    continue;
+                }
+                let symbol = buffer[(x, y)].symbol();
+                output.push_str(symbol);
+                if symbol.chars().count() == 1 && crate::text::display_width(symbol) == 2 {
+                    continuation = 1;
+                }
+            }
+            output.push('\n');
+        }
+        output
+    }
+
+    fn settings_bash_app(root: &Path) -> SetupApp {
+        bash_app(root, SetupOrigin::Settings)
+    }
+
+    #[test]
+    fn settings_install_repair_previews_requires_confirmation_and_applies() {
+        let root = ui_root("settings-loader-install");
+        let profile = root.join("bashrc");
+        let mut app = settings_bash_app(&root);
+        assert!(!profile.exists());
+        assert!(app.paths.load_config().unwrap().shells.enabled.is_empty());
+
+        // i opens the impact confirm modal without writing anything.
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        let Mode::LoaderConfirm {
+            kind, action, plan, ..
+        } = &app.mode
+        else {
+            panic!(
+                "expected loader confirm, got {:?}: {}",
+                app.mode, app.status
+            );
+        };
+        assert_eq!(kind, &ShellKind::Bash);
+        assert_eq!(*action, LoaderAction::InstallRepair);
+        assert_eq!(plan.current, LoaderBlockState::Missing);
+        assert_eq!(plan.block_change, LoaderBlockChange::Write);
+        assert_eq!(plan.enabled_change, Some(true));
+        assert!(plan.blocked.is_none());
+        assert!(!plan.backup.will_create);
+        assert!(!profile.exists(), "preview must not write the profile");
+        assert!(!app
+            .paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert!(
+            app.status.contains("Review the loader operation"),
+            "{}",
+            app.status
+        );
+
+        // n/Esc cancels without writing.
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::List));
+        assert!(!profile.exists());
+        assert!(app.paths.load_config().unwrap().shells.enabled.is_empty());
+        assert_eq!(app.status, "Cancelled.");
+
+        // y applies exactly the previewed action and refreshes plans.
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Result));
+        assert!(app.has_success());
+        assert!(!app.has_failures());
+        let summary = app.summary_text();
+        assert!(summary.contains("loader written"), "{summary}");
+        assert!(summary.contains("enabled"), "{summary}");
+        assert!(summary.contains("Reload:"), "{summary}");
+        assert!(profile.is_file());
+        assert!(std::fs::read_to_string(&profile)
+            .unwrap()
+            .contains(aliasmgr_core::shells::common::START_MARKER));
+        let config = app.paths.load_config().unwrap();
+        assert!(config.shells.enabled.contains(&"bash".to_string()));
+        assert!(app
+            .plan_for(&ShellKind::Bash)
+            .unwrap()
+            .loader_status
+            .is_installed());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_remove_loader_confirms_removes_block_disables_and_keeps_backup() {
+        let root = ui_root("settings-loader-remove");
+        let profile = root.join("bashrc");
+        std::fs::write(&profile, "user content\n").unwrap();
+        let mut app = settings_bash_app(&root);
+        let mut config = app.paths.load_config().unwrap();
+        config.shells.enabled = vec!["bash".into()];
+        config.save(&app.paths).unwrap();
+        aliasmgr_core::integration::install_loader(&app.paths, "bash").unwrap();
+        let installed = std::fs::read_to_string(&profile).unwrap();
+        let backups_dir = root.join("backups").join("rc");
+        let backups_before = std::fs::read_dir(&backups_dir).unwrap().count();
+        app.rebuild_plans();
+
+        // Esc cancels; the block, intent and backup set stay untouched.
+        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+        let Mode::LoaderConfirm { action, plan, .. } = &app.mode else {
+            panic!("expected loader confirm, got {:?}", app.mode);
+        };
+        assert_eq!(*action, LoaderAction::Uninstall);
+        assert_eq!(plan.block_change, LoaderBlockChange::Remove);
+        assert_eq!(plan.enabled_change, Some(false));
+        assert!(plan.backup.will_create);
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::List));
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), installed);
+        assert!(app
+            .paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+
+        // y removes only the marked block, disables and reports the backup.
+        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Result));
+        assert!(app.has_success());
+        let summary = app.summary_text();
+        assert!(summary.contains("loader removed"), "{summary}");
+        assert!(summary.contains("disabled"), "{summary}");
+        assert!(summary.contains("backup kept in"), "{summary}");
+        assert!(
+            !summary.contains("Reload:"),
+            "uninstall must not show a reload line: {summary}"
+        );
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), "user content\n");
+        let config = app.paths.load_config().unwrap();
+        assert!(!config.shells.enabled.contains(&"bash".to_string()));
+        assert!(!app
+            .plan_for(&ShellKind::Bash)
+            .unwrap()
+            .loader_status
+            .is_installed());
+        let backups = root.join("backups").join("rc");
+        assert_eq!(
+            std::fs::read_dir(&backups).unwrap().count(),
+            backups_before + 1
+        );
+
+        // Second uninstall on a missing block is a no-op for the profile and
+        // keeps enabled intent disabled.
+        let mut app = settings_bash_app(&root);
+        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Result));
+        assert!(app.has_success());
+        let summary = app.summary_text();
+        assert!(summary.contains("loader unchanged"), "{summary}");
+        assert!(summary.contains("disabled (unchanged)"), "{summary}");
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), "user content\n");
+        assert_eq!(
+            std::fs::read_dir(&backups).unwrap().count(),
+            backups_before + 1
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_repair_replaces_a_stale_relocated_block_and_keeps_backup() {
+        let root = ui_root("settings-loader-repair");
+        let profile = root.join("bashrc");
+        let mut app = settings_bash_app(&root);
+        let expected = shell_setup::preview_loader(
+            &app.paths.load_config().unwrap(),
+            &app.paths,
+            &ShellKind::Bash,
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap()
+        .block;
+        std::fs::write(&profile, format!("before\n{expected}after\n")).unwrap();
+        app.rebuild_plans();
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        let Mode::LoaderConfirm { plan, .. } = &app.mode else {
+            panic!("expected loader confirm, got {:?}", app.mode);
+        };
+        assert_eq!(plan.current, LoaderBlockState::Stale);
+        assert_eq!(plan.block_change, LoaderBlockChange::Replace);
+        assert!(plan.backup.will_create);
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Result));
+        assert!(app.has_success());
+        let summary = app.summary_text();
+        assert!(summary.contains("loader replaced"), "{summary}");
+        assert!(summary.contains("backup kept in"), "{summary}");
+        let content = std::fs::read_to_string(&profile).unwrap();
+        assert!(content.starts_with("before\nafter\n"));
+        assert!(content
+            .trim_end()
+            .ends_with(aliasmgr_core::shells::common::END_MARKER));
+        assert_eq!(
+            content
+                .matches(aliasmgr_core::shells::common::START_MARKER)
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_dir(root.join("backups").join("rc"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert!(app
+            .paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_loader_actions_refuse_wsl_and_unsafe_profiles_without_writing() {
+        let root = ui_root("settings-loader-blocked");
+        let mut app = settings_bash_app(&root);
+        // WSL row: both i and u refuse with the shared instruction.
+        app.inject_rows_for_test(vec![ShellInstallation {
+            kind: ShellKind::Bash,
+            executable: Some(PathBuf::from(r"C:\Windows\System32\bash.exe")),
+            detected: true,
+            source: detection::ShellDetectionSource::Wsl,
+            version: None,
+            wsl: true,
+        }]);
+        for key in ['i', 'u'] {
+            app.mode = Mode::List;
+            app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+            assert!(matches!(app.mode, Mode::List), "key {key}");
+            assert!(app.status.contains("WSL"), "{}", app.status);
+            assert!(!root.join("bashrc").exists());
+            assert!(app.paths.load_config().unwrap().shells.enabled.is_empty());
+        }
+
+        // Unsafe markers: both actions refuse before opening a modal.
+        let profile = root.join("bashrc");
+        std::fs::write(
+            &profile,
+            format!("user\n{}\n", aliasmgr_core::shells::common::START_MARKER),
+        )
+        .unwrap();
+        let mut app = settings_bash_app(&root);
+        let mut config = app.paths.load_config().unwrap();
+        config.shells.enabled = vec!["bash".into()];
+        config.save(&app.paths).unwrap();
+        app.rebuild_plans();
+        for key in ['i', 'u'] {
+            app.mode = Mode::List;
+            app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+            assert!(matches!(app.mode, Mode::List), "key {key}");
+            assert!(app.status.contains("markers"), "{}", app.status);
+            assert!(app
+                .paths
+                .load_config()
+                .unwrap()
+                .shells
+                .enabled
+                .contains(&"bash".to_string()));
+        }
+
+        // Repeat keys are ignored outside the Settings origin.
+        let first_run_root = ui_root("settings-loader-doctor");
+        let mut first_run = bash_app(&first_run_root, SetupOrigin::FirstRun);
+        for key in ['i', 'u'] {
+            first_run.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+            assert!(matches!(first_run.mode, Mode::List));
+        }
+        assert!(!first_run_root.join("bashrc").exists());
+        let _ = std::fs::remove_dir_all(first_run_root);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_loader_action_failure_reports_error_and_leaves_intent_unchanged() {
+        let root = ui_root("settings-loader-failure");
+        let profile = root.join("bashrc");
+        let mut app = settings_bash_app(&root);
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::LoaderConfirm { .. }));
+        // The target becomes a directory between confirmation and apply, so
+        // the profile write fails.
+        std::fs::create_dir_all(&profile).unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Result));
+        assert!(!app.has_success(), "{}", app.summary_text());
+        assert!(app.has_failures());
+        assert!(!app
+            .paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert!(profile.is_dir());
+        let summary = app.summary_text();
+        assert!(summary.contains("Bash:"), "{summary}");
+        // Any key returns to the list for a retry; nothing claims success.
+        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::List));
+        assert!(app.status.contains("Some shells failed"), "{}", app.status);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn loader_confirm_modal_renders_impact_in_english_chinese_shared_and_ascii() {
+        let root = ui_root("settings-loader-render");
+        let mut app = settings_bash_app(&root);
+        let mut config = app.paths.load_config().unwrap();
+        config.shells.zsh_rc_path = Some(root.join("bashrc"));
+        config.backups.rc_keep = 4;
+        config.save(&app.paths).unwrap();
+        std::fs::write(root.join("bashrc"), "user content\n").unwrap();
+        app.rebuild_plans();
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::LoaderConfirm { .. }));
+        let text = render_setup_string(&app, 100, 40, Theme::mono());
+        for expected in [
+            "Loader operation",
+            "Bash — install/repair loader",
+            "Target:",
+            "missing (no managed block)",
+            "write the marked loader block",
+            "enable Bash after the loader is written",
+            "retain 4",
+            "Shared profile: also used by Zsh",
+            "# >>> Alias Manager >>>",
+            "alias database, generated files and target files are not deleted",
+            "y = confirm   n/Esc = cancel",
+        ] {
+            assert!(
+                text.contains(expected),
+                "missing {expected:?} in rendered modal:\n{text}"
+            );
+        }
+        // ASCII/no-color and the 80x24 minimum still render the title and
+        // target without panicking.
+        let ascii = render_setup_string(&app, 80, 24, Theme::ascii_only());
+        assert!(ascii.contains("Loader operation"), "{ascii}");
+        assert!(ascii.contains("Bash — install/repair loader"), "{ascii}");
+        assert!(ascii.contains("Target:"), "{ascii}");
+
+        // Chinese language pack localizes the same modal.
+        let zh_root = ui_root("settings-loader-render-zh");
+        let mut zh_config = aliasmgr_core::config::AppConfig::default();
+        zh_config.runtime.language = "zh".into();
+        zh_config.shells.bash_rc_path = Some(zh_root.join("bashrc"));
+        let zh_executable = zh_root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
+        std::fs::write(&zh_executable, b"").unwrap();
+        zh_config
+            .shells
+            .executables
+            .insert("bash".into(), zh_executable.clone());
+        let zh_paths = AppPaths {
+            root: zh_root.clone(),
+        };
+        zh_config.save(&zh_paths).unwrap();
+        let mut zh_app = SetupApp::new_with_origin(zh_paths, SetupOrigin::Settings, &[]).unwrap();
+        assert_eq!(zh_app.lang, Language::Zh);
+        zh_app.inject_rows_for_test(vec![row(ShellKind::Bash, Some(zh_executable))]);
+        zh_app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        let zh_text = render_setup_string(&zh_app, 100, 30, Theme::mono());
+        for expected in [
+            "加载器操作",
+            "Bash — 安装/修复加载器",
+            "目标：",
+            "缺失（没有受管区块）",
+            "写入带标记的加载块",
+            "写入加载器后启用 Bash",
+            "别名数据库",
+            "y = 确认",
+        ] {
+            assert!(
+                zh_text.contains(expected),
+                "missing {expected:?} in zh modal:\n{zh_text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(zh_root);
         let _ = std::fs::remove_dir_all(root);
     }
 }

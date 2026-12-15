@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  LoaderAction,
+  LoaderActionOutcome,
+  LoaderActionPlan,
   ShellPathOverride,
   ShellSetupOutcome,
   ShellSetupPlan,
   ShellStatus,
 } from "../lib";
 import {
+  loaderActionErrorMessage,
+  loaderActionOutcomeLines,
+  normalizeLoaderActionOutcome,
+  normalizeLoaderActionPlan,
   normalizeShellSetupOutcome,
   normalizeShellSetupPlan,
   normalizeShellStatuses,
   shellLabel,
+  shellLoaderActionArgs,
   shellLoaderLabel,
   shellOptionState,
   shellOptionStateLabel,
@@ -21,6 +29,7 @@ import {
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
+import { ShellLoaderDialog } from "./ShellLoaderDialog";
 
 interface ShellSettingsPanelProps {
   /** Bumped by "Open shell setup" so the panel scrolls into view and focuses. */
@@ -50,6 +59,9 @@ export function ShellSettingsPanel({
   const [overrides, setOverrides] = useState<Record<string, ShellPathOverride>>({});
   const [plan, setPlan] = useState<ShellSetupPlan | null>(null);
   const [outcome, setOutcome] = useState<ShellSetupOutcome | null>(null);
+  const [loaderPlan, setLoaderPlan] = useState<LoaderActionPlan | null>(null);
+  const [loaderOutcome, setLoaderOutcome] = useState<LoaderActionOutcome | null>(null);
+  const [loaderError, setLoaderError] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   // The last App snapshot this panel adopted. Comparing references (rather
   // than only the editing/busy flags) keeps a local Rescan/Disable result from
@@ -182,6 +194,57 @@ export function ShellSettingsPanel({
     }
   };
 
+  /** Load the core impact preview for one shell; no profile is touched. */
+  const openLoaderPlan = async (shell: string, action: LoaderAction) => {
+    setBusy(`loader-plan-${shell}`);
+    setError(null);
+    setNotice(null);
+    setLoaderError(null);
+    try {
+      const next = normalizeLoaderActionPlan(
+        await tauriInvoke("shell_loader_plan", shellLoaderActionArgs(shell, action)),
+      );
+      setLoaderPlan(next);
+    } catch (reason) {
+      setError(t("shellSetup.loaderAction.planFailed", {
+        error: loaderActionErrorMessage(reason, language),
+      }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Apply only after explicit confirmation in the impact dialog. */
+  const confirmLoaderAction = async () => {
+    if (!loaderPlan || busy !== null) return;
+    const { shell, action } = loaderPlan;
+    setBusy(`loader-apply-${shell}`);
+    setLoaderError(null);
+    setError(null);
+    try {
+      const result = normalizeLoaderActionOutcome(
+        await tauriInvoke("shell_loader_apply", shellLoaderActionArgs(shell, action)),
+      );
+      setLoaderOutcome(result);
+      setLoaderPlan(null);
+      // Refresh live loader status without discarding path editor drafts.
+      await load();
+      onChanged?.();
+    } catch (reason) {
+      setLoaderError(t("shellSetup.loaderAction.applyFailed", {
+        error: loaderActionErrorMessage(reason, language),
+      }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const cancelLoaderAction = () => {
+    if (busy !== null) return;
+    setLoaderPlan(null);
+    setLoaderError(null);
+  };
+
   return (
     <section className="panel shell-settings" aria-labelledby="shell-settings-title" data-testid="shell-settings-panel">
       <div className="panel-header">
@@ -248,7 +311,43 @@ export function ShellSettingsPanel({
                 >
                   {t("shellSetup.update")}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void openLoaderPlan(status.shell, "install_repair")}
+                  disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
+                  title={status.wsl
+                    ? t("shellSetup.wslHint")
+                    : !status.loader_target ? t("shellSetup.noLoaderTarget") : undefined}
+                >
+                  {status.loader_status === "installed"
+                    ? t("shellSetup.repairLoader")
+                    : t("shellSetup.installLoader")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openLoaderPlan(status.shell, "uninstall")}
+                  disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
+                  title={status.wsl
+                    ? t("shellSetup.wslHint")
+                    : !status.loader_target ? t("shellSetup.noLoaderTarget") : undefined}
+                >
+                  {t("shellSetup.removeLoader")}
+                </button>
               </div>
+
+              {loaderOutcome && loaderOutcome.shell === status.shell && (
+                <div
+                  className="shell-result"
+                  role="status"
+                  data-testid={`shell-loader-result-${status.shell}`}
+                >
+                  <ul>
+                    {loaderActionOutcomeLines(loaderOutcome, language).map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {isEditing && (
                 <div className="shell-path-editor" data-testid={`shell-editor-${status.shell}`}>
@@ -372,6 +471,16 @@ export function ShellSettingsPanel({
           );
         })}
       </ul>
+
+      {loaderPlan && (
+        <ShellLoaderDialog
+          plan={loaderPlan}
+          busy={busy !== null}
+          error={loaderError}
+          onConfirm={() => void confirmLoaderAction()}
+          onCancel={cancelLoaderAction}
+        />
+      )}
     </section>
   );
 }

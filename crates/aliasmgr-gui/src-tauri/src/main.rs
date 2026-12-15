@@ -28,6 +28,8 @@ fn main() {
             commands::shell_setup_skip,
             commands::preflight_alias_shells,
             commands::shell_install,
+            commands::shell_loader_plan,
+            commands::shell_loader_apply,
             commands::import_preview,
             commands::import_confirm,
             commands::import_preview_content,

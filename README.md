@@ -17,6 +17,7 @@ SQLite 是唯一事实来源，各 Shell 的生成脚本是可重建的派生文
 - 统一终端 UI（`aliasmgr tui`）：列表/搜索/标签过滤/排序、创建/编辑/重命名/启用/禁用/删除、结构化参数编辑、生成预览、后台同步、Doctor、导入/导出与共享 `config.toml` 编辑；Bash/Zsh/PowerShell 5.1/PowerShell 7 共用一个 TUI
 - 保存即完成：`add`/`update`/`remove`/`rename`/`enable`/`disable` 成功后自动同步受影响的 Shell；`--no-sync` 关闭单次自动同步，`runtime.auto_sync = false` 全局关闭
 - 首次 Shell 集成：交互式 `aliasmgr doctor`、TUI 首次启动与 GUI 首次启动都检测四个 Shell、勾选启用、预览并安装 loader、执行同步并显示 reload 命令；TUI 后续启动只检查已启用 Shell 的失效并与一次性新 Shell 提示，正常时保持静默；非 TTY `doctor` 保留文本/JSON 输出
+- 每 Shell 高级 loader 操作（GUI/TUI 设置面板）：安装/修复或移除单个 Shell 的受管 loader 块；先展示核心影响预览（目标 profile/RC、当前 loader 状态、将写入/替换/移除的标记块、启用/禁用意图、备份与保留数、共享 profile 提示、WSL 限制），确认后才应用；`shell install`/`uninstall` 语义与 CLI 一致（先写/移除 loader，成功后才启用/禁用）；只改标记块与 `shells.enabled`，不修改数据库、生成文件或用户目标文件，移除时保留备份
 - 共享语言模式（默认 `en`，可切换 `zh`）：`aliasmgr language` 读取，`aliasmgr language en|zh` 原子写入共享 `config.toml` 的 `runtime.language`；CLI 的 `--help`/子命令帮助/参数说明（含默认值与可选值说明）与用户消息、CLI 生成错误随当前模式本地化，解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR`；TUI 提供完整 zh/en 语言包（`L` 或设置页切换并立即写回共享配置），GUI 沿用自身 zh/en 语言包并在获得焦点/可见性变化时重读共享模式（不覆盖未保存的设置草稿）；三者共用同一模式，语言包可各自实现
 - Tauri 2 GUI（预发布）
 
@@ -58,7 +59,7 @@ aliasmgr reload --print --shell bash
 aliasmgr tui
 ```
 
-首次使用先运行 `aliasmgr doctor`：它列出全部四个受支持 Shell（即使未检测到），由用户确认后启用并安装 loader。TUI 与 GUI 首次启动也提供同样的 Shell 集成面板（可跳过，不阻塞进入主界面）；没有单独的 `setup` 命令。非交互环境可用 `aliasmgr shell install <shell>` 一次性启用并安装（`shell enable/disable` 只写启用意图，`shell uninstall` 移除 loader 并禁用）。未启用的 Shell 或 loader 无效时，`add`/`update` 会在写库前拒绝并提示运行 `doctor`；TUI 与 GUI 同样严格拦截并保留草稿，不提供 `--allow-missing-loader`。`--allow-missing-loader` 仅属于 CLI，可显式保存并警告（该 Shell 暂不生效）。
+首次使用先运行 `aliasmgr doctor`：它列出全部四个受支持 Shell（即使未检测到），由用户确认后启用并安装 loader。TUI 与 GUI 首次启动也提供同样的 Shell 集成面板（可跳过，不阻塞进入主界面）；没有单独的 `setup` 命令。非交互环境可用 `aliasmgr shell install <shell>` 一次性启用并安装（`shell enable/disable` 只写启用意图，`shell uninstall` 移除 loader 并禁用）。GUI/TUI 设置页的 Shell 面板还提供逐 Shell 的**安装/修复 loader** 与**移除 loader** 高级操作：先显示影响预览与确认框，确认后才应用；WSL launcher 会被拒绝并提示在发行版内运行 `doctor`，共享 profile 会提示一个加载块只能加载一个生成文件；移除 loader 只删除带标记的块，保留 profile 其他内容、数据库、生成文件与备份，不删除任何用户目标文件。未启用的 Shell 或 loader 无效时，`add`/`update` 会在写库前拒绝并提示运行 `doctor`；TUI 与 GUI 同样严格拦截并保留草稿，不提供 `--allow-missing-loader`。`--allow-missing-loader` 仅属于 CLI，可显式保存并警告（该 Shell 暂不生效）。
 
 配置根优先级：
 
@@ -101,7 +102,7 @@ bash = "C:\\Program Files\\Git\\bin\\bash.exe"
 
 - **首次启动**：配置根下没有 `config.toml` 时，GUI 在主页顶部显示首次集成面板。它始终列出四个 Shell 及 detected/路径/版本/WSL/loader 状态；默认只勾选已启用或已有有效 loader 的 Shell，用户确认后才写入 `shells.enabled`。勾选 detected Shell 后会先预览 profile/RC 路径与标记块，再安装 loader、执行一次同步并显示 reload 命令。未检测到的 Shell 可填写 executable/profile（或先安装并加入 PATH 后重启）；WSL 行可用原生 Windows 路径覆盖，或在 WSL 发行版内运行 `doctor`。`暂时跳过` 会写入空的 `shells.enabled`，因此后续启动只显示紧凑的“尚未配置”提示，而不是每次弹出完整向导。
 - **后续启动**：只检查已启用 Shell 的 executable/loader。executable 缺失或 loader 无效时显示非阻塞提示，提供 `重新启用` / `暂时忽略`（仅本次会话）/ `禁用`（持久化）。新检测到但未启用的 Shell 显示可忽略的启用提示；忽略或禁用会记住当前 executable（`shells.seen`），同一安装不会每次启动重复提示，换路径重装后才会再次提示。不会自动启用。设置结果（含 loader/同步失败）在用户确认前保持可见。
-- **设置页 Shell 面板**：逐 Shell 启用/禁用（重新读取共享配置，不会覆盖其他入口的启用）、重新检测、查看 loader 状态与路径、为非标准安装填写 executable/profile、用“使用默认值”显式清除已有覆盖、重新运行 setup。预览通过后才写入，且只修改标记块。
+- **设置页 Shell 面板**：逐 Shell 启用/禁用（重新读取共享配置，不会覆盖其他入口的启用）、重新检测、查看 loader 状态与路径、为非标准安装填写 executable/profile、用“使用默认值”显式清除已有覆盖、重新运行 setup。预览通过后才写入，且只修改标记块。每个 Shell 还有**安装/修复 loader** 与**移除 loader** 按钮：点击后调用共享 core 计划并弹出影响确认对话框（目标路径、当前 loader 状态、将写入/替换/移除的标记块、启用/禁用意图、备份与保留数、共享 profile 提示、数据边界），确认后才通过异步 Tauri 命令应用；结果显示在对应 Shell 行并刷新状态，错误保留在对话框中；WSL 行禁用按钮并显示发行版内集成提示，缺少 profile 目标时同样禁用并说明原因；未保存的路径编辑草稿不会被清空。
 - **保存预检（严格）**：GUI 创建/编辑别名时，若目标 Shell 未启用或 loader 无效，保存被拦截并保留草稿，提供“打开 Shell 设置”按钮；不会静默保存不会生效的别名。`--allow-missing-loader` 仅属于 CLI；CLI 与 GUI 现在共用 core 的预检规则。启动状态读取失败时显示可重试提示。
 - **自动同步**：GUI 创建/更新/删除/启停别名成功后，若 `runtime.auto_sync = true`，在一次数据库写入后同步受影响的 Shell（更新为旧 ∪ 新集合），并在页面上显示每个 Shell 的结果与 reload 命令；同步失败、loader 缺失（新终端不会加载）都会明确警告，不伪装成功。导入预览不同步，确认导入后同步一次。设置页可关闭自动同步。检测/保存/同步等较重的 Tauri 命令在 UI 线程之外执行；启动状态只探测一次并与设置页/别名向导共享。
 - 检测边界同 CLI：无法保证发现所有安装方式；始终列出四个 Shell 并允许手动路径。版本探测有约 2 秒上限，失败只表示版本未知。GUI 不自动 reload 当前终端、不写环境变量/注册表、不修改标记块以外的 profile 内容。
@@ -110,7 +111,7 @@ bash = "C:\\Program Files\\Git\\bin\\bash.exe"
 
 - **首次启动**：配置根下没有 `config.toml` 时打开共享的 Shell 集成界面，列出全部四个 Shell 及 detected/路径/版本/WSL/loader 状态；`Space` 勾选、`Enter` 预览、`r` 重新检测、`q` 跳过。检测本身不会启用任何 Shell；默认只勾选已启用或已有有效 loader 的 Shell。确认后写入 `shells.enabled`、只安装缺失/不匹配的 loader、同步一次并显示 reload 命令。未检测到的 Shell 提供三选项（安装并加入 PATH 后重启 / 手动填写 executable+profile / 取消）；WSL 仅接受原生 Windows 路径或提示在发行版内运行 `doctor`。`q` 跳过会持久化空的 `shells.enabled`，之后只显示紧凑的“尚未配置”提示。
 - **后续启动**：后台只探测已启用 Shell 的 loader/executable 与新检测到的 Shell。失效时显示一次性模态提示：`Enter` 重新启用（进入同一预览流程）、`i` 仅本次会话忽略、`d` 持久化禁用。新检测到但未启用的非 WSL Shell 可启用或 `d` 持久化忽略（写入 `shells.seen`），同一安装不会反复提示；换路径重装后再次提示一次。正常时静默，不弹完整向导。
-- **设置页 Shell 面板**：`S` → `shells.enabled` 字段打开，逐 Shell 启用/禁用（禁用持久化）、重新检测、查看 loader 状态/路径、`e` 编辑 executable/profile、`c` 预览“使用默认值”清除覆盖、`Enter` 预览并应用。应用是幂等的，只修改标记块。
+- **设置页 Shell 面板**：`S` → `shells.enabled` 字段打开，逐 Shell 启用/禁用（禁用持久化）、重新检测、查看 loader 状态/路径、`e` 编辑 executable/profile、`c` 预览“使用默认值”清除覆盖、`Enter` 预览并应用。应用是幂等的，只修改标记块。`i` 对当前行执行**安装/修复 loader**（缺失写入、过期/手动修改/位置移动/指向其他配置根的块替换或移到末尾），`u` 执行**移除 loader**（只移除标记块后禁用意图）；两者都先打开影响确认模态框，`y` 确认、`n`/`Esc` 取消，结果显示并刷新行/计划。WSL 行与不安全/不可读/无目标/配置错误的 profile 会在模态框前拒绝并说明原因；共享 profile 在确认框提示；备份目录与保留数、数据库/生成文件/目标文件不受影响都会显示。
 - **保存预检（严格）**：编辑器里的 Shell 选择显示 `[enabled]`/`[disabled]`/`[not installed]`/loader invalid。目标 Shell 未启用或 loader 无效时 `Ctrl+S` 被拦截并保留草稿；`e`/`Enter` 打开同一启用流程，`Esc` 保留草稿不保存。TUI 没有 `--allow-missing-loader`。
 - **自动同步**：TUI 创建/更新/删除/重命名/启停别名成功后，若 `runtime.auto_sync = true`（默认），在数据库提交后后台同步一次受影响的 Shell（更新为旧 ∪ 新集合）；确认导入同步一次，导入预览不同步。结果页逐 Shell 显示状态、生成文件、loader 与 reload 命令；同步失败或 loader 缺失会明确警告，但不会回滚已提交的数据库。UI 不阻塞，`s` 仍是手动重试/修复。
 - 检测边界同 CLI；TUI 不自动 reload、不写环境变量/注册表、不修改标记块以外的 profile 内容。与 GUI 共用同一 `config.toml`、`aliases.db` 和 `shells.enabled`。
@@ -158,7 +159,7 @@ Windows 需要 WebView2 Runtime；Linux 需要 WebKitGTK 4.1 等原生依赖。G
 
 - 普通生成路径不使用 `eval`、`Invoke-Expression` 或整行字符串求值；参数以数组形式传递
 - 高级 Shell 模式与 `RawShellCommand` 被拒绝
-- loader 只操作 `# >>> Alias Manager >>>` / `# <<< Alias Manager <<<` 之间的内容；标记不成对时报错
+- loader 只操作 `# >>> Alias Manager >>>` / `# <<< Alias Manager <<<` 之间的内容；标记不成对/重复/顺序错误时报错且不重写；移除 loader 只删除标记块，保留其他 profile 内容、数据库、生成文件与备份，不删除任何用户目标文件
 - 导入/导出过滤 `PASSWORD`、`TOKEN`、`SECRET`、`API_KEY` 等敏感环境变量
 - 卸载不会删除被引用的 EXE/BAT/CMD/PY/PS1/SH/JAR 目标文件
 

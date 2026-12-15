@@ -6,9 +6,19 @@ import {
   CLEAR_OVERRIDE,
   autoSyncNotice,
   defaultWizardSelection,
+  loaderActionErrorMessage,
+  loaderActionOutcomeLines,
+  loaderBlockChangeLabel,
+  loaderBlockedText,
+  loaderBlockStateLabel,
+  loaderBackupNotice,
+  loaderEnabledIntentLabel,
+  loaderSharedCaveat,
   normalizeAliasPreflight,
   normalizeAutoSync,
   normalizeDeleteAliasResult,
+  normalizeLoaderActionOutcome,
+  normalizeLoaderActionPlan,
   normalizeSaveAliasResult,
   normalizeShellSetupOutcome,
   normalizeShellSetupPlan,
@@ -21,6 +31,7 @@ import {
   setupOutcomeFailed,
   shellDismissDetectedArgs,
   shellEnableArgs,
+  shellLoaderActionArgs,
   shellLoaderLabel,
   shellOptionState,
   shellOptionStateLabel,
@@ -263,6 +274,229 @@ test("setup plans and outcomes normalize per-step results", () => {
   assert.ok(shellSetupOutcomeLines(syncFailed, "en").some((line) => /Sync failed/.test(line)));
 });
 
+test("loader action plans normalize impact fields and reject unknown values defensively", () => {
+  const plan = normalizeLoaderActionPlan({
+    shell: '"bash"',
+    action: "uninstall",
+    target: "/home/me/.bashrc",
+    current: "other_config_root",
+    shared_with: ["zsh", "", "powershell7"],
+    enabled: true,
+    detected: true,
+    wsl: false,
+    block: null,
+    current_block: "# >>> Alias Manager >>>",
+    block_change: "remove",
+    enabled_change: false,
+    backup_dir: "/home/me/backups/rc",
+    backup_keep: 3.9,
+    backup_will_create: true,
+    blocked: null,
+  });
+  assert.equal(plan.shell, "bash");
+  assert.equal(plan.action, "uninstall");
+  assert.equal(plan.target, "/home/me/.bashrc");
+  assert.equal(plan.current, "other_config_root");
+  assert.deepEqual(plan.sharedWith, ["zsh", "powershell7"]);
+  assert.equal(plan.enabled, true);
+  assert.equal(plan.detected, true);
+  assert.equal(plan.wsl, false);
+  assert.equal(plan.block, null);
+  assert.equal(plan.currentBlock, "# >>> Alias Manager >>>");
+  assert.equal(plan.blockChange, "remove");
+  assert.equal(plan.enabledChange, false);
+  assert.equal(plan.backupDir, "/home/me/backups/rc");
+  assert.equal(plan.backupKeep, 3);
+  assert.equal(plan.backupWillCreate, true);
+  assert.equal(plan.blocked, null);
+
+  const blocked = normalizeLoaderActionPlan({
+    shell: "bash",
+    action: "delete",
+    current: "unsafe",
+    blocked: { code: "loader_unsafe", detail: "unpaired markers" },
+  });
+  assert.equal(blocked.action, "install_repair", "unknown actions fall back to the non-destructive install/repair");
+  assert.equal(blocked.current, "unsafe");
+  assert.equal(blocked.blockChange, "none");
+  assert.equal(blocked.enabledChange, null);
+  assert.equal(blocked.backupKeep, 0);
+  assert.deepEqual(blocked.blocked, { code: "loader_unsafe", detail: "unpaired markers" });
+  assert.deepEqual(normalizeLoaderActionPlan(null), {
+    shell: "",
+    action: "install_repair",
+    target: null,
+    current: "missing",
+    sharedWith: [],
+    enabled: false,
+    detected: false,
+    wsl: false,
+    block: null,
+    currentBlock: null,
+    blockChange: "none",
+    enabledChange: null,
+    backupDir: null,
+    backupKeep: 0,
+    backupWillCreate: false,
+    blocked: null,
+  });
+
+  const outcome = normalizeLoaderActionOutcome({
+    shell: "bash",
+    action: "install_repair",
+    target: "/home/me/.bashrc",
+    loader_changed: true,
+    block_change: "replace",
+    loader_installed: true,
+    enabled: true,
+    enabled_changed: true,
+    backup_created: true,
+    backup_dir: "/home/me/backups/rc",
+  });
+  assert.equal(outcome.action, "install_repair");
+  assert.equal(outcome.blockChange, "replace");
+  assert.equal(outcome.loaderInstalled, true);
+  assert.equal(outcome.enabledChanged, true);
+  assert.equal(outcome.backupCreated, true);
+  assert.equal(outcome.backupDir, "/home/me/backups/rc");
+  const empty = normalizeLoaderActionOutcome(null);
+  assert.equal(empty.action, "install_repair");
+  assert.equal(empty.loaderChanged, false);
+  assert.equal(empty.blockChange, "none");
+
+  assert.deepEqual(shellLoaderActionArgs(" bash ", "install_repair"), { shell: "bash", action: "install_repair" });
+  assert.deepEqual(shellLoaderActionArgs("bash", "uninstall"), { shell: "bash", action: "uninstall" });
+  assert.deepEqual(
+    shellLoaderActionArgs("bash", "bogus" as never),
+    { shell: "bash", action: "install_repair" },
+    "unknown actions must never reach the backend as destructive",
+  );
+});
+
+test("loader action impact copy, blockers and results are localized by code", () => {
+  assert.equal(loaderBlockStateLabel("missing", "en"), "missing (no managed block)");
+  assert.equal(loaderBlockStateLabel("valid", "zh"), "有效（预期区块位于末尾）");
+  assert.equal(loaderBlockStateLabel("stale", "en"), "stale (hand-edited or relocated block)");
+  assert.equal(loaderBlockStateLabel("other_config_root", "en"), "points to another config root");
+  assert.equal(loaderBlockStateLabel("other_config_root", "zh"), "指向另一个配置根");
+  assert.equal(loaderBlockStateLabel("unreadable", "en"), "unreadable profile");
+  assert.equal(loaderBlockStateLabel("unsafe", "en"), "unsafe markers (unpaired, duplicated or out of order)");
+  assert.equal(loaderBlockStateLabel("unavailable", "zh"), "没有配置文件目标");
+  assert.equal(loaderBlockStateLabel("error", "en"), "configuration or target error");
+  assert.equal(loaderBlockStateLabel("mystery", "en"), "mystery");
+
+  assert.match(loaderBlockChangeLabel("write", "en"), /Write the marked loader block/);
+  assert.match(loaderBlockChangeLabel("replace", "zh"), /替换现有/);
+  assert.match(loaderBlockChangeLabel("remove", "en"), /Remove the marked loader block/);
+  assert.match(loaderBlockChangeLabel("none", "zh"), /不会重写配置文件/);
+  assert.equal(loaderBlockChangeLabel("mystery", "en"), "mystery");
+
+  const base = normalizeLoaderActionPlan({ shell: "bash", action: "install_repair" });
+  assert.equal(loaderEnabledIntentLabel({ shell: "bash", enabledChange: true }, "en"), "Enable Bash after the loader is written");
+  assert.equal(loaderEnabledIntentLabel({ shell: "bash", enabledChange: false }, "zh"), "移除加载器后禁用 Bash");
+  assert.equal(loaderEnabledIntentLabel({ shell: "bash", enabledChange: null }, "en"), "No change");
+  assert.equal(loaderSharedCaveat(base, "en"), null);
+  const shared = normalizeLoaderActionPlan({ shell: "bash", shared_with: ["zsh", "powershell7"] });
+  assert.match(loaderSharedCaveat(shared, "en") ?? "", /Zsh, PowerShell 7/);
+  assert.match(loaderSharedCaveat(shared, "zh") ?? "", /Zsh、PowerShell 7|Zsh, PowerShell 7/);
+
+  const noBackup = normalizeLoaderActionPlan({ shell: "bash", backup_will_create: false });
+  assert.match(loaderBackupNotice(noBackup, "en"), /No profile backup is needed/);
+  const backup = normalizeLoaderActionPlan({
+    shell: "bash",
+    backup_will_create: true,
+    backup_dir: "/last/backups/rc",
+    backup_keep: 5,
+  });
+  assert.equal(loaderBackupNotice(backup, "en"), "The existing profile is backed up to /last/backups/rc before writing (retain 5).");
+  assert.match(loaderBackupNotice(backup, "zh"), /\/last\/backups\/rc/);
+
+  assert.equal(loaderBlockedText(base, "en"), null);
+  assert.match(
+    loaderBlockedText(normalizeLoaderActionPlan({ blocked: { code: "wsl_manual", detail: "wsl" } }), "en") ?? "",
+    /WSL bash is integrated inside the Linux distribution/,
+  );
+  assert.match(
+    loaderBlockedText(normalizeLoaderActionPlan({ blocked: { code: "wsl_manual", detail: "wsl" } }), "zh") ?? "",
+    /WSL/,
+  );
+  assert.match(
+    loaderBlockedText(normalizeLoaderActionPlan({ blocked: { code: "loader_unavailable", detail: "" } }), "en") ?? "",
+    /No profile\/RC target resolves/,
+  );
+  assert.match(
+    loaderBlockedText(normalizeLoaderActionPlan({ blocked: { code: "loader_unsafe", detail: "" } }), "en") ?? "",
+    /unpaired, duplicated or out-of-order/,
+  );
+  assert.match(
+    loaderBlockedText(normalizeLoaderActionPlan({ blocked: { code: "loader_unreadable", detail: "invalid utf-8" } }), "en") ?? "",
+    /cannot be read \(invalid utf-8\)/,
+  );
+  assert.match(
+    loaderBlockedText(normalizeLoaderActionPlan({ blocked: { code: "loader_config", detail: "must be absolute" } }), "en") ?? "",
+    /configuration is invalid \(must be absolute\)/,
+  );
+  assert.match(
+    loaderBlockedText(normalizeLoaderActionPlan({ blocked: { code: "loader_permission", detail: "denied" } }), "en") ?? "",
+    /cannot be read \(denied\)/,
+  );
+
+  const wrote = normalizeLoaderActionOutcome({
+    shell: "bash",
+    action: "install_repair",
+    target: "/home/me/.bashrc",
+    loader_changed: true,
+    block_change: "write",
+    loader_installed: true,
+    enabled: true,
+    enabled_changed: true,
+    backup_created: true,
+    backup_dir: "/home/me/backups/rc",
+  });
+  const writtenLines = loaderActionOutcomeLines(wrote, "en");
+  assert.ok(writtenLines.some((line) => line.includes("Loader written at /home/me/.bashrc.")));
+  assert.ok(writtenLines.some((line) => line.includes("Bash enabled.")));
+  assert.ok(writtenLines.some((line) => line.includes("Profile backup kept in /home/me/backups/rc.")));
+  const replaced = normalizeLoaderActionOutcome({
+    shell: "bash",
+    action: "install_repair",
+    target: "/home/me/.bashrc",
+    loader_changed: true,
+    block_change: "replace",
+    loader_installed: true,
+    enabled: false,
+    enabled_changed: false,
+  });
+  const replacedLines = loaderActionOutcomeLines(replaced, "zh");
+  assert.ok(replacedLines.some((line) => line.includes("替换或移动")));
+  assert.ok(replacedLines.some((line) => line.includes("启用意图未变化")));
+  const removed = normalizeLoaderActionOutcome({
+    shell: "zsh",
+    action: "uninstall",
+    target: "/home/me/.zshrc",
+    loader_changed: true,
+    block_change: "remove",
+    loader_installed: false,
+    enabled: false,
+    enabled_changed: true,
+  });
+  const removedLines = loaderActionOutcomeLines(removed, "en");
+  assert.ok(removedLines.some((line) => line.includes("Loader removed from /home/me/.zshrc.")));
+  assert.ok(removedLines.some((line) => line.includes("Zsh disabled.")));
+  const unchanged = loaderActionOutcomeLines(normalizeLoaderActionOutcome({
+    shell: "zsh",
+    action: "install_repair",
+    target: "/home/me/.zshrc",
+    block_change: "none",
+  }), "en");
+  assert.ok(unchanged.some((line) => line.includes("already up to date")));
+
+  assert.match(loaderActionErrorMessage("loader_not_ready", "en"), /not available for this shell/);
+  assert.match(loaderActionErrorMessage("loader_unavailable", "zh"), /没有配置文件\/RC 目标/);
+  assert.match(loaderActionErrorMessage("loader_permission", "en"), /access was denied/);
+  assert.equal(loaderActionErrorMessage("raw failure text", "en"), "raw failure text");
+});
+
 test("preflight normalization and messages stay localized and code-driven", () => {
   const preflight = normalizeAliasPreflight({
     ok: false,
@@ -470,6 +704,23 @@ test("settings shell panel reuses status, per-shell toggles and clear-override s
     "shell_set_shell_enabled",
     "shell_setup_plan",
     "shell_setup_apply",
+    "shell_loader_plan",
+    "shell_loader_apply",
+    "ShellLoaderDialog",
+    "normalizeLoaderActionPlan",
+    "normalizeLoaderActionOutcome",
+    "shellLoaderActionArgs",
+    "loaderActionOutcomeLines",
+    "loaderActionErrorMessage",
+    "openLoaderPlan",
+    "confirmLoaderAction",
+    "cancelLoaderAction",
+    "shellSetup.installLoader",
+    "shellSetup.repairLoader",
+    "shellSetup.removeLoader",
+    "shellSetup.wslHint",
+    "status.wsl",
+    "status.loader_target",
     "initialStatuses",
     "active",
     "clearOverride",
@@ -497,6 +748,44 @@ test("settings shell panel reuses status, per-shell toggles and clear-override s
   assert.equal(panel.includes("[field]: CLEAR_OVERRIDE"), false, "the sentinel must not drive the visible field");
   assert.match(panel, /value=\{override\.executable \?\? ""\}/);
   assert.equal(/eval\(|new Function|child_process/.test(panel), false);
+});
+
+test("loader impact dialog requires explicit confirmation and shows blockers, backup and data boundary", async () => {
+  const dialog = await component("ShellLoaderDialog");
+  for (const fragment of [
+    'role="dialog"',
+    'aria-modal="true"',
+    "aria-labelledby",
+    "data-testid=\"shell-loader-dialog\"",
+    "loaderActionLabel",
+    "loaderBlockStateLabel",
+    "loaderBlockChangeLabel",
+    "loaderEnabledIntentLabel",
+    "loaderBackupNotice",
+    "loaderSharedCaveat",
+    "loaderBlockedText",
+    "shellSetup.loaderAction.intro",
+    "shellSetup.loaderAction.target",
+    "shellSetup.loaderAction.current",
+    "shellSetup.loaderAction.blockChange",
+    "shellSetup.loaderAction.enabledIntent",
+    "shellSetup.loaderAction.backup",
+    "shellSetup.loaderAction.currentBlock",
+    "shellSetup.loaderAction.block",
+    "shellSetup.loaderAction.dataUntouched",
+    "shellSetup.loaderAction.dialogKeys",
+    "shellSetup.loaderAction.confirm",
+    "common.cancel",
+    "onConfirm",
+    "onCancel",
+    "disabled={busy || Boolean(plan.blocked)}",
+    "role=\"alert\"",
+    "shell-loader-shared",
+  ]) {
+    assert.ok(dialog.includes(fragment), `loader dialog is missing ${fragment}`);
+  }
+  assert.equal(/eval\(|new Function|child_process|dangerouslySetInnerHTML/.test(dialog), false);
+  assert.equal(dialog.includes("original_definition"), false);
 });
 
 test("wizard labels shell options and blocks saves through the shared preflight", async () => {
@@ -553,6 +842,8 @@ test("Tauri registers the shell setup, startup and preflight commands", async ()
     "shell_setup_apply",
     "shell_setup_skip",
     "preflight_alias_shells",
+    "shell_loader_plan",
+    "shell_loader_apply",
   ]) {
     assert.match(main, new RegExp(`commands::${command}`), `${command} is not registered`);
   }
@@ -578,6 +869,8 @@ test("heavy Tauri commands run off the UI thread with command(async)", async () 
     "shell_setup_plan",
     "shell_setup_apply",
     "shell_install",
+    "shell_loader_plan",
+    "shell_loader_apply",
     "import_confirm_content",
     "scan_overrides",
   ]) {
@@ -594,6 +887,7 @@ test("shell setup surfaces never read raw profile text or execute commands", asy
     await component("ShellSetupWizard"),
     await component("ShellStartupBanner"),
     await component("ShellSettingsPanel"),
+    await component("ShellLoaderDialog"),
     await component("AliasWizard"),
     await readFile(new URL("./App.tsx", import.meta.url), "utf8"),
     await readFile(new URL("./components/ImportPanel.tsx", import.meta.url), "utf8"),

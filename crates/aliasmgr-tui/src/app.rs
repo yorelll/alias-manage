@@ -5465,6 +5465,69 @@ mod tests {
     }
 
     #[test]
+    fn settings_shell_panel_loader_action_applies_through_shared_core_and_restores_settings() {
+        let root = temp_root("settings-loader-action");
+        let profile = root.join("bashrc");
+        let paths = AppPaths { root: root.clone() };
+        assert!(std::fs::read_to_string(&profile)
+            .unwrap()
+            .contains(aliasmgr_core::shells::common::START_MARKER));
+        let mut app = App::new(root.clone()).unwrap();
+        app.handle_key(key(KeyCode::Char('S')));
+        let Screen::Settings(state) = &mut app.screen else {
+            panic!("settings expected");
+        };
+        state.set_field(crate::settings::SettingsField::ShellIntegration);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.screen, Screen::ShellSetup(_)));
+        let executable = root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
+        std::fs::write(&executable, b"").unwrap();
+        if let Screen::ShellSetup(state) = &mut app.screen {
+            state.inject_rows_for_test(vec![detected_row(ShellKind::Bash, Some(executable))]);
+        }
+        // Cancel keeps the loader and intent untouched.
+        app.handle_key(key(KeyCode::Char('u')));
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert!(std::fs::read_to_string(&profile)
+            .unwrap()
+            .contains(aliasmgr_core::shells::common::START_MARKER));
+        // Confirm removes the block and disables through the shared API.
+        app.handle_key(key(KeyCode::Char('u')));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(matches!(app.screen, Screen::ShellSetup(_)));
+        // A successful loader action returns to the suspended Settings screen.
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.screen, Screen::Settings(_)));
+        assert_eq!(app.status.kind, StatusKind::Success);
+        assert!(
+            app.status.text.contains("shell integration updated"),
+            "{}",
+            app.status.text
+        );
+        assert!(!paths
+            .load_config()
+            .unwrap()
+            .shells
+            .enabled
+            .contains(&"bash".to_string()));
+        assert!(!std::fs::read_to_string(&profile)
+            .unwrap()
+            .contains(aliasmgr_core::shells::common::START_MARKER));
+        assert!(app
+            .shell_plans
+            .get(&ShellKind::Bash)
+            .is_some_and(|plan| !plan.loader_status.is_installed()));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn language_shortcut_persists_shared_config_preserving_other_fields_and_handles_failure() {
         let root = temp_root("lang-persist-extra");
         let paths = AppPaths { root: root.clone() };

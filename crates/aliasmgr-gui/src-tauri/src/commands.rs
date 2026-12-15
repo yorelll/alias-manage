@@ -677,6 +677,150 @@ pub fn shell_install(shell: String) -> Result<LoaderInstallDto, String> {
     })
 }
 
+/// Serializable reason a per-shell loader action is refused before writing.
+#[derive(Debug, Clone, Serialize)]
+pub struct LoaderActionBlockerDto {
+    /// `wsl_manual`, `loader_unavailable`, `loader_unsafe`,
+    /// `loader_unreadable`, `loader_permission`, `loader_io` or `loader_config`.
+    pub code: String,
+    pub detail: String,
+}
+
+/// Serializable read-only impact preview for one shell loader action.
+#[derive(Debug, Clone, Serialize)]
+pub struct LoaderActionPlanDto {
+    pub shell: String,
+    /// `install_repair` or `uninstall`.
+    pub action: String,
+    pub target: Option<String>,
+    /// `missing`, `valid`, `stale`, `other_config_root`, `unreadable`,
+    /// `unsafe`, `unavailable` or `error`.
+    pub current: String,
+    /// Other shells resolving to the same profile path (shared-profile caveat).
+    pub shared_with: Vec<String>,
+    pub enabled: bool,
+    pub detected: bool,
+    pub wsl: bool,
+    /// Expected managed block for install/repair (preview only).
+    pub block: Option<String>,
+    /// Safely paired block currently in the profile, if any.
+    pub current_block: Option<String>,
+    /// `none`, `write`, `replace` or `remove`.
+    pub block_change: String,
+    /// `Some(true)` enables, `Some(false)` disables, `None` leaves intent unchanged.
+    pub enabled_change: Option<bool>,
+    pub backup_dir: Option<String>,
+    pub backup_keep: usize,
+    pub backup_will_create: bool,
+    pub blocked: Option<LoaderActionBlockerDto>,
+}
+
+/// Serializable result of a confirmed per-shell loader action.
+#[derive(Debug, Clone, Serialize)]
+pub struct LoaderActionOutcomeDto {
+    pub shell: String,
+    pub action: String,
+    pub target: String,
+    pub loader_changed: bool,
+    /// `none`, `write`, `replace` or `remove` (actual change).
+    pub block_change: String,
+    pub loader_installed: bool,
+    pub enabled: bool,
+    pub enabled_changed: bool,
+    pub backup_created: bool,
+    pub backup_dir: Option<String>,
+}
+
+fn parse_loader_action(action: &str) -> Result<shell_setup::LoaderAction, String> {
+    shell_setup::LoaderAction::parse(action)
+        .ok_or_else(|| format!("unsupported loader action: {action}"))
+}
+
+/// Stable code for a loader action rejection so the UI localizes by code.
+fn loader_action_error(error: &aliasmgr_core::error::AliasError) -> String {
+    use aliasmgr_core::error::AliasError;
+    match error {
+        // WSL refusal / unavailable target from the shared plan.
+        AliasError::ShellNotReady(_) => "loader_not_ready".to_string(),
+        AliasError::ShellNotInstalled => "loader_unavailable".to_string(),
+        _ => aliasmgr_core::integration::loader_error_code(error).to_string(),
+    }
+}
+
+/// Tauri command: preview a per-shell loader install/repair or removal without
+/// writing anything. The frontend must show this impact and obtain explicit
+/// confirmation before calling [`shell_loader_apply`].
+#[tauri::command(async)]
+pub fn shell_loader_plan(shell: String, action: String) -> Result<LoaderActionPlanDto, String> {
+    let kind = shell_from_str(&shell)?;
+    let action = parse_loader_action(&action)?;
+    let paths = AppPaths::discover(None);
+    let config = current_shell_config(&paths)?;
+    let plan = shell_setup::plan_loader_action(&config, &paths, &kind, action)
+        .map_err(|error| loader_action_error(&error))?;
+    Ok(LoaderActionPlanDto {
+        shell: shell_kind_to_str(&plan.kind).to_owned(),
+        action: plan.action.as_str().to_owned(),
+        target: plan
+            .target
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        current: plan.current.as_str().to_owned(),
+        shared_with: plan
+            .shared_with
+            .iter()
+            .map(shell_kind_to_str)
+            .map(str::to_owned)
+            .collect(),
+        enabled: plan.enabled,
+        detected: plan.detected,
+        wsl: plan.wsl,
+        block: plan.block,
+        current_block: plan.current_block,
+        block_change: plan.block_change.as_str().to_owned(),
+        enabled_change: plan.enabled_change,
+        backup_dir: plan
+            .backup
+            .directory
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        backup_keep: plan.backup.keep,
+        backup_will_create: plan.backup.will_create,
+        blocked: plan.blocked.map(|blocker| LoaderActionBlockerDto {
+            code: blocker.code,
+            detail: blocker.detail,
+        }),
+    })
+}
+
+/// Tauri command: confirmed per-shell loader action. Mirrors the CLI ordering
+/// (`shell install` enables after a successful loader write; `shell uninstall`
+/// removes the loader then disables). Only the marked block and enabled intent
+/// change; the database, generated files and user targets are untouched.
+#[tauri::command(async)]
+pub fn shell_loader_apply(shell: String, action: String) -> Result<LoaderActionOutcomeDto, String> {
+    let kind = shell_from_str(&shell)?;
+    let action = parse_loader_action(&action)?;
+    let paths = AppPaths::discover(None);
+    let outcome = shell_setup::apply_loader_action(&paths, &kind, action)
+        .map_err(|error| loader_action_error(&error))?;
+    Ok(LoaderActionOutcomeDto {
+        shell: shell_kind_to_str(&outcome.kind).to_owned(),
+        action: outcome.action.as_str().to_owned(),
+        target: outcome.target.to_string_lossy().into_owned(),
+        loader_changed: outcome.loader_changed,
+        block_change: outcome.block_change.as_str().to_owned(),
+        loader_installed: outcome.loader_installed,
+        enabled: outcome.enabled,
+        enabled_changed: outcome.enabled_changed,
+        backup_created: outcome.backup_created,
+        backup_dir: outcome
+            .backup_dir
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    })
+}
+
 /// One detected/configured shell as shown by the first-run wizard, the startup
 /// banner and the Settings shell panel.
 #[derive(Debug, Clone, Serialize)]
@@ -4273,5 +4417,378 @@ mod tests {
                 .any(|entry| entry["name"] == "legacyalias" && entry["shell"] == "zsh"),
             "legacy config-root RC must remain a fallback: {overrides:?}"
         );
+    }
+
+    // ── R2.2 per-shell loader actions (plan preview + confirmed apply) ──
+
+    #[test]
+    fn shell_loader_plan_and_apply_install_repair_show_impact_and_preserve_data() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let temp = TempConfig::new("loader-install");
+        let paths = AppPaths {
+            root: temp.root.clone(),
+        };
+        let mut config = shell_config(&temp.root);
+        config.backups.rc_keep = 3;
+        config
+            .shells
+            .executables
+            .insert("bash".into(), fake_shell(&temp.root, "bash"));
+        save_shell_config(&paths, &config);
+        let profile = temp.root.join("bashrc");
+        std::fs::write(&profile, "user content\n").unwrap();
+        let executable = temp
+            .root
+            .join(if cfg!(windows) { "bash.exe" } else { "bash" });
+        let target_before = std::fs::read(&executable).unwrap();
+        let database = Database::open(temp.root.join("aliases.db")).unwrap();
+        database
+            .insert_alias(&AliasRecord {
+                name: "gs".into(),
+                executable: "git".into(),
+                shells: vec![ShellKind::Bash],
+                ..Default::default()
+            })
+            .unwrap();
+        drop(database);
+        let generated = paths.generated_path("bash");
+        std::fs::create_dir_all(generated.parent().unwrap()).unwrap();
+        std::fs::write(&generated, "sentinel generated\n").unwrap();
+        let config_before = std::fs::read(paths.config_file()).unwrap();
+
+        // Plan is read-only and exposes the full impact.
+        let plan = shell_loader_plan("bash".into(), "install_repair".into()).unwrap();
+        assert_eq!(plan.shell, "bash");
+        assert_eq!(plan.action, "install_repair");
+        assert_eq!(
+            plan.target.as_deref(),
+            Some(profile.to_string_lossy().as_ref())
+        );
+        assert_eq!(plan.current, "missing");
+        assert_eq!(plan.block_change, "write");
+        assert_eq!(plan.enabled_change, Some(true));
+        assert!(!plan.enabled);
+        assert!(plan.detected);
+        assert!(!plan.wsl);
+        assert!(plan.shared_with.is_empty());
+        assert!(plan.blocked.is_none());
+        assert!(plan
+            .block
+            .as_deref()
+            .unwrap()
+            .contains(aliasmgr_core::shells::common::START_MARKER));
+        assert!(plan.current_block.is_none());
+        let backup_dir = temp.root.join("backups").join("rc");
+        assert_eq!(
+            plan.backup_dir.as_deref(),
+            Some(backup_dir.to_string_lossy().as_ref())
+        );
+        assert_eq!(plan.backup_keep, 3);
+        assert!(plan.backup_will_create);
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), "user content\n");
+        assert_eq!(std::fs::read(paths.config_file()).unwrap(), config_before);
+        assert_eq!(
+            std::fs::read_dir(&backup_dir)
+                .map(|entries| entries.count())
+                .unwrap_or(0),
+            0
+        );
+
+        // Confirmed apply installs the block, enables, backs up, and leaves
+        // the database, generated file and user target untouched.
+        let outcome = shell_loader_apply("bash".into(), "install_repair".into()).unwrap();
+        assert_eq!(outcome.shell, "bash");
+        assert_eq!(outcome.action, "install_repair");
+        assert_eq!(outcome.target, profile.to_string_lossy());
+        assert!(outcome.loader_changed);
+        assert!(outcome.loader_installed);
+        assert!(outcome.enabled);
+        assert!(outcome.enabled_changed);
+        assert!(outcome.backup_created);
+        assert_eq!(
+            outcome.backup_dir.as_deref(),
+            Some(backup_dir.to_string_lossy().as_ref())
+        );
+        let content = std::fs::read_to_string(&profile).unwrap();
+        assert!(content.starts_with("user content\n"));
+        assert!(content.contains(aliasmgr_core::shells::common::START_MARKER));
+        assert_eq!(enabled_state(&paths), vec!["bash"]);
+        assert_eq!(std::fs::read_dir(&backup_dir).unwrap().count(), 1);
+        let database = Database::open_read_only(temp.root.join("aliases.db")).unwrap();
+        assert_eq!(database.list_aliases().unwrap().len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&generated).unwrap(),
+            "sentinel generated\n"
+        );
+        assert_eq!(std::fs::read(&executable).unwrap(), target_before);
+
+        // Valid block and enabled intent: repair is a no-op and idempotent.
+        let plan = shell_loader_plan("bash".into(), "install_repair".into()).unwrap();
+        assert_eq!(plan.current, "valid");
+        assert_eq!(plan.block_change, "none");
+        assert_eq!(plan.enabled_change, None);
+        assert!(!plan.backup_will_create);
+        assert!(plan.current_block.is_some());
+        let second = shell_loader_apply("bash".into(), "install_repair".into()).unwrap();
+        assert!(!second.loader_changed);
+        assert!(second.loader_installed);
+        assert!(second.enabled);
+        assert!(!second.enabled_changed);
+        assert!(!second.backup_created);
+        assert!(second.backup_dir.is_none());
+        assert_eq!(std::fs::read_dir(&backup_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn shell_loader_plan_classifies_stale_other_root_shared_unsafe_unreadable_and_config() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let temp = TempConfig::new("loader-states");
+        let paths = AppPaths {
+            root: temp.root.clone(),
+        };
+        let mut config = shell_config(&temp.root);
+        config
+            .shells
+            .executables
+            .insert("bash".into(), fake_shell(&temp.root, "bash"));
+        save_shell_config(&paths, &config);
+        let profile = temp.root.join("bashrc");
+
+        // Missing block: plan previews the expected block without writing.
+        let missing = shell_loader_plan("bash".into(), "install_repair".into()).unwrap();
+        assert_eq!(missing.current, "missing");
+        assert!(missing.current_block.is_none());
+        assert!(!profile.exists());
+
+        // Relocated block -> stale / replace.
+        let expected = missing.block.clone().unwrap();
+        std::fs::write(&profile, format!("before\n{expected}after\n")).unwrap();
+        let stale = shell_loader_plan("bash".into(), "install_repair".into()).unwrap();
+        assert_eq!(stale.current, "stale");
+        assert_eq!(stale.block_change, "replace");
+        assert!(stale.current_block.is_some());
+        assert!(stale.backup_will_create);
+        assert!(stale.blocked.is_none());
+
+        // Block written by another config root -> other_config_root / replace.
+        let other_root = temp.root.join("other-root");
+        std::fs::create_dir_all(&other_root).unwrap();
+        let other_paths = AppPaths {
+            root: other_root.clone(),
+        };
+        let mut other_config = aliasmgr_core::config::AppConfig::default();
+        other_config.shells.bash_rc_path = Some(profile.clone());
+        other_config.save(&other_paths).unwrap();
+        aliasmgr_core::integration::install_loader(&other_paths, "bash").unwrap();
+        let other = shell_loader_plan("bash".into(), "install_repair".into()).unwrap();
+        assert_eq!(other.current, "other_config_root");
+        assert_eq!(other.block_change, "replace");
+        assert!(other
+            .current_block
+            .as_deref()
+            .is_some_and(|block| block.contains(
+                &other_paths
+                    .generated_path("bash")
+                    .to_string_lossy()
+                    .into_owned()
+            )));
+
+        // Shared profile: caveat list, still applicable.
+        let mut shared_config = shell_config(&temp.root);
+        shared_config.shells.zsh_rc_path = Some(profile.clone());
+        save_shell_config(&paths, &shared_config);
+        let shared = shell_loader_plan("bash".into(), "install_repair".into()).unwrap();
+        assert_eq!(shared.shared_with, vec!["zsh".to_string()]);
+        assert!(shared.blocked.is_none());
+        let shared_zsh = shell_loader_plan("zsh".into(), "install_repair".into()).unwrap();
+        assert_eq!(shared_zsh.shared_with, vec!["bash".to_string()]);
+
+        // Unsafe markers block both actions with no change prediction.
+        std::fs::write(
+            &profile,
+            format!("user\n{}\n", aliasmgr_core::shells::common::START_MARKER),
+        )
+        .unwrap();
+        for action in ["install_repair", "uninstall"] {
+            let plan = shell_loader_plan("bash".into(), action.into()).unwrap();
+            assert_eq!(plan.current, "unsafe", "{action}");
+            assert_eq!(plan.block_change, "none");
+            assert_eq!(plan.enabled_change, None);
+            assert_eq!(
+                plan.blocked.as_ref().map(|blocker| blocker.code.as_str()),
+                Some("loader_unsafe")
+            );
+        }
+
+        // Invalid UTF-8 profile -> unreadable.
+        std::fs::write(&profile, [0xFFu8, 0xFE, 0x00]).unwrap();
+        let unreadable = shell_loader_plan("bash".into(), "install_repair".into()).unwrap();
+        assert_eq!(unreadable.current, "unreadable");
+        assert_eq!(
+            unreadable
+                .blocked
+                .as_ref()
+                .map(|blocker| blocker.code.as_str()),
+            Some("loader_unreadable")
+        );
+
+        // Invalid profile override -> error / loader_config.
+        let mut bad_config = shell_config(&temp.root);
+        bad_config.shells.bash_rc_path = Some(PathBuf::from("relative/.bashrc"));
+        save_shell_config(&paths, &bad_config);
+        let bad = shell_loader_plan("bash".into(), "install_repair".into()).unwrap();
+        assert_eq!(bad.current, "error");
+        assert_eq!(
+            bad.blocked.as_ref().map(|blocker| blocker.code.as_str()),
+            Some("loader_config")
+        );
+        assert!(bad.target.is_none());
+        assert_eq!(bad.block_change, "none");
+        assert!(!bad.backup_will_create);
+    }
+
+    #[test]
+    fn shell_loader_apply_uninstall_removes_block_disables_and_failure_keeps_intent() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let temp = TempConfig::new("loader-uninstall");
+        let paths = AppPaths {
+            root: temp.root.clone(),
+        };
+        let mut config = shell_config(&temp.root);
+        config
+            .shells
+            .executables
+            .insert("bash".into(), fake_shell(&temp.root, "bash"));
+        config.shells.enabled = vec!["bash".into(), "zsh".into()];
+        save_shell_config(&paths, &config);
+        let profile = temp.root.join("bashrc");
+        std::fs::write(&profile, "keep me\n").unwrap();
+        shell_loader_apply("bash".into(), "install_repair".into()).unwrap();
+        let installed = std::fs::read_to_string(&profile).unwrap();
+        let backup_dir = temp.root.join("backups").join("rc");
+        let backups_before = std::fs::read_dir(&backup_dir).unwrap().count();
+
+        let plan = shell_loader_plan("bash".into(), "uninstall".into()).unwrap();
+        assert_eq!(plan.action, "uninstall");
+        assert_eq!(plan.current, "valid");
+        assert_eq!(plan.block_change, "remove");
+        assert_eq!(plan.enabled_change, Some(false));
+        assert!(plan.block.is_none());
+        assert!(plan.current_block.is_some());
+        assert!(plan.backup_will_create);
+        assert!(plan.blocked.is_none());
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), installed);
+
+        let outcome = shell_loader_apply("bash".into(), "uninstall".into()).unwrap();
+        assert!(outcome.loader_changed);
+        assert!(!outcome.loader_installed);
+        assert!(!outcome.enabled);
+        assert!(outcome.enabled_changed);
+        assert!(outcome.backup_created);
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), "keep me\n");
+        assert_eq!(enabled_state(&paths), vec!["zsh"]);
+        assert_eq!(
+            std::fs::read_dir(&backup_dir).unwrap().count(),
+            backups_before + 1
+        );
+
+        // Idempotent second uninstall: no write, no backup, no intent change.
+        let second = shell_loader_apply("bash".into(), "uninstall".into()).unwrap();
+        assert!(!second.loader_changed);
+        assert!(!second.enabled);
+        assert!(!second.enabled_changed);
+        assert!(!second.backup_created);
+        assert_eq!(
+            std::fs::read_dir(&backup_dir).unwrap().count(),
+            backups_before + 1
+        );
+
+        // Unsafe markers: plan blocked; apply reports loader_unsafe and keeps
+        // the shell's enabled intent unchanged.
+        let malformed = format!("user\n{}\n", aliasmgr_core::shells::common::START_MARKER);
+        std::fs::write(&profile, &malformed).unwrap();
+        let mut config = paths.load_config().unwrap();
+        config.shells.enabled = vec!["bash".into()];
+        config.save(&paths).unwrap();
+        let plan = shell_loader_plan("bash".into(), "uninstall".into()).unwrap();
+        assert_eq!(plan.current, "unsafe");
+        assert!(plan.blocked.is_some());
+        assert_eq!(
+            shell_loader_apply("bash".into(), "uninstall".into()).unwrap_err(),
+            "loader_unsafe"
+        );
+        assert_eq!(enabled_state(&paths), vec!["bash"]);
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), malformed);
+    }
+
+    #[test]
+    fn shell_loader_actions_refuse_wsl_and_bad_arguments() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let temp = TempConfig::new("loader-wsl");
+        let paths = AppPaths {
+            root: temp.root.clone(),
+        };
+        save_shell_config(&paths, &shell_config(&temp.root));
+
+        assert!(shell_loader_plan("bash".into(), "delete".into())
+            .unwrap_err()
+            .contains("unsupported loader action"));
+        assert!(shell_loader_plan("bash".into(), "install".into())
+            .unwrap_err()
+            .contains("unsupported loader action"));
+        assert!(shell_loader_apply("bash".into(), "remove".into())
+            .unwrap_err()
+            .contains("unsupported loader action"));
+        assert_eq!(
+            shell_loader_plan("fish".into(), "install_repair".into()).unwrap_err(),
+            "loader_config",
+            "unsupported but parseable shells are rejected by core"
+        );
+        assert_eq!(
+            shell_loader_apply("fish".into(), "uninstall".into()).unwrap_err(),
+            "loader_config"
+        );
+        assert!(shell_loader_apply("nope".into(), "uninstall".into())
+            .unwrap_err()
+            .contains("unknown shell"));
+
+        #[cfg(windows)]
+        {
+            let launcher = std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                .join("System32")
+                .join("bash.exe");
+            if launcher.is_file() {
+                let mut config = shell_config(&temp.root);
+                config.shells.executables.insert("bash".into(), launcher);
+                save_shell_config(&paths, &config);
+                for action in ["install_repair", "uninstall"] {
+                    let plan = shell_loader_plan("bash".into(), action.into()).unwrap();
+                    assert!(plan.wsl, "{action}");
+                    assert_eq!(
+                        plan.blocked.as_ref().map(|blocker| blocker.code.as_str()),
+                        Some("wsl_manual"),
+                        "{action}"
+                    );
+                    assert_eq!(plan.block_change, "none");
+                    assert_eq!(plan.enabled_change, None);
+                    assert_eq!(
+                        shell_loader_apply("bash".into(), action.into()).unwrap_err(),
+                        "loader_not_ready"
+                    );
+                }
+                assert!(!temp.root.join("bashrc").exists());
+                assert!(enabled_state(&paths).is_empty());
+            }
+        }
     }
 }
