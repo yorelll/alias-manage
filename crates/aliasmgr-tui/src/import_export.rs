@@ -7,19 +7,27 @@
 
 use crate::{
     data::{transfer_format, ExportSummary, ImportReportSummary},
+    i18n::{Key, Language},
     input::{is_actionable, TextInput},
+    tr,
 };
 use aliasmgr_core::transfer::ConflictStrategy;
 use crossterm::event::{KeyCode, KeyEvent};
 use std::path::PathBuf;
 
+#[allow(dead_code)]
 pub fn strategy_label(strategy: ConflictStrategy) -> &'static str {
-    match strategy {
-        ConflictStrategy::Ask => "Ask (conflicts are skipped after preview)",
-        ConflictStrategy::Skip => "Skip",
-        ConflictStrategy::Overwrite => "Overwrite",
-        ConflictStrategy::Rename => "Rename",
-    }
+    strategy_label_in(Language::En, strategy)
+}
+
+pub fn strategy_label_in(language: Language, strategy: ConflictStrategy) -> &'static str {
+    let key = match strategy {
+        ConflictStrategy::Ask => Key::StrategyAsk,
+        ConflictStrategy::Skip => Key::StrategySkip,
+        ConflictStrategy::Overwrite => Key::StrategyOverwrite,
+        ConflictStrategy::Rename => Key::StrategyRename,
+    };
+    key.text(language)
 }
 
 fn next_strategy(strategy: ConflictStrategy) -> ConflictStrategy {
@@ -63,6 +71,8 @@ pub struct ImportState {
     pub error: Option<String>,
     pub busy: bool,
     pub scroll: u16,
+    /// Language for locally generated input errors.
+    pub lang: Language,
 }
 
 impl Default for ImportState {
@@ -76,6 +86,7 @@ impl Default for ImportState {
             error: None,
             busy: false,
             scroll: 0,
+            lang: Language::En,
         }
     }
 }
@@ -140,7 +151,7 @@ impl ImportState {
                 KeyCode::Enter => {
                     let value = self.path_input.value().trim().to_string();
                     if value.is_empty() {
-                        self.error = Some("enter a file path to import".to_string());
+                        self.error = Some(tr!(self.lang, Key::ImportEnterPathError).to_string());
                         return ImportAction::None;
                     }
                     let path = PathBuf::from(value);
@@ -229,6 +240,8 @@ pub struct ExportState {
     pub error: Option<String>,
     pub busy: bool,
     pub scroll: u16,
+    /// Language for locally generated input errors.
+    pub lang: Language,
 }
 
 impl Default for ExportState {
@@ -241,6 +254,7 @@ impl Default for ExportState {
             error: None,
             busy: false,
             scroll: 0,
+            lang: Language::En,
         }
     }
 }
@@ -281,13 +295,14 @@ impl ExportState {
                 KeyCode::Enter => {
                     let value = self.path_input.value().trim().to_string();
                     if value.is_empty() {
-                        self.error = Some("enter a file path to export".to_string());
+                        self.error = Some(tr!(self.lang, Key::ExportEnterPathError).to_string());
                         return ExportAction::None;
                     }
                     let path = PathBuf::from(value);
                     self.path = Some(path.clone());
                     if path.is_dir() {
-                        self.error = Some(format!("target is a directory: {}", path.display()));
+                        self.error =
+                            Some(tr!(self.lang, Key::TargetIsDirectoryError, path.display()));
                         self.phase = ExportPhase::Input;
                         return ExportAction::None;
                     }
@@ -510,5 +525,50 @@ mod tests {
         });
         assert_eq!(state.phase, ImportPhase::Result);
         assert!(!state.busy);
+    }
+
+    #[test]
+    fn localized_strategy_labels_and_input_errors_follow_state_language() {
+        assert_eq!(
+            strategy_label_in(Language::Zh, ConflictStrategy::Ask),
+            "询问（预览后跳过冲突）"
+        );
+        assert_eq!(
+            strategy_label_in(Language::Zh, ConflictStrategy::Skip),
+            "跳过"
+        );
+        assert_eq!(
+            strategy_label_in(Language::Zh, ConflictStrategy::Overwrite),
+            "覆盖"
+        );
+        assert_eq!(
+            strategy_label_in(Language::Zh, ConflictStrategy::Rename),
+            "重命名"
+        );
+        assert_eq!(strategy_label(ConflictStrategy::Skip), "Skip");
+
+        let mut import = ImportState::new();
+        import.lang = Language::Zh;
+        let action = import.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(action, ImportAction::None));
+        assert_eq!(import.error.as_deref(), Some("请输入要导入的文件路径"));
+
+        let mut export = ExportState::new();
+        export.lang = Language::Zh;
+        let action = export.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(action, ExportAction::None));
+        assert_eq!(export.error.as_deref(), Some("请输入要导出的文件路径"));
+
+        let dir = temp_path("zh-export-dir", "json");
+        std::fs::create_dir_all(&dir).unwrap();
+        export.path_input = TextInput::new(dir.to_string_lossy());
+        let action = export.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(action, ExportAction::None));
+        assert!(
+            export.error.as_deref().unwrap().contains("目标是目录"),
+            "{:?}",
+            export.error
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

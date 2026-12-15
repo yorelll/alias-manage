@@ -94,6 +94,7 @@ pub fn fit(value: &str, width: usize, ascii: bool) -> String {
 }
 
 /// Environment values are never rendered by default.
+#[allow(dead_code)]
 pub fn mask_value(value: &str) -> String {
     if value.is_empty() {
         "(empty)".to_string()

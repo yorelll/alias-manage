@@ -5,6 +5,10 @@
 //! `doctor::diagnose`, loader work from `integration`, and previews from
 //! `SyncCoordinator::render_shell`.
 
+use crate::{
+    i18n::{Key, Language},
+    tr,
+};
 use aliasmgr_core::{
     config::AppPaths,
     doctor::{diagnose, DoctorFinding},
@@ -161,7 +165,17 @@ pub fn disk_fingerprint(database: &Database) -> Result<DiskFingerprint, AliasErr
 }
 
 /// Layer 2: whether the generated file reflects the stored record.
+#[allow(dead_code)]
 pub fn generated_layer(snapshot: &Snapshot, alias: &AliasRecord, shell: &ShellKind) -> String {
+    generated_layer_in(Language::En, snapshot, alias, shell)
+}
+
+pub fn generated_layer_in(
+    language: Language,
+    snapshot: &Snapshot,
+    alias: &AliasRecord,
+    shell: &ShellKind,
+) -> String {
     let shell_state = snapshot
         .shell_states
         .iter()
@@ -171,75 +185,94 @@ pub fn generated_layer(snapshot: &Snapshot, alias: &AliasRecord, shell: &ShellKi
             Some(status)
                 if status.is_up_to_date() || status.state == ShellContentState::Missing =>
             {
-                "not generated (alias disabled)".to_string()
+                tr!(language, Key::DataGeneratedDisabled).to_string()
             }
-            Some(_) => "not generated (alias disabled); generated file needs sync".to_string(),
-            None => "not generated (alias disabled)".to_string(),
+            Some(_) => tr!(language, Key::DataGeneratedDisabledNeedsSync).to_string(),
+            None => tr!(language, Key::DataGeneratedDisabled).to_string(),
         };
     }
     if let Some(state) = shell_state {
         if state.status == ShellStatus::Failed {
-            return format!(
-                "failed: {}",
-                state.last_error.as_deref().unwrap_or("unknown error")
+            return tr!(
+                language,
+                Key::DataGeneratedFailed,
+                state
+                    .last_error
+                    .as_deref()
+                    .unwrap_or(tr!(language, Key::DataGeneratedUnknownError))
             );
         }
     }
     let Some(status) = snapshot.content.get(shell) else {
-        return "not synced yet".to_string();
+        return tr!(language, Key::DataGeneratedNotSynced).to_string();
     };
-    match status.state {
-        ShellContentState::UpToDate => "up to date".to_string(),
-        ShellContentState::Missing if shell_state.is_none() => "not synced yet".to_string(),
-        ShellContentState::Missing => "file missing (needs sync)".to_string(),
-        ShellContentState::Unreadable => "file unreadable (run Doctor)".to_string(),
-        ShellContentState::RenderFailed => "render failed (run Doctor)".to_string(),
-        ShellContentState::Modified => {
-            "stale content or checksum mismatch (needs sync / run Doctor)".to_string()
-        }
-    }
+    let key = match status.state {
+        ShellContentState::UpToDate => Key::DataGeneratedUpToDate,
+        ShellContentState::Missing if shell_state.is_none() => Key::DataGeneratedNotSynced,
+        ShellContentState::Missing => Key::DataGeneratedFileMissing,
+        ShellContentState::Unreadable => Key::DataGeneratedUnreadable,
+        ShellContentState::RenderFailed => Key::DataGeneratedRenderFailed,
+        ShellContentState::Modified => Key::DataGeneratedStale,
+    };
+    key.text(language).to_string()
 }
 
 /// Layer 3: whether the marked loader block is installed in the profile.
+#[allow(dead_code)]
 pub fn loader_layer(snapshot: &Snapshot, shell: &ShellKind) -> String {
+    loader_layer_in(Language::En, snapshot, shell)
+}
+
+pub fn loader_layer_in(language: Language, snapshot: &Snapshot, shell: &ShellKind) -> String {
     let Some(info) = snapshot.loaders.get(shell) else {
-        return "not checked".to_string();
+        return tr!(language, Key::DataLoaderNotChecked).to_string();
     };
     if let Some(code) = &info.error_code {
         return match code.as_str() {
-            "loader_shared_path" => "shared profile: only one shell can load".to_string(),
-            "loader_unsupported" => "no profile for this shell on this platform".to_string(),
-            other => format!("error ({other})"),
+            "loader_shared_path" => tr!(language, Key::DataLoaderSharedPath).to_string(),
+            "loader_unsupported" => tr!(language, Key::DataLoaderUnsupported).to_string(),
+            other => tr!(language, Key::DataLoaderError, other),
         };
     }
     if info.installed {
         match &info.target {
-            Some(path) => format!("installed ({})", path.display()),
-            None => "installed".to_string(),
+            Some(path) => tr!(language, Key::DataLoaderInstalledWithPath, path.display()),
+            None => tr!(language, Key::DataLoaderInstalled).to_string(),
         }
     } else {
-        "not installed".to_string()
+        tr!(language, Key::DataLoaderNotInstalled).to_string()
     }
 }
 
 /// Builds the four status layers for one alias. Layer 4 is always unknown:
 /// there is no reliable way to inspect the shell that launched the TUI.
+#[allow(dead_code)]
 pub fn four_layer_lines(snapshot: &Snapshot, alias: &AliasRecord) -> Vec<String> {
+    four_layer_lines_in(Language::En, snapshot, alias)
+}
+
+pub fn four_layer_lines_in(
+    language: Language,
+    snapshot: &Snapshot,
+    alias: &AliasRecord,
+) -> Vec<String> {
     let mut lines = Vec::new();
-    lines.push(format!("1 DB: saved (revision {})", alias.revision));
+    lines.push(tr!(language, Key::DataLayerDb, alias.revision));
     for shell in &alias.shells {
-        lines.push(format!(
-            "2 generated [{}]: {}",
+        lines.push(tr!(
+            language,
+            Key::DataLayerGenerated,
             shell.as_str(),
-            generated_layer(snapshot, alias, shell)
+            generated_layer_in(language, snapshot, alias, shell)
         ));
-        lines.push(format!(
-            "3 loader [{}]: {}",
+        lines.push(tr!(
+            language,
+            Key::DataLayerLoader,
             shell.as_str(),
-            loader_layer(snapshot, shell)
+            loader_layer_in(language, snapshot, shell)
         ));
     }
-    lines.push("4 current shell: unknown (reload is never automatic)".to_string());
+    lines.push(tr!(language, Key::DataLayerCurrent).to_string());
     lines
 }
 
@@ -374,17 +407,20 @@ fn existing_aliases_for_preview(root: &Path) -> Result<BTreeMap<String, AliasRec
 /// Applies the same PowerShell case-fold rule that core uses, but for the
 /// Overwrite strategy where core accepts the record. `existing` is the
 /// snapshot used for preview or confirmation, so both report identical counts.
-fn filter_overwrite_casefold(report: &mut ImportReport, existing: &BTreeMap<String, AliasRecord>) {
+fn filter_overwrite_casefold_in(
+    language: Language,
+    report: &mut ImportReport,
+    existing: &BTreeMap<String, AliasRecord>,
+) {
     let mut accepted = Vec::new();
     let mut imported = Vec::new();
     for record in report.accepted_records.drain(..) {
         let exact_id = existing.get(&record.name).map(|alias| alias.id);
         if transfer::powershell_casefold_conflict(&record.name, &record.shells, existing, exact_id)
         {
-            report.warnings.push(format!(
-                "PowerShell case-fold conflict requires manual resolution: {}",
-                record.name
-            ));
+            report
+                .warnings
+                .push(tr!(language, Key::DataCasefoldWarning, record.name));
             report.skipped.push(record.name);
         } else {
             imported.push(record.name.clone());
@@ -395,44 +431,44 @@ fn filter_overwrite_casefold(report: &mut ImportReport, existing: &BTreeMap<Stri
     report.imported = imported;
 }
 
-fn import_error(error: &AliasError, path: &Path) -> String {
+fn import_error_in(language: Language, error: &AliasError, path: &Path) -> String {
     match error {
         AliasError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
-            format!("file not found: {}", path.display())
+            tr!(language, Key::DataImportFileNotFound, path.display())
         }
         AliasError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
-            format!("permission denied reading {}", path.display())
+            tr!(language, Key::DataImportPermissionDenied, path.display())
         }
         AliasError::Io(io)
             if io.kind() == std::io::ErrorKind::IsADirectory
                 || io.kind() == std::io::ErrorKind::NotADirectory =>
         {
-            format!("path is a directory: {}", path.display())
+            tr!(language, Key::DataImportPathIsDirectory, path.display())
         }
         AliasError::Config(message) => message.clone(),
-        AliasError::Serialization(error) => format!("invalid JSON export: {error}"),
-        _ => format!("could not import {}: {error}", path.display()),
+        AliasError::Serialization(error) => tr!(language, Key::DataImportInvalidJson, error),
+        _ => tr!(language, Key::DataImportCouldNot, path.display(), error),
     }
 }
 
-fn export_error(error: &AliasError, path: &Path) -> String {
+fn export_error_in(language: Language, error: &AliasError, path: &Path) -> String {
     match error {
         AliasError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
             let parent = path.parent().unwrap_or_else(|| Path::new("."));
-            format!("target directory does not exist: {}", parent.display())
+            tr!(language, Key::DataExportTargetDirMissing, parent.display())
         }
         AliasError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
-            format!("permission denied writing {}", path.display())
+            tr!(language, Key::DataExportPermissionDenied, path.display())
         }
         AliasError::Io(io)
             if io.kind() == std::io::ErrorKind::IsADirectory
                 || io.kind() == std::io::ErrorKind::NotADirectory =>
         {
-            format!("target is a directory: {}", path.display())
+            tr!(language, Key::DataExportTargetIsDirectory, path.display())
         }
         AliasError::Config(message) => message.clone(),
-        AliasError::Serialization(error) => format!("could not serialize export: {error}"),
-        _ => format!("could not export to {}: {error}", path.display()),
+        AliasError::Serialization(error) => tr!(language, Key::DataExportSerializeFailed, error),
+        _ => tr!(language, Key::DataExportCouldNot, path.display(), error),
     }
 }
 
@@ -444,13 +480,23 @@ fn modified_nanos(metadata: &std::fs::Metadata) -> Option<u128> {
         .map(|duration| duration.as_nanos())
 }
 
+#[allow(dead_code)]
 pub fn file_fingerprint(path: &Path) -> Result<FileFingerprint, String> {
+    file_fingerprint_in(Language::En, path)
+}
+
+pub fn file_fingerprint_in(language: Language, path: &Path) -> Result<FileFingerprint, String> {
     if path.is_dir() {
-        return Err(format!("path is a directory: {}", path.display()));
+        return Err(tr!(
+            language,
+            Key::DataImportPathIsDirectory,
+            path.display()
+        ));
     }
-    let metadata =
-        std::fs::metadata(path).map_err(|error| import_error(&AliasError::Io(error), path))?;
-    let sha256 = fsutil::file_sha256(path).map_err(|error| import_error(&error, path))?;
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| import_error_in(language, &AliasError::Io(error), path))?;
+    let sha256 =
+        fsutil::file_sha256(path).map_err(|error| import_error_in(language, &error, path))?;
     Ok(FileFingerprint {
         len: metadata.len(),
         modified_nanos: modified_nanos(&metadata),
@@ -462,24 +508,35 @@ pub fn file_fingerprint(path: &Path) -> Result<FileFingerprint, String> {
 /// the same bytes that are parsed. Windows callers pass the preview fingerprint
 /// (checked before the read and against the read bytes); preview passes `None`
 /// and receives the fingerprint to carry forward.
+#[allow(dead_code)]
 fn read_checked_import_records(
     path: &Path,
     expected: Option<&FileFingerprint>,
     before_read: impl FnOnce(),
 ) -> Result<(Vec<AliasRecord>, FileFingerprint), String> {
+    read_checked_import_records_in(Language::En, path, expected, before_read)
+}
+
+fn read_checked_import_records_in(
+    language: Language,
+    path: &Path,
+    expected: Option<&FileFingerprint>,
+    before_read: impl FnOnce(),
+) -> Result<(Vec<AliasRecord>, FileFingerprint), String> {
     if path.is_dir() {
-        return Err(format!("path is a directory: {}", path.display()));
+        return Err(tr!(
+            language,
+            Key::DataImportPathIsDirectory,
+            path.display()
+        ));
     }
     if let Some(expected) = expected {
-        if file_fingerprint(path)? != *expected {
-            return Err(
-                "import file changed since the preview; preview it again before importing"
-                    .to_string(),
-            );
+        if file_fingerprint_in(language, path)? != *expected {
+            return Err(tr!(language, Key::DataImportChangedSincePreview).to_string());
         }
     }
     before_read();
-    let read_error = |error| import_error(&AliasError::Io(error), path);
+    let read_error = |error| import_error_in(language, &AliasError::Io(error), path);
     let before = std::fs::metadata(path).map_err(read_error)?;
     let bytes = std::fs::read(path).map_err(read_error)?;
     let after = std::fs::metadata(path).map_err(read_error)?;
@@ -498,34 +555,41 @@ fn read_checked_import_records(
     };
     if changed {
         return Err(match expected {
-            Some(_) => {
-                "import file changed while it was being read; preview it again before importing"
-                    .to_string()
-            }
-            None => "import file changed while it was being previewed; try again".to_string(),
+            Some(_) => tr!(language, Key::DataImportChangedWhileReading).to_string(),
+            None => tr!(language, Key::DataImportChangedWhilePreviewing).to_string(),
         });
     }
     let content = String::from_utf8(bytes)
         .map_err(|error| read_error(std::io::Error::new(std::io::ErrorKind::InvalidData, error)))?;
-    let records =
-        parse_import_records(path, &content).map_err(|error| import_error(&error, path))?;
+    let records = parse_import_records(path, &content)
+        .map_err(|error| import_error_in(language, &error, path))?;
     Ok((records, fingerprint))
 }
 
 /// Read-only preview: parses and evaluates conflicts without creating the
 /// database or writing any file. `ImportReport::accepted_records` is dropped.
+#[allow(dead_code)]
 pub fn import_preview(
     root: &Path,
     path: &Path,
     strategy: ConflictStrategy,
 ) -> Result<ImportReportSummary, String> {
-    let (records, fingerprint) = read_checked_import_records(path, None, || {})?;
-    let existing =
-        existing_aliases_for_preview(root).map_err(|error| import_error(&error, path))?;
+    import_preview_in(Language::En, root, path, strategy)
+}
+
+pub fn import_preview_in(
+    language: Language,
+    root: &Path,
+    path: &Path,
+    strategy: ConflictStrategy,
+) -> Result<ImportReportSummary, String> {
+    let (records, fingerprint) = read_checked_import_records_in(language, path, None, || {})?;
+    let existing = existing_aliases_for_preview(root)
+        .map_err(|error| import_error_in(language, &error, path))?;
     transfer::import_records(records, &existing, strategy)
         .map(|mut report| {
             let overwrite_existing = if strategy == ConflictStrategy::Overwrite {
-                filter_overwrite_casefold(&mut report, &existing);
+                filter_overwrite_casefold_in(language, &mut report, &existing);
                 existing
                     .iter()
                     .map(|(name, alias)| (name.clone(), alias.id))
@@ -542,11 +606,12 @@ pub fn import_preview(
                 fingerprint,
             )
         })
-        .map_err(|error| import_error(&error, path))
+        .map_err(|error| import_error_in(language, &error, path))
 }
 
 /// Re-evaluates against the current database at confirmation time and inserts
 /// the accepted records in one transaction.
+#[allow(dead_code)]
 pub fn import_confirm(
     root: &Path,
     path: &Path,
@@ -564,6 +629,26 @@ pub fn import_confirm(
     )
 }
 
+pub fn import_confirm_in(
+    language: Language,
+    root: &Path,
+    path: &Path,
+    strategy: ConflictStrategy,
+    preview_existing: &BTreeMap<String, uuid::Uuid>,
+    preview_fingerprint: &FileFingerprint,
+) -> Result<ImportReportSummary, String> {
+    import_confirm_after_read_in(
+        language,
+        root,
+        path,
+        strategy,
+        preview_existing,
+        preview_fingerprint,
+        || {},
+    )
+}
+
+#[allow(dead_code)]
 fn import_confirm_after_read(
     root: &Path,
     path: &Path,
@@ -572,32 +657,51 @@ fn import_confirm_after_read(
     preview_fingerprint: &FileFingerprint,
     after_read: impl FnOnce(),
 ) -> Result<ImportReportSummary, String> {
-    let (records, verified) = read_checked_import_records(path, Some(preview_fingerprint), || {})?;
+    import_confirm_after_read_in(
+        Language::En,
+        root,
+        path,
+        strategy,
+        preview_existing,
+        preview_fingerprint,
+        after_read,
+    )
+}
+
+fn import_confirm_after_read_in(
+    language: Language,
+    root: &Path,
+    path: &Path,
+    strategy: ConflictStrategy,
+    preview_existing: &BTreeMap<String, uuid::Uuid>,
+    preview_fingerprint: &FileFingerprint,
+    after_read: impl FnOnce(),
+) -> Result<ImportReportSummary, String> {
+    let (records, verified) =
+        read_checked_import_records_in(language, path, Some(preview_fingerprint), || {})?;
     after_read();
     // Check before any writable open: a changed file must not create an empty
     // database (or its backup) merely because confirmation was attempted.
-    if file_fingerprint(path)? != *preview_fingerprint {
-        return Err(
-            "import file changed before the import transaction; preview it again".to_string(),
-        );
+    if file_fingerprint_in(language, path)? != *preview_fingerprint {
+        return Err(tr!(language, Key::DataImportChangedBeforeTransaction).to_string());
     }
-    let database =
-        Database::open(root.join("aliases.db")).map_err(|error| import_error(&error, path))?;
+    let database = Database::open(root.join("aliases.db"))
+        .map_err(|error| import_error_in(language, &error, path))?;
     let existing = database
         .list_aliases()
-        .map_err(|error| import_error(&error, path))?
+        .map_err(|error| import_error_in(language, &error, path))?
         .into_iter()
         .map(|alias| (alias.name.clone(), alias))
         .collect::<BTreeMap<_, _>>();
     let mut report = transfer::import_records(records, &existing, strategy)
-        .map_err(|error| import_error(&error, path))?;
+        .map_err(|error| import_error_in(language, &error, path))?;
     let overwrite = strategy == ConflictStrategy::Overwrite;
     if overwrite {
         // Core's Overwrite strategy accepts the record, but exact-name rows
         // must update the existing id rather than INSERT. Resolve remaining
         // PowerShell case-fold conflicts before writing instead of failing the
         // whole transaction on a unique/case-fold constraint.
-        filter_overwrite_casefold(&mut report, &existing);
+        filter_overwrite_casefold_in(language, &mut report, &existing);
         // Only rows that existed at preview time (same id) may be updated.
         // A row created or replaced in between is a conflict, not an overwrite.
         let mut accepted = Vec::new();
@@ -616,8 +720,9 @@ fn import_confirm_after_read(
                 accepted.push(record);
             } else {
                 report.skipped.push(record.name.clone());
-                report.warnings.push(format!(
-                    "name was created or replaced after preview; skipped: {}",
+                report.warnings.push(tr!(
+                    language,
+                    Key::DataImportReplacedAfterPreview,
                     record.name
                 ));
             }
@@ -632,7 +737,7 @@ fn import_confirm_after_read(
     };
     database
         .import_aliases_atomic(&report.accepted_records, &overwrite_existing)
-        .map_err(|error| import_error(&error, path))?;
+        .map_err(|error| import_error_in(language, &error, path))?;
     Ok(ImportReportSummary::from_report(
         report.into_public(),
         strategy,
@@ -643,21 +748,32 @@ fn import_confirm_after_read(
     ))
 }
 
+#[allow(dead_code)]
 pub fn export_aliases(root: &Path, path: &Path, overwrite: bool) -> Result<ExportSummary, String> {
+    export_aliases_in(Language::En, root, path, overwrite)
+}
+
+pub fn export_aliases_in(
+    language: Language,
+    root: &Path,
+    path: &Path,
+    overwrite: bool,
+) -> Result<ExportSummary, String> {
     if path.is_dir() {
-        return Err(format!("target is a directory: {}", path.display()));
-    }
-    if path.exists() && !overwrite {
-        return Err(format!(
-            "file already exists; overwrite was not confirmed: {}",
+        return Err(tr!(
+            language,
+            Key::DataExportTargetIsDirectory,
             path.display()
         ));
+    }
+    if path.exists() && !overwrite {
+        return Err(tr!(language, Key::DataExportAlreadyExists, path.display()));
     }
     let database = root.join("aliases.db");
     let aliases = if database.exists() {
         Database::open_read_only(&database)
             .and_then(|database| database.list_aliases())
-            .map_err(|error| export_error(&error, path))?
+            .map_err(|error| export_error_in(language, &error, path))?
     } else {
         Vec::new()
     };
@@ -667,7 +783,7 @@ pub fn export_aliases(root: &Path, path: &Path, overwrite: bool) -> Result<Expor
     } else {
         transfer::export_json(path, &aliases)
     };
-    result.map_err(|error| export_error(&error, path))?;
+    result.map_err(|error| export_error_in(language, &error, path))?;
     Ok(ExportSummary {
         count: aliases.len(),
         path: path.to_path_buf(),
@@ -724,17 +840,30 @@ pub enum JobKind {
 
 impl JobKind {
     pub fn label(&self) -> String {
+        self.label_in(Language::En)
+    }
+
+    pub fn label_in(&self, language: Language) -> String {
         match self {
-            JobKind::Sync => "syncing".to_string(),
-            JobKind::SyncRetry(shells) => format!("retrying {} failed shell(s)", shells.len()),
-            JobKind::AutoSync { reason, .. } => format!("auto-syncing after {reason}"),
-            JobKind::AutoSyncAll { reason } => format!("auto-syncing after {reason}"),
-            JobKind::Doctor => "running doctor".to_string(),
-            JobKind::ImportPreview { .. } => "previewing import".to_string(),
-            JobKind::ImportConfirm { .. } => "importing aliases".to_string(),
-            JobKind::Export { .. } => "exporting aliases".to_string(),
-            JobKind::LoaderInstall(shell) => format!("installing {shell} loader"),
-            JobKind::LoaderUninstall(shell) => format!("removing {shell} loader"),
+            JobKind::Sync => tr!(language, Key::JobSyncLabel).to_string(),
+            JobKind::SyncRetry(shells) => {
+                tr!(language, Key::JobSyncRetryLabel, shells.len())
+            }
+            JobKind::AutoSync { reason, .. } | JobKind::AutoSyncAll { reason } => tr!(
+                language,
+                Key::JobAutoSyncLabel,
+                crate::i18n::reason_label(language, reason)
+            ),
+            JobKind::Doctor => tr!(language, Key::JobDoctorLabel).to_string(),
+            JobKind::ImportPreview { .. } => tr!(language, Key::JobImportPreviewLabel).to_string(),
+            JobKind::ImportConfirm { .. } => tr!(language, Key::JobImportConfirmLabel).to_string(),
+            JobKind::Export { .. } => tr!(language, Key::JobExportLabel).to_string(),
+            JobKind::LoaderInstall(shell) => {
+                tr!(language, Key::JobLoaderInstallLabel, shell)
+            }
+            JobKind::LoaderUninstall(shell) => {
+                tr!(language, Key::JobLoaderUninstallLabel, shell)
+            }
         }
     }
 }
@@ -763,6 +892,8 @@ pub struct Jobs {
     sender: Option<Sender<JobOutcome>>,
     receiver: Receiver<JobOutcome>,
     running: Option<JobKind>,
+    /// Language captured for worker-side errors and disconnect messages.
+    lang: Language,
 }
 
 impl Default for Jobs {
@@ -778,6 +909,7 @@ impl Jobs {
             sender: Some(sender),
             receiver,
             running: None,
+            lang: Language::En,
         }
     }
 
@@ -793,17 +925,22 @@ impl Jobs {
     /// callers can keep the current UI and show a message instead of queueing
     /// overlapping writes.
     pub fn start(&mut self, kind: JobKind, root: PathBuf) -> bool {
+        self.start_with_lang(kind, root, Language::En)
+    }
+
+    pub fn start_with_lang(&mut self, kind: JobKind, root: PathBuf, language: Language) -> bool {
         if self.running.is_some() {
             return false;
         }
         let Some(sender) = self.sender.clone() else {
             return false;
         };
+        self.lang = language;
         let thread_kind = kind.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("aliasmgr-tui-{}", thread_kind.label()))
             .spawn(move || {
-                let result = catch_worker(|| run_job(&thread_kind, &root));
+                let result = catch_worker(language, || run_job(&thread_kind, &root, language));
                 let _ = sender.send(JobOutcome {
                     kind: thread_kind,
                     result,
@@ -828,7 +965,7 @@ impl Jobs {
             Err(TryRecvError::Disconnected) => self.running.take().map(|kind| JobOutcome {
                 kind,
                 result: JobResult::WorkerFailed(
-                    "background worker disconnected before reporting".to_string(),
+                    tr!(self.lang, Key::DataWorkerDisconnected).to_string(),
                 ),
             }),
         }
@@ -862,14 +999,14 @@ impl Jobs {
 /// Runs a worker body, converting a panic into a result the UI can display.
 /// Without this a panicking sync/doctor thread would leave `running` set and
 /// the TUI would refuse every later write forever.
-fn catch_worker<F: FnOnce() -> JobResult>(work: F) -> JobResult {
+fn catch_worker<F: FnOnce() -> JobResult>(language: Language, work: F) -> JobResult {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
         Ok(result) => result,
-        Err(_) => JobResult::WorkerFailed("background worker panicked".to_string()),
+        Err(_) => JobResult::WorkerFailed(tr!(language, Key::DataWorkerPanicked).to_string()),
     }
 }
 
-fn run_job(kind: &JobKind, root: &Path) -> JobResult {
+fn run_job(kind: &JobKind, root: &Path, language: Language) -> JobResult {
     match kind {
         JobKind::Sync => JobResult::Sync(
             sync::sync_config_dir_collect_io(root).map_err(|error| error.to_string()),
@@ -885,14 +1022,15 @@ fn run_job(kind: &JobKind, root: &Path) -> JobResult {
         ),
         JobKind::Doctor => JobResult::Doctor(run_doctor(root)),
         JobKind::ImportPreview { path, strategy } => {
-            JobResult::ImportPreview(import_preview(root, path, *strategy))
+            JobResult::ImportPreview(import_preview_in(language, root, path, *strategy))
         }
         JobKind::ImportConfirm {
             path,
             strategy,
             overwrite_existing,
             file_fingerprint,
-        } => JobResult::ImportConfirm(import_confirm(
+        } => JobResult::ImportConfirm(import_confirm_in(
+            language,
             root,
             path,
             *strategy,
@@ -900,7 +1038,7 @@ fn run_job(kind: &JobKind, root: &Path) -> JobResult {
             file_fingerprint,
         )),
         JobKind::Export { path, overwrite } => {
-            JobResult::Export(export_aliases(root, path, *overwrite))
+            JobResult::Export(export_aliases_in(language, root, path, *overwrite))
         }
         JobKind::LoaderInstall(shell) => JobResult::Loader(
             integration::install_loader(
@@ -1202,7 +1340,7 @@ mod tests {
 
     #[test]
     fn a_panicking_worker_becomes_a_displayable_failure() {
-        let result = catch_worker(|| panic!("worker boom"));
+        let result = catch_worker(Language::En, || panic!("worker boom"));
         match result {
             JobResult::WorkerFailed(message) => assert!(message.contains("panicked")),
             other => panic!("unexpected result: {other:?}"),
@@ -1822,5 +1960,81 @@ mod tests {
         let database = Database::open(root.join("aliases.db")).unwrap();
         assert_eq!(database.list_aliases().unwrap().len(), 300);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn localized_layers_job_labels_and_missing_file_errors_are_chinese() {
+        let snapshot = Snapshot {
+            aliases: vec![],
+            shell_states: vec![],
+            loaders: BTreeMap::new(),
+            retired: BTreeMap::new(),
+            content: BTreeMap::new(),
+            revision: 3,
+            fingerprint: DiskFingerprint {
+                max_revision: 0,
+                alias_count: 0,
+                max_updated: String::new(),
+                max_retired: 0,
+                shell_state_count: 0,
+                max_applied: 0,
+            },
+            db_modified: None,
+        };
+        let alias = AliasRecord {
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        let lines = four_layer_lines_in(Language::Zh, &snapshot, &alias);
+        assert!(lines[0].contains("1 DB：已保存（修订 1）"), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("2 生成文件 [bash]：尚未同步")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("3 加载器 [bash]：未检查")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("4 当前 Shell：未知（重载永远不会自动执行）")),
+            "{lines:?}"
+        );
+        assert_eq!(JobKind::Sync.label_in(Language::Zh), "正在同步");
+        assert_eq!(
+            JobKind::AutoSync {
+                shells: vec![],
+                reason: "save".into()
+            }
+            .label_in(Language::Zh),
+            "自动同步（来自保存）"
+        );
+        assert_eq!(JobKind::Doctor.label(), "running doctor");
+        assert_eq!(
+            generated_layer_in(Language::Zh, &snapshot, &alias, &ShellKind::Bash),
+            "尚未同步"
+        );
+        assert_eq!(
+            generated_layer(&snapshot, &alias, &ShellKind::Bash),
+            "not synced yet"
+        );
+
+        let missing = std::env::temp_dir().join(format!(
+            "aliasmgr-missing-zh-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or_default()
+        ));
+        let root = std::env::temp_dir();
+        let error =
+            import_preview_in(Language::Zh, &root, &missing, ConflictStrategy::Ask).unwrap_err();
+        assert!(error.contains("未找到文件"), "{error}");
     }
 }

@@ -11,6 +11,7 @@ import {
   parseKeepCountInput,
   settingsDirty,
   settingsValidation,
+  shouldAdoptExternalSettings,
   shellLabel,
   tauriInvoke,
 } from "../lib";
@@ -24,11 +25,20 @@ export function SettingsPanel({
   onShellsChanged,
   shellStatuses = [],
   active = true,
+  externalRefreshToken = 0,
+  externalSettings = null,
+  onDirtyChange,
 }: {
   focusShellsToken?: number;
   onShellsChanged?: () => void;
   shellStatuses?: ShellStatus[];
   active?: boolean;
+  /** Bumped by App after a focus/visibility re-read of `config_get`. */
+  externalRefreshToken?: number;
+  /** Fresh shared settings snapshot; only adopted while the editor is clean. */
+  externalSettings?: Settings | null;
+  /** Reports whether the Settings editor is dirty or busy (App defers updates). */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { language, setLanguage, t } = useI18n();
   const [loaded, setLoaded] = useState<Settings | null>(null);
@@ -61,6 +71,24 @@ export function SettingsPanel({
   };
 
   useEffect(() => { void load(); }, []);
+
+  const draftDirty = Boolean(loaded && draft && settingsDirty(loaded, draft));
+  useEffect(() => {
+    onDirtyChange?.(draftDirty || busy);
+  }, [draftDirty, busy]);
+
+  // External config changes (CLI/TUI or another window) are adopted only when
+  // the editor is clean; a dirty draft is never clobbered and App shows a
+  // notice while it defers the language update.
+  useEffect(() => {
+    if (!externalSettings || !shouldAdoptExternalSettings(loaded, draft, busy)) return;
+    const next = normalizeSettings(externalSettings);
+    setLoaded({ ...next });
+    setDraft({ ...next });
+    setLanguage(next.language);
+    setSaved(null);
+    setError(null);
+  }, [externalRefreshToken]);
 
   const edit = (patch: Partial<Settings>) => {
     setDraft((value) => (value ? { ...value, ...patch } : value));

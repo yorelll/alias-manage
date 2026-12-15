@@ -114,6 +114,21 @@ impl Theme {
         Style::default().add_modifier(Modifier::REVERSED)
     }
 
+    /// Footer shortcut key: primary accent + bold in colour mode, bold-only in
+    /// monochrome so casing/bold still distinguish it without colour.
+    pub fn footer_key(&self) -> Style {
+        self.colored(Color::Cyan, Modifier::BOLD)
+    }
+
+    /// Footer label: neutral/dim, never carrying meaning alone.
+    pub fn footer_label(&self) -> Style {
+        self.muted()
+    }
+
+    pub fn footer_separator(&self) -> Style {
+        self.muted()
+    }
+
     /// Border glyphs. Ratatui's Plain/Rounded sets are Unicode; the ASCII mode
     /// must use only `+ - |` so a non-Unicode terminal remains readable.
     pub fn border_set(&self) -> Set<'static> {

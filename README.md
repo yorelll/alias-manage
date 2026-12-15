@@ -17,7 +17,7 @@ SQLite 是唯一事实来源，各 Shell 的生成脚本是可重建的派生文
 - 统一终端 UI（`aliasmgr tui`）：列表/搜索/标签过滤/排序、创建/编辑/重命名/启用/禁用/删除、结构化参数编辑、生成预览、后台同步、Doctor、导入/导出与共享 `config.toml` 编辑；Bash/Zsh/PowerShell 5.1/PowerShell 7 共用一个 TUI
 - 保存即完成：`add`/`update`/`remove`/`rename`/`enable`/`disable` 成功后自动同步受影响的 Shell；`--no-sync` 关闭单次自动同步，`runtime.auto_sync = false` 全局关闭
 - 首次 Shell 集成：交互式 `aliasmgr doctor`、TUI 首次启动与 GUI 首次启动都检测四个 Shell、勾选启用、预览并安装 loader、执行同步并显示 reload 命令；TUI 后续启动只检查已启用 Shell 的失效并与一次性新 Shell 提示，正常时保持静默；非 TTY `doctor` 保留文本/JSON 输出
-- 共享语言模式（默认 `en`，可切换 `zh`）：`aliasmgr language` 读取，`aliasmgr language en|zh` 原子写入共享 `config.toml` 的 `runtime.language`；CLI 的 `--help`/子命令帮助/参数说明（含默认值与可选值说明）与用户消息、CLI 生成错误随当前模式本地化，解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR`；CLI/GUI/TUI 共用同一模式，语言包可各自实现
+- 共享语言模式（默认 `en`，可切换 `zh`）：`aliasmgr language` 读取，`aliasmgr language en|zh` 原子写入共享 `config.toml` 的 `runtime.language`；CLI 的 `--help`/子命令帮助/参数说明（含默认值与可选值说明）与用户消息、CLI 生成错误随当前模式本地化，解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR`；TUI 提供完整 zh/en 语言包（`L` 或设置页切换并立即写回共享配置），GUI 沿用自身 zh/en 语言包并在获得焦点/可见性变化时重读共享模式（不覆盖未保存的设置草稿）；三者共用同一模式，语言包可各自实现
 - Tauri 2 GUI（预发布）
 
 ## 构建要求
@@ -90,7 +90,7 @@ bash = "C:\\Program Files\\Git\\bin\\bash.exe"
 
 - `enabled` 默认空；加载旧配置不会自动启用任何 Shell，只有用户在 `doctor`/设置中确认后才写入。**升级提示**：已有安装的 `shells.enabled` 为空，`add`/`update` 会以 `ShellNotReady`（退出码 12）拒绝保存，直到运行一次 `aliasmgr doctor` 完成启用；这是有意为之，不会自动启用。
 - `runtime.auto_sync` 默认 `true`。`add`/`update`/`remove`/`rename`/`enable`/`disable` 成功后只同步一次受影响的 Shell；`import --yes` 成功后也同步一次（`import --no-sync` 关闭）。任一 Shell 同步失败时数据库已保存，命令以 `PartialSync`（退出码 10）返回并列出失败 Shell。`--no-sync` 跳过本次自动同步；`runtime.auto_sync = false` 全局关闭。
-- `runtime.language` 默认 `en`（旧配置缺少该字段时也按 `en` 解释；不支持的值读取时归一为 `en`）。用 `aliasmgr language` 查看、`aliasmgr language en|zh` 切换；值保存在共享 `config.toml`，不写环境变量或注册表。CLI 的 `--help`、`help <COMMAND>`（含默认值与可选值说明）、用户消息和 CLI 生成错误跟随该模式，设置命令的确认消息使用新选择的语言；CLI、GUI 与 TUI 共用同一模式，但语言包可以不同。CLI 帮助本地化采用解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR` 的方式；配置损坏或缺失时回退英文。局部边界见 [docs/limitations.md](docs/limitations.md)。
+- `runtime.language` 默认 `en`（旧配置缺少该字段时也按 `en` 解释；不支持的值读取时归一为 `en`）。用 `aliasmgr language` 查看、`aliasmgr language en|zh` 切换；值保存在共享 `config.toml`，不写环境变量或注册表。CLI 的 `--help`、`help <COMMAND>`（含默认值与可选值说明）、用户消息和 CLI 生成错误跟随该模式，设置命令的确认消息使用新选择的语言；TUI 的完整 zh/en 语言包覆盖全部界面文案与 Doctor 发现（按稳定 code 本地化，未知 code 回退 core 文案），在浏览页按 `L` 或在设置页切换后立即重绘并写回共享配置，外部修改在手动刷新 `R`、打开设置/重载配置或下次启动时生效；GUI 在窗口获得焦点或页面重新可见时重读 `config_get`，设置页无未保存草稿时应用语言与状态，草稿未保存/正在编辑时延迟并显示提示。CLI、GUI 与 TUI 共用同一模式，但语言包可以不同。CLI 帮助本地化采用解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR` 的方式；配置损坏或缺失时回退英文。局部边界见 [docs/limitations.md](docs/limitations.md)。
 - Bash/Zsh 的默认 profile 是用户主目录的 `~/.bashrc` / `~/.zshrc`（Windows 为 `%USERPROFILE%\.bashrc` / `.zshrc`），不是配置根目录；旧版本写在配置根目录的 loader 仍会被 `uninstall` 清理。
 - 手动填写的 executable/profile 覆盖必须是绝对路径；交互提示中前导 `~/`（Windows 也支持 `~\`）会展开为主目录，相对路径会被拒绝并给出错误。`config.toml` 中的前导 `~` 在加载时展开。
 - 检测来源：`PATH`、Windows 已知安装路径（PS5 系统路径、PS7 Program Files/WindowsApps、Git Bash、MSYS2/Cygwin Zsh）、Unix `/bin`、`/usr/bin`、`/usr/local/bin`，以及 `shells.executables` 手动路径（最高优先级）。版本探测有约 2 秒超时；失败只表示版本未知，不表示未安装。
@@ -131,7 +131,7 @@ aliasmgr --config-dir /tmp/aliasmgr-demo tui
 
 需要交互式终端（stdin/stdout 均为 TTY）；管道、CI 或重定向输出中会立即报错退出（退出码 1），不会挂起或输出转义序列。最小可用尺寸 80x24；≥120 列时列表与详情双栏，80–119 列窄屏用 `Enter` 打开详情、`Tab` 在列表/详情间切换焦点、`Esc` 返回；更小尺寸只接受 `q`/`Ctrl+C` 并显示明确的“终端太小”提示，其余按键不会触发任何操作。
 
-常用键：`↑/↓` 或 `j/k` 移动，`Enter` 详情，`/` 搜索，`n` 新建，`e` 编辑，`r` 重命名，`Space` 启用/禁用，`d` 删除，`s` 后台同步，`p` 按别名预览（`f` 切换整文件回退），`D` Doctor，`t` 标签过滤，`o`/`O` 排序，`R` 手动刷新，`I` 导入，`X` 导出，`S` 编辑共享配置，`?` 帮助，`q`/`Ctrl+C` 退出；同步结果页 `r` 仅重试失败的 Shell，`Esc` 清除已应用的搜索/标签/排序筛选。编辑时 `Tab` 切换字段、`Ctrl+S` 保存、`Esc` 取消；固定参数逐行编辑（空格、引号、空字符串、CJK 与 `{{args}}` 原样保留，不做拆分或求值）。
+常用键：`↑/↓` 或 `j/k` 移动，`Enter` 详情，`/` 搜索，`n` 新建，`e` 编辑，`r` 重命名，`Space` 启用/禁用，`d` 删除，`s` 后台同步，`p` 按别名预览（`f` 切换整文件回退），`D` Doctor，`t` 标签过滤，`o`/`O` 排序，`R` 手动刷新，`I` 导入，`X` 导出，`S` 编辑共享配置，`L` 切换中英文（立即重绘并写回共享配置），`?` 帮助，`q`/`Ctrl+C` 退出；同步结果页 `r` 仅重试失败的 Shell，`Esc` 清除已应用的搜索/标签/排序筛选。编辑时 `Tab` 切换字段、`Ctrl+S` 保存、`Esc` 取消；固定参数逐行编辑（空格、引号、空字符串、CJK 与 `{{args}}` 原样保留，不做拆分或求值）。底部键栏按逻辑分组（导航 / 编辑操作 / 同步查看 / 配置 / 帮助退出），快捷键使用主强调色加粗、标签使用中性色，仅组间用 `│`、组内用 `·`；`ALIASMGR_TUI_ASCII=1` 时回退为 `|`/`-`，80x24 优先保留高优先级整组并丢弃低优先级整组而不截断单个键位，状态行始终保留，删除提示带 `(!)`。
 
 TUI 复用同一 SQLite、校验、同步、Doctor、loader 与 Shell 适配器；保存会写数据库并在 `runtime.auto_sync` 开启时后台同步受影响的 Shell，同步后仍需用户手动执行显示的 reload 命令。首次启动提供 Shell 集成向导，后续启动只做失效检查；添加/编辑前严格检查目标 Shell 的启用状态与 loader。详情区区分四层状态：DB 已写入 / 生成文件已更新 / loader 已安装 / 当前终端是否已加载（未知）。环境变量值默认显示为 `***`，生成预览在渲染前即脱敏。
 

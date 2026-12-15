@@ -14,7 +14,9 @@ CLI, the TUI (`crates/aliasmgr-tui`) and the Tauri GUI resolve the configuration
 
 The CLI (`crates/aliasmgr-cli/src/cli_i18n.rs`) implements scheme B: before clap parses, it scans raw arguments for `--config-dir <PATH>`/`--config-dir=<PATH>` (last wins), else a non-empty `ALIASMGR_CONFIG_DIR`, else the platform default through `AppPaths::discover`; it reads the configuration permissively and falls back to `en` on any error. Help text is localized by walking the clap command tree built by the derive macros and overriding presentation strings by stable command path and argument id, including complete localized default/possible-value lines for every enum argument, section headings, and usage/subcommand placeholders; command/argument ids, value parsers, parsing behavior, and exit codes are unchanged. CLI user messages and CLI-generated errors come from the same `cli_i18n` table, keyed by the selected mode.
 
-The GUI and TUI read and write the same `runtime.language` value through shared `AppConfig`; their language packs are frontend-owned and may differ from the CLI pack. The GUI defaults to `en` and normalizes unknown values to `en`. The TUI's own interface strings remain English in this part while its settings editor already edits the shared field; the full TUI pack and footer redesign are a later part.
+The GUI and TUI read and write the same `runtime.language` value through shared `AppConfig`; their language packs are frontend-owned and may differ from the CLI pack. The GUI defaults to `en` and normalizes unknown values to `en`. On window focus and `visibilitychange` (visible), the GUI re-reads `config_get`; clean Settings adopt the new language and shared settings, while a dirty/busy Settings draft is never clobbered and instead shows a deferred-change notice until saved or discarded.
+
+The TUI owns complete `en`/`zh` packs in `crates/aliasmgr-tui/src/i18n.rs`, keyed by a compile-time-complete `Key` table. Startup reads `runtime.language`; `L` in Browse or the Settings language field switches immediately, repaints and persists the shared config through core validation (a failed write keeps the old language). `R`/opening Settings reload the shared mode, so CLI/GUI changes apply without restart, while an idle TUI is not pushed updates. Doctor findings and actions are localized by stable `code` with core-message fallback for unknown codes. Footer, modal, Settings, Import/Export and Shell setup key bars share a grouped styled renderer (`crates/aliasmgr-tui/src/keybar.rs`): accent+bold shortcuts, neutral/dim labels, dim `│` only between groups and `·` inside groups (ASCII `|`/`-`), whole-token wrapping, whole low-priority-group dropping on narrow widths, a persistent status line and text/`!` destructive markers so meaning never depends on colour.
 
 ## TUI layer
 
@@ -56,6 +58,7 @@ The TUI is a presentation and input-state layer:
   Save runs `shell_setup::shell_readiness_problems` before the database write;
   a blocked save keeps the draft and suspends the editor while the setup screen
   is open, then restores it.
+- TUI copy goes through `i18n.rs`; language state lives in `App.lang`, Settings/Import/Export/Shell setup state and the background job language captured at start, and all language writes go through core `AppConfig::load_config`/`validate`/`save`. Doctor finding codes are mapped to TUI-owned messages/actions with core fallback.
 - At startup an interrupted sync journal is recovered through
   `SyncCoordinator::recover_pending_operations` under the shared sync lock;
   the TUI does not implement its own recovery.

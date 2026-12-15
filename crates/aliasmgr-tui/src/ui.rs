@@ -3,15 +3,20 @@
 
 use crate::{
     app::{
-        filter_summary, App, DoctorState, Focus, Modal, PreviewState, Screen, ScrollState,
+        filter_summary_in, App, DoctorState, Focus, Modal, PreviewState, Screen, ScrollState,
         StatusKind, SyncReportState,
     },
     data,
-    import_export::{strategy_label, ExportPhase, ExportState, ImportPhase, ImportState},
-    model::{shell_label, target_type_label, target_type_semantics, visible_fields, Editor, Field},
+    i18n::{self, Key, Language},
+    import_export::{strategy_label_in, ExportPhase, ExportState, ImportPhase, ImportState},
+    keybar::{self, Group, Hint},
+    model::{
+        shell_label, target_type_label_in, target_type_semantics_in, visible_fields, Editor, Field,
+    },
     settings::{SettingsField, SettingsState},
     text,
     theme::Theme,
+    tr,
 };
 use aliasmgr_core::{
     executor::render_argv,
@@ -74,7 +79,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         render_too_small(frame, area, app);
         return;
     }
-    let footer_height = (footer_key_lines(app, area.width as usize).len() + 1) as u16;
+    let footer_height = (footer_line_count(app, area.width as usize) + 1) as u16;
     let chunks = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
@@ -85,6 +90,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     // Update the metrics key handling uses (page size, detail scroll, editor
     // auto-scroll) before taking an immutable view for rendering.
+    let language = app.lang;
+    let theme = app.theme;
     match &mut app.screen {
         Screen::Browse => {
             app.wide_layout = browser_layout(body) == BrowserLayout::Wide;
@@ -123,7 +130,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             }
         }
         Screen::Preview(state) => {
-            let lines = preview_lines(state, app.theme);
+            let lines = preview_lines(language, state, theme);
             let inner_width = body.width.saturating_sub(2).max(1) as usize;
             let inner_height = body.height.saturating_sub(2).max(1) as usize;
             let rows = wrapped_rows(&lines, inner_width);
@@ -132,7 +139,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             app.preview_max_scroll = rows.saturating_sub(inner_height) as u16;
         }
         Screen::Doctor(state) => {
-            let lines = doctor_lines(state, app.theme);
+            let lines = doctor_lines(language, state, theme);
             let inner_width = body.width.saturating_sub(2).max(1) as usize;
             let inner_height = body.height.saturating_sub(2).max(1) as usize;
             let rows = wrapped_rows(&lines, inner_width);
@@ -144,7 +151,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             let (fields, _) = editor_panes(body);
             let inner_width = fields.width.saturating_sub(2).max(1);
             let inner_height = fields.height.saturating_sub(2).max(1) as usize;
-            let (lines, selected_line) = editor_lines(editor, app.theme);
+            let (lines, selected_line) = editor_lines(editor, language, theme);
             let last = selected_line.min(lines.len().saturating_sub(1));
             let up_to_selected = lines[..=last].to_vec();
             // Paragraph::line_count accounts for word wrapping at the real pane
@@ -169,7 +176,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         Screen::Export(state) => render_export(frame, body, app, state),
         Screen::Settings(state) => render_settings(frame, body, app, state),
         Screen::ShellSetup(state) => {
-            crate::shell_setup_ui::render_in(frame, body, state);
+            crate::shell_setup_ui::render_in(frame, body, state, app.theme);
         }
     }
     render_footer(frame, chunks[2], app);
@@ -178,18 +185,25 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
 fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
     let lines = vec![
-        line(vec![span("Alias Manager", app.theme.title())]),
+        line(vec![span(tr!(app.lang, Key::AppName), app.theme.title())]),
         Line::default(),
-        line(vec![span("Terminal too small", app.theme.error())]),
         line(vec![span(
-            format!(
-                "{}x{}; the TUI needs at least {}x{}.",
-                area.width, area.height, MIN_WIDTH, MIN_FRAME_HEIGHT
+            tr!(app.lang, Key::TooSmallHeading),
+            app.theme.error(),
+        )]),
+        line(vec![span(
+            tr!(
+                app.lang,
+                Key::TooSmallDetail,
+                area.width,
+                area.height,
+                MIN_WIDTH,
+                MIN_FRAME_HEIGHT
             ),
             app.theme.muted(),
         )]),
         line(vec![span(
-            "Resize the terminal, or press q / Ctrl+C to exit.",
+            tr!(app.lang, Key::TooSmallExit),
             app.theme.muted(),
         )]),
     ];
@@ -202,66 +216,89 @@ fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn screen_label(app: &App) -> &'static str {
-    match &app.screen {
-        Screen::Browse if app.show_detail => "Alias detail",
-        Screen::Browse => "Aliases",
-        Screen::Editor(_) => "Edit alias",
-        Screen::Preview(_) => "Preview",
-        Screen::Doctor(_) => "Doctor",
-        Screen::Help(_) => "Help",
-        Screen::SyncReport(_) => "Sync results",
-        Screen::Import(_) => "Import",
-        Screen::Export(_) => "Export",
-        Screen::Settings(_) => "Settings",
-        Screen::ShellSetup(_) => "Shell integration",
-    }
+    let key = match &app.screen {
+        Screen::Browse if app.show_detail => Key::ScreenAliasDetail,
+        Screen::Browse => Key::ScreenAliases,
+        Screen::Editor(_) => Key::ScreenEditAlias,
+        Screen::Preview(_) => Key::ScreenPreview,
+        Screen::Doctor(_) => Key::ScreenDoctor,
+        Screen::Help(_) => Key::ScreenHelp,
+        Screen::SyncReport(_) => Key::ScreenSyncResults,
+        Screen::Import(_) => Key::ScreenImport,
+        Screen::Export(_) => Key::ScreenExport,
+        Screen::Settings(_) => Key::ScreenSettings,
+        Screen::ShellSetup(_) => Key::ScreenShellIntegration,
+    };
+    app.lang.text(key)
 }
 
 fn focus_label(app: &App) -> String {
+    let language = app.lang;
     if app.modal.is_some() {
-        return "modal".to_string();
+        return tr!(language, Key::FocusModal).to_string();
     }
     match &app.screen {
         Screen::Browse => match app.focus {
-            Focus::List => "list".to_string(),
-            Focus::Detail => "detail".to_string(),
+            Focus::List => tr!(language, Key::FocusList).to_string(),
+            Focus::Detail => tr!(language, Key::FocusDetail).to_string(),
         },
-        Screen::Editor(editor) => format!("field {}", editor.field.label()),
-        Screen::Preview(_) => "preview".to_string(),
-        Screen::Doctor(_) => "doctor".to_string(),
-        Screen::Help(_) => "help".to_string(),
-        Screen::SyncReport(_) => "sync report".to_string(),
-        Screen::Import(_) => "import".to_string(),
-        Screen::Export(_) => "export".to_string(),
-        Screen::Settings(settings) => format!("settings field {}", settings.field.label()),
-        Screen::ShellSetup(_) => "shell integration".to_string(),
+        Screen::Editor(editor) => {
+            tr!(language, Key::FocusField, editor.field.label_in(language))
+        }
+        Screen::Preview(_) => tr!(language, Key::FocusPreview).to_string(),
+        Screen::Doctor(_) => tr!(language, Key::FocusDoctor).to_string(),
+        Screen::Help(_) => tr!(language, Key::FocusHelp).to_string(),
+        Screen::SyncReport(_) => tr!(language, Key::FocusSyncReport).to_string(),
+        Screen::Import(_) => tr!(language, Key::FocusImport).to_string(),
+        Screen::Export(_) => tr!(language, Key::FocusExport).to_string(),
+        Screen::Settings(settings) => tr!(
+            language,
+            Key::FocusSettingsField,
+            settings.field.label_in(language)
+        ),
+        Screen::ShellSetup(_) => tr!(language, Key::FocusShellIntegration).to_string(),
     }
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &App) {
+    let language = app.lang;
     let width = area.width as usize;
-    let revision = format!("rev {}", app.snapshot.revision);
-    let prefix = format!("Alias Manager  |  {}  |  root: ", screen_label(app));
+    let revision = tr!(language, Key::RevLabel, app.snapshot.revision);
+    let prefix = format!(
+        "{}  |  {}  |  {}",
+        tr!(language, Key::AppName),
+        screen_label(app),
+        tr!(language, Key::RootLabel)
+    );
     let suffix = format!("  |  {revision}");
     let root_width =
         width.saturating_sub(text::display_width(&prefix) + text::display_width(&suffix));
     let root = text::truncate_display(&app.root.display().to_string(), root_width, app.theme.ascii);
     let first = line(vec![
-        span("Alias Manager", app.theme.title()),
+        span(tr!(language, Key::AppName), app.theme.title()),
         span("  |  ", app.theme.muted()),
         span(screen_label(app), app.theme.focus()),
-        span("  |  root: ", app.theme.muted()),
+        span(
+            format!("  |  {}", tr!(language, Key::RootLabel)),
+            app.theme.muted(),
+        ),
         span(root, Style::default()),
         span(suffix, app.theme.muted()),
     ]);
     let sync = sync_status(app);
     let refreshed = app.last_refresh.elapsed().as_secs();
     let mut second_spans = vec![
-        span(format!("focus: {}", focus_label(app)), app.theme.accent()),
+        span(
+            tr!(language, Key::FocusPrefix, focus_label(app)),
+            app.theme.accent(),
+        ),
         span("  |  ", app.theme.muted()),
-        span(format!("refreshed {refreshed}s ago"), app.theme.muted()),
+        span(
+            tr!(language, Key::RefreshedAgo, refreshed),
+            app.theme.muted(),
+        ),
         span("  |  ", app.theme.muted()),
-        span(filter_summary(&app.filter), app.theme.muted()),
+        span(filter_summary_in(language, &app.filter), app.theme.muted()),
     ];
     second_spans.push(span("  |  ", app.theme.muted()));
     second_spans.push(span(
@@ -274,14 +311,23 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     ));
     if let Some(busy) = app.busy_label() {
         second_spans.push(span("  |  ", app.theme.muted()));
-        second_spans.push(span(format!("busy: {busy}"), app.theme.warning()));
+        second_spans.push(span(
+            tr!(language, Key::BusyPrefix, busy),
+            app.theme.warning(),
+        ));
     }
     if app.external_pending {
         second_spans.push(span("  |  ", app.theme.muted()));
-        second_spans.push(span("external change seen", app.theme.warning()));
+        second_spans.push(span(
+            tr!(language, Key::ExternalChangeSeen),
+            app.theme.warning(),
+        ));
     }
     if app.filter.active {
-        second_spans.push(span("  |  search: ", app.theme.muted()));
+        second_spans.push(span(
+            format!("  |  {}", tr!(language, Key::SearchHighlight)),
+            app.theme.muted(),
+        ));
         second_spans.push(span(
             format!("{}_", text::one_line(app.filter.input.value())),
             app.theme.accent(),
@@ -307,9 +353,9 @@ fn sync_status(app: &App) -> (String, bool) {
             state.status == ShellStatus::Failed && app.snapshot.content.contains_key(&state.shell)
         });
     if needed {
-        ("sync: needed".to_string(), true)
+        (tr!(app.lang, Key::SyncNeeded).to_string(), true)
     } else {
-        ("sync: up to date".to_string(), false)
+        (tr!(app.lang, Key::SyncUpToDate).to_string(), false)
     }
 }
 
@@ -339,31 +385,35 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         format!("{}/{}", app.selected + 1, app.visible.len())
     };
+    let language = app.lang;
     let focus = if app.focus == Focus::List {
-        " [focus]"
+        tr!(language, Key::FocusTag)
     } else {
         ""
     };
-    let title = format!("Aliases ({}) {position}{focus}", app.visible.len());
+    let title = tr!(language, Key::ListTitle, app.visible.len(), position, focus);
     let container = block(&title, app.theme);
     let inner = container.inner(area);
     if app.visible.is_empty() {
         let message = if app.snapshot.aliases.is_empty() {
             vec![
-                line(vec![span("No aliases yet.", app.theme.muted())]),
                 line(vec![span(
-                    "Press n to create one. The database is shared with the CLI and GUI.",
+                    tr!(language, Key::EmptyNoAliases),
+                    app.theme.muted(),
+                )]),
+                line(vec![span(
+                    tr!(language, Key::EmptyNoAliasesHint),
                     app.theme.muted(),
                 )]),
             ]
         } else {
             vec![
                 line(vec![span(
-                    "No aliases match this filter.",
+                    tr!(language, Key::EmptyNoMatches),
                     app.theme.muted(),
                 )]),
                 line(vec![span(
-                    "Press / and Esc to clear it.",
+                    tr!(language, Key::EmptyNoMatchesHint),
                     app.theme.muted(),
                 )]),
             ]
@@ -375,7 +425,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App) {
         .visible
         .iter()
         .filter_map(|index| app.snapshot.aliases.get(*index))
-        .map(|alias| ListItem::new(list_line(alias, inner.width as usize, app.theme)))
+        .map(|alias| ListItem::new(list_line(alias, inner.width as usize, app.theme, language)))
         .collect::<Vec<_>>();
     let list = List::new(items)
         .block(container)
@@ -387,7 +437,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(list, area, &mut state);
 }
 
-fn list_line(alias: &AliasRecord, width: usize, theme: Theme) -> Line<'static> {
+fn list_line(alias: &AliasRecord, width: usize, theme: Theme, language: Language) -> Line<'static> {
     let mut spans = Vec::new();
     let marker_style = if alias.enabled {
         theme.success()
@@ -411,7 +461,11 @@ fn list_line(alias: &AliasRecord, width: usize, theme: Theme) -> Line<'static> {
     if target_width > 0 {
         spans.push(span(" ", Style::default()));
         spans.push(span(
-            text::truncate_display(&target_summary(alias), target_width, theme.ascii),
+            text::truncate_display(
+                &target_summary_in(language, alias),
+                target_width,
+                theme.ascii,
+            ),
             Style::default(),
         ));
     }
@@ -432,10 +486,16 @@ fn list_line(alias: &AliasRecord, width: usize, theme: Theme) -> Line<'static> {
     line(spans)
 }
 
+#[allow(dead_code)]
 pub fn target_summary(alias: &AliasRecord) -> String {
+    target_summary_in(Language::En, alias)
+}
+
+pub fn target_summary_in(language: Language, alias: &AliasRecord) -> String {
     if alias.target_type == TargetType::ChangeDirectory {
-        return format!(
-            "cd {}",
+        return tr!(
+            language,
+            Key::TargetSummaryCd,
             alias
                 .working_directory
                 .as_deref()
@@ -445,10 +505,11 @@ pub fn target_summary(alias: &AliasRecord) -> String {
     let mut summary = alias.executable.clone();
     let count = alias.fixed_args.len();
     if count > 0 {
-        summary.push_str(&format!(
-            " +{count} arg{}",
-            if count == 1 { "" } else { "s" }
-        ));
+        summary.push_str(&if count == 1 {
+            tr!(language, Key::TargetSummaryArgOne, count)
+        } else {
+            tr!(language, Key::TargetSummaryArgs, count)
+        });
     }
     summary
 }
@@ -469,20 +530,23 @@ fn short_shell(shell: &ShellKind) -> &'static str {
 }
 
 fn render_detail(frame: &mut Frame, area: Rect, app: &App) {
+    let language = app.lang;
     let focus = if app.focus == Focus::Detail {
-        " [focus]"
+        tr!(language, Key::FocusTag)
     } else {
         ""
     };
     let title = match &app.screen {
-        Screen::Browse if !app.show_detail => format!("Detail  (Enter/Tab){focus}"),
-        _ => format!("Detail  (Esc back){focus}"),
+        Screen::Browse if !app.show_detail => {
+            tr!(language, Key::DetailTitleEnter, focus)
+        }
+        _ => tr!(language, Key::DetailTitleBack, focus),
     };
     let container = block(&title, app.theme);
     let Some(alias) = app.selected_alias() else {
         frame.render_widget(
             Paragraph::new(Text::from(vec![line(vec![span(
-                "No alias selected.",
+                tr!(language, Key::NoAliasSelected),
                 app.theme.muted(),
             )])]))
             .block(container),
@@ -500,40 +564,94 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+fn path_mode_label_in(language: Language, mode: &aliasmgr_core::model::PathMode) -> &'static str {
+    match mode {
+        aliasmgr_core::model::PathMode::Absolute => Key::PathModeAbsolute.text(language),
+        aliasmgr_core::model::PathMode::RelativeToWorkingDirectory => {
+            Key::PathModeRelative.text(language)
+        }
+    }
+}
+
+fn restriction_mode_label_in(
+    language: Language,
+    mode: Option<aliasmgr_core::model::RestrictionMode>,
+) -> &'static str {
+    match mode {
+        None => Key::RestrictionNone.text(language),
+        Some(aliasmgr_core::model::RestrictionMode::Whitelist) => {
+            Key::RestrictionWhitelist.text(language)
+        }
+        Some(aliasmgr_core::model::RestrictionMode::Blacklist) => {
+            Key::RestrictionBlacklist.text(language)
+        }
+    }
+}
+
+fn restriction_text_in(
+    language: Language,
+    restriction: &Option<aliasmgr_core::model::PathRestriction>,
+) -> String {
+    match restriction {
+        Some(value) => tr!(
+            language,
+            Key::RestrictionValue,
+            restriction_mode_label_in(language, Some(value.mode)),
+            value.paths.join(", ")
+        ),
+        None => Key::RestrictionNone.text(language).to_string(),
+    }
+}
+
+fn env_masked_value(language: Language, value: &str) -> String {
+    if value.is_empty() {
+        Key::EmptyEntry.text(language).to_string()
+    } else {
+        "***".to_string()
+    }
+}
+
 fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
+    let language = app.lang;
     let theme = app.theme;
     let mut lines = Vec::new();
     lines.push(line(vec![
         span(alias.name.clone(), theme.title()),
         span("  ", Style::default()),
         span(theme.enabled_marker(alias.enabled), theme.success()),
-        span(format!("  DB revision {}", alias.revision), theme.muted()),
+        span(
+            tr!(language, Key::DBRevision, alias.revision),
+            theme.muted(),
+        ),
     ]));
     if !alias.description.is_empty() {
         lines.push(line(vec![
-            span("Description: ", theme.label()),
+            span(tr!(language, Key::DescriptionLabel), theme.label()),
             span(text::one_line(&alias.description), Style::default()),
         ]));
     }
     lines.push(line(vec![
-        span("Target type: ", theme.label()),
-        span(target_type_label(&alias.target_type), Style::default()),
+        span(tr!(language, Key::TargetTypeLabel), theme.label()),
+        span(
+            target_type_label_in(language, &alias.target_type),
+            Style::default(),
+        ),
     ]));
     lines.push(line(vec![
         span("  ", Style::default()),
         span(
-            target_type_semantics(&alias.target_type).to_string(),
+            target_type_semantics_in(language, &alias.target_type).to_string(),
             theme.muted(),
         ),
     ]));
     lines.push(line(vec![
-        span("Executable: ", theme.label()),
+        span(tr!(language, Key::ExecutableLabel), theme.label()),
         span(text::one_line(&alias.executable), Style::default()),
     ]));
     lines.push(line(vec![
-        span("Fixed args: ", theme.label()),
+        span(tr!(language, Key::FixedArgsLabel), theme.label()),
         span(
-            format!("{} (one argv element per row)", alias.fixed_args.len()),
+            tr!(language, Key::FixedArgsSummary, alias.fixed_args.len()),
             theme.muted(),
         ),
     ]));
@@ -541,44 +659,56 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
         lines.push(line(vec![
             span(format!("  [{index}] "), theme.muted()),
             if argument.is_empty() {
-                span("(empty string)", theme.warning())
+                span(tr!(language, Key::EmptyString), theme.warning())
             } else {
                 span(text::one_line(argument), Style::default())
             },
         ]));
     }
     lines.push(line(vec![
-        span("Pass user args: ", theme.label()),
+        span(tr!(language, Key::PassUserArgsLabel), theme.label()),
         span(
-            if alias.pass_args { "yes" } else { "no" }.to_string(),
+            if alias.pass_args {
+                tr!(language, Key::Yes)
+            } else {
+                tr!(language, Key::No)
+            }
+            .to_string(),
             Style::default(),
         ),
     ]));
-    lines.push(line(vec![span("argv preview", theme.label())]));
+    lines.push(line(vec![span(
+        tr!(language, Key::ArgvPreviewHeading),
+        theme.label(),
+    )]));
     match render_argv(alias, &["<arg1>".to_string(), "<arg2>".to_string()]) {
         Ok(argv) => {
             for (index, value) in argv.iter().enumerate() {
                 lines.push(line(vec![
                     span(format!("  {index}: "), theme.muted()),
                     if value.is_empty() {
-                        span("(empty string)", theme.warning())
+                        span(tr!(language, Key::EmptyString), theme.warning())
                     } else {
                         span(text::one_line(value), Style::default())
                     },
                 ]));
             }
             lines.push(line(vec![span(
-                "  {{args}} inserts user arguments at that position; nothing is split or evaluated.",
+                tr!(language, Key::ArgvInsertHint),
                 theme.muted(),
             )]));
         }
         Err(error) => lines.push(line(vec![span(
-            format!("! argv unavailable: {}", text::one_line(&error.to_string())),
+            tr!(
+                language,
+                Key::ArgvUnavailable,
+                text::one_line(&error.to_string())
+            ),
             theme.error(),
         )])),
     }
     lines.push(line(vec![
-        span("Shells: ", theme.label()),
+        span(tr!(language, Key::ShellsLabel), theme.label()),
         span(
             alias
                 .shells
@@ -590,7 +720,7 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
         ),
     ]));
     lines.push(line(vec![
-        span("Tags: ", theme.label()),
+        span(tr!(language, Key::TagsLabel), theme.label()),
         span(
             alias
                 .tags
@@ -602,7 +732,7 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
         ),
     ]));
     lines.push(line(vec![
-        span("Working dir: ", theme.label()),
+        span(tr!(language, Key::WorkingDirLabel), theme.label()),
         span(
             alias
                 .working_directory
@@ -613,26 +743,21 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
         ),
     ]));
     lines.push(line(vec![
-        span("Path mode: ", theme.label()),
+        span(tr!(language, Key::PathModeLabel), theme.label()),
         span(
-            match alias.path_mode {
-                aliasmgr_core::model::PathMode::Absolute => "absolute",
-                aliasmgr_core::model::PathMode::RelativeToWorkingDirectory => {
-                    "relative_to_working_directory"
-                }
-            }
-            .to_string(),
+            path_mode_label_in(language, &alias.path_mode).to_string(),
             Style::default(),
         ),
     ]));
     match &alias.restriction {
         Some(restriction) => {
             lines.push(line(vec![
-                span("Restriction: ", theme.label()),
+                span(tr!(language, Key::RestrictionLabel), theme.label()),
                 span(
-                    format!(
-                        "{}: {}",
-                        restriction.mode.as_str(),
+                    tr!(
+                        language,
+                        Key::RestrictionValue,
+                        restriction_mode_label_in(language, Some(restriction.mode)),
                         restriction.paths.join(", ")
                     ),
                     Style::default(),
@@ -640,15 +765,12 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
             ]));
         }
         None => lines.push(line(vec![
-            span("Restriction: ", theme.label()),
-            span("none", theme.muted()),
+            span(tr!(language, Key::RestrictionLabel), theme.label()),
+            span(tr!(language, Key::RestrictionNone), theme.muted()),
         ])),
     }
     lines.push(line(vec![span(
-        format!(
-            "Environment: {} key(s), values masked",
-            alias.environment.len()
-        ),
+        tr!(language, Key::EnvironmentDetail, alias.environment.len()),
         theme.label(),
     )]));
     for key in alias.environment.keys() {
@@ -657,8 +779,11 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
             span("***", theme.muted()),
         ]));
     }
-    lines.push(line(vec![span("Status layers", theme.title())]));
-    for status in data::four_layer_lines(&app.snapshot, alias) {
+    lines.push(line(vec![span(
+        tr!(language, Key::StatusLayersHeading),
+        theme.title(),
+    )]));
+    for status in data::four_layer_lines_in(language, &app.snapshot, alias) {
         lines.push(line(vec![span(
             format!("  {}", text::one_line(&status)),
             theme.muted(),
@@ -666,7 +791,10 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
     }
     for shell in &alias.shells {
         lines.push(line(vec![
-            span(format!("Reload [{}]: ", shell_label(shell)), theme.muted()),
+            span(
+                tr!(language, Key::ReloadLabel, shell_label(shell)),
+                theme.muted(),
+            ),
             span(
                 text::one_line(&sync::reload_command(&app.root, shell)),
                 Style::default(),
@@ -674,11 +802,11 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
         ]));
     }
     lines.push(line(vec![span(
-        "Saving writes the database only. Press s to sync; reload is never automatic.",
+        tr!(language, Key::SavingNote),
         theme.warning(),
     )]));
     lines.push(line(vec![span(
-        format!("Updated: {}", alias.updated_at.to_rfc3339()),
+        tr!(language, Key::UpdatedLabel, alias.updated_at.to_rfc3339()),
         theme.muted(),
     )]));
     lines
@@ -751,14 +879,19 @@ fn editor_panes(area: Rect) -> (Rect, Rect) {
 }
 
 fn render_editor(frame: &mut Frame, area: Rect, app: &App, editor: &Editor) {
-    let focus = format!(" [field: {}]", editor.field.label());
+    let language = app.lang;
+    let focus = tr!(
+        language,
+        Key::EditorFocusTag,
+        editor.field.label_in(language)
+    );
     let title = if editor.is_dirty() {
-        format!("{} *{focus}", editor.title())
+        format!("{} *{focus}", editor.title_in(language))
     } else {
-        format!("{}{focus}", editor.title())
+        format!("{}{focus}", editor.title_in(language))
     };
     let (fields, side) = editor_panes(area);
-    let (lines, _) = editor_lines(editor, app.theme);
+    let (lines, _) = editor_lines(editor, language, app.theme);
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .block(block(&title, app.theme))
@@ -766,10 +899,10 @@ fn render_editor(frame: &mut Frame, area: Rect, app: &App, editor: &Editor) {
             .scroll((editor.scroll, 0)),
         fields,
     );
-    let info = editor_side_lines(editor, app.theme);
+    let info = editor_side_lines(editor, language, app.theme);
     frame.render_widget(
         Paragraph::new(Text::from(info))
-            .block(block("Draft checks", app.theme))
+            .block(block(tr!(language, Key::DraftChecksTitle), app.theme))
             .wrap(Wrap { trim: false }),
         side,
     );
@@ -807,16 +940,16 @@ fn field_prefix(selected: bool) -> &'static str {
     }
 }
 
-fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
+fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<'static>>, usize) {
     let mut lines = Vec::new();
     let mut selected_line = 0;
     if let Some(error) = &editor.error {
+        let label = error
+            .field
+            .map(|field| field.label_in(language))
+            .unwrap_or(tr!(language, Key::RecordFallback));
         lines.push(line(vec![span(
-            format!(
-                "! {}: {}",
-                error.field.map(Field::label).unwrap_or("record"),
-                text::one_line(&error.message)
-            ),
+            format!("! {}: {}", label, text::one_line(&error.message)),
             theme.error(),
         )]));
     }
@@ -829,7 +962,7 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
             Field::Name | Field::Executable | Field::Description | Field::WorkingDirectory => {
                 let mut spans = vec![
                     span(field_prefix(selected), theme.accent()),
-                    span(format!("{}: ", field.label()), theme.label()),
+                    span(format!("{}: ", field.label_in(language)), theme.label()),
                 ];
                 if selected {
                     spans.extend(input_spans(&editor.input, theme));
@@ -844,11 +977,12 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
             Field::TargetType => {
                 lines.push(line(vec![
                     span(field_prefix(selected), theme.accent()),
-                    span("Target type: ", theme.label()),
+                    span(tr!(language, Key::TargetTypeLabel), theme.label()),
                     span(
-                        format!(
-                            "{}  [left/right to change]",
-                            target_type_label(&editor.draft.target_type)
+                        tr!(
+                            language,
+                            Key::TargetTypeChangeHint,
+                            target_type_label_in(language, &editor.draft.target_type)
                         ),
                         Style::default(),
                     ),
@@ -858,13 +992,20 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                 lines.push(line(vec![
                     span(field_prefix(selected), theme.accent()),
                     span(
-                        format!("Fixed args ({}):", editor.draft.fixed_args.len()),
+                        tr!(
+                            language,
+                            Key::FixedArgsFieldLabel,
+                            editor.draft.fixed_args.len()
+                        ),
                         theme.label(),
                     ),
-                    span("  a add  d delete  J/K reorder  Enter edit", theme.muted()),
+                    span(tr!(language, Key::ListEditHint), theme.muted()),
                 ]));
                 if editor.draft.fixed_args.is_empty() {
-                    lines.push(line(vec![span("    (none)", theme.muted())]));
+                    lines.push(line(vec![span(
+                        tr!(language, Key::NoneEntry),
+                        theme.muted(),
+                    )]));
                 }
                 for (index, argument) in editor.draft.fixed_args.iter().enumerate() {
                     let row_selected = selected && index == editor.cursor;
@@ -874,7 +1015,7 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                         Style::default()
                     };
                     let value = if argument.is_empty() {
-                        "(empty string)".to_string()
+                        tr!(language, Key::EmptyString).to_string()
                     } else {
                         text::one_line(argument)
                     };
@@ -885,7 +1026,8 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                 }
                 if selected && editor.field == Field::FixedArgs {
                     if let Some(input) = &editor.list_input {
-                        let mut spans = vec![span("    edit: ", theme.accent())];
+                        let mut spans =
+                            vec![span(tr!(language, Key::EditListPrefix), theme.accent())];
                         spans.extend(input_spans(input, theme));
                         lines.push(line(spans));
                     }
@@ -895,8 +1037,9 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                 lines.push(line(vec![
                     span(field_prefix(selected), theme.accent()),
                     span(
-                        format!(
-                            "{} Pass user args  [Space/Enter toggle]",
+                        tr!(
+                            language,
+                            Key::PassArgsToggleLine,
                             theme.checkbox(editor.draft.pass_args)
                         ),
                         theme.label(),
@@ -907,8 +1050,8 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                 let choices = editor.shell_editor_choices();
                 lines.push(line(vec![
                     span(field_prefix(selected), theme.accent()),
-                    span("Shells:", theme.label()),
-                    span("  Space toggle", theme.muted()),
+                    span(tr!(language, Key::ShellsFieldLabel), theme.label()),
+                    span(tr!(language, Key::ShellsToggleHint), theme.muted()),
                 ]));
                 for (index, shell) in choices.iter().enumerate() {
                     let checked = editor.draft.shells.contains(shell);
@@ -916,8 +1059,8 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                     let state = editor
                         .shell_choice_states
                         .get(shell)
-                        .map(|state| state.label())
-                        .unwrap_or("[not checked]");
+                        .map(|state| state.label_in(language))
+                        .unwrap_or(tr!(language, Key::NotChecked));
                     lines.push(line(vec![
                         span(
                             format!("    {} ", theme.checkbox(checked)),
@@ -941,13 +1084,16 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                 lines.push(line(vec![
                     span(field_prefix(selected), theme.accent()),
                     span(
-                        format!("Tags ({}):", editor.draft.tags.len()),
+                        tr!(language, Key::TagsFieldLabel, editor.draft.tags.len()),
                         theme.label(),
                     ),
-                    span("  a add  d delete  J/K reorder  Enter edit", theme.muted()),
+                    span(tr!(language, Key::ListEditHint), theme.muted()),
                 ]));
                 if editor.draft.tags.is_empty() {
-                    lines.push(line(vec![span("    (none)", theme.muted())]));
+                    lines.push(line(vec![span(
+                        tr!(language, Key::NoneEntry),
+                        theme.muted(),
+                    )]));
                 }
                 for (index, tag) in editor.draft.tags.iter().enumerate() {
                     let row_selected = selected && index == editor.cursor;
@@ -965,7 +1111,8 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                 }
                 if selected && editor.field == Field::Tags {
                     if let Some(input) = &editor.list_input {
-                        let mut spans = vec![span("    edit: ", theme.accent())];
+                        let mut spans =
+                            vec![span(tr!(language, Key::EditListPrefix), theme.accent())];
                         spans.extend(input_spans(input, theme));
                         lines.push(line(spans));
                     }
@@ -975,16 +1122,20 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                 lines.push(line(vec![
                     span(field_prefix(selected), theme.accent()),
                     span(
-                        format!(
-                            "Environment ({} keys, values masked):",
+                        tr!(
+                            language,
+                            Key::EnvironmentEditorLabel,
                             editor.draft.environment.len()
                         ),
                         theme.label(),
                     ),
-                    span("  a add  d delete  Enter edit value", theme.muted()),
+                    span(tr!(language, Key::EnvironmentEditHint), theme.muted()),
                 ]));
                 if editor.draft.environment.is_empty() {
-                    lines.push(line(vec![span("    (none)", theme.muted())]));
+                    lines.push(line(vec![span(
+                        tr!(language, Key::NoneEntry),
+                        theme.muted(),
+                    )]));
                 }
                 for (index, (key, value)) in editor.draft.environment.iter().enumerate() {
                     let row_selected = selected && index == editor.cursor;
@@ -999,11 +1150,11 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                             format!(
                                 "{}={}",
                                 if key.is_empty() {
-                                    "(empty key)".to_string()
+                                    tr!(language, Key::EmptyKey).to_string()
                                 } else {
                                     text::one_line(key)
                                 },
-                                text::mask_value(value)
+                                env_masked_value(language, value)
                             ),
                             style,
                         ),
@@ -1013,9 +1164,9 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                     if let Some(input) = &editor.list_input {
                         let mut spans = vec![span(
                             if editor.list_input_stage == crate::model::ListInputStage::EnvKey {
-                                "    edit key: "
+                                tr!(language, Key::EnvEditKeyHint)
                             } else {
-                                "    edit value (visible only while editing): "
+                                tr!(language, Key::EnvEditValueHint)
                             },
                             theme.accent(),
                         )];
@@ -1027,42 +1178,33 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
             Field::PathMode => {
                 lines.push(line(vec![
                     span(field_prefix(selected), theme.accent()),
-                    span("Path mode: ", theme.label()),
+                    span(tr!(language, Key::PathModeLabel), theme.label()),
                     span(
-                        match editor.draft.path_mode {
-                            aliasmgr_core::model::PathMode::Absolute => "absolute",
-                            aliasmgr_core::model::PathMode::RelativeToWorkingDirectory => {
-                                "relative_to_working_directory"
-                            }
-                        }
-                        .to_string(),
+                        path_mode_label_in(language, &editor.draft.path_mode).to_string(),
                         Style::default(),
                     ),
-                    span("  [Space toggle]", theme.muted()),
+                    span(tr!(language, Key::PathModeToggleHint), theme.muted()),
                 ]));
             }
             Field::RestrictionMode => {
                 lines.push(line(vec![
                     span(field_prefix(selected), theme.accent()),
-                    span("Restriction: ", theme.label()),
+                    span(tr!(language, Key::RestrictionLabel), theme.label()),
                     span(
-                        match editor.draft.restriction_mode {
-                            None => "none",
-                            Some(aliasmgr_core::model::RestrictionMode::Whitelist) => "whitelist",
-                            Some(aliasmgr_core::model::RestrictionMode::Blacklist) => "blacklist",
-                        }
-                        .to_string(),
+                        restriction_mode_label_in(language, editor.draft.restriction_mode)
+                            .to_string(),
                         Style::default(),
                     ),
-                    span("  [left/right to change]", theme.muted()),
+                    span(tr!(language, Key::RestrictionChangeHint), theme.muted()),
                 ]));
             }
             Field::RestrictionPaths => {
                 lines.push(line(vec![
                     span(field_prefix(selected), theme.accent()),
                     span(
-                        format!(
-                            "Restriction paths ({}):",
+                        tr!(
+                            language,
+                            Key::RestrictionPathsLabel,
                             editor.draft.restriction_paths.len()
                         ),
                         theme.label(),
@@ -1074,7 +1216,7 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                         span(format!("    [{index}] "), theme.muted()),
                         span(
                             if path.is_empty() {
-                                "(empty)".to_string()
+                                tr!(language, Key::EmptyEntry).to_string()
                             } else {
                                 text::one_line(path)
                             },
@@ -1088,7 +1230,8 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
                 }
                 if selected && editor.field == Field::RestrictionPaths {
                     if let Some(input) = &editor.list_input {
-                        let mut spans = vec![span("    edit: ", theme.accent())];
+                        let mut spans =
+                            vec![span(tr!(language, Key::EditListPrefix), theme.accent())];
                         spans.extend(input_spans(input, theme));
                         lines.push(line(spans));
                     }
@@ -1098,84 +1241,99 @@ fn editor_lines(editor: &Editor, theme: Theme) -> (Vec<Line<'static>>, usize) {
     }
     lines.push(line(vec![span(
         if editor.advanced {
-            "F3 hide advanced fields"
+            tr!(language, Key::F3Hide)
         } else {
-            "F3 show advanced fields (working dir, env, path mode, restriction)"
+            tr!(language, Key::F3Show)
         },
         theme.muted(),
     )]));
     (lines, selected_line)
 }
 
-fn editor_side_lines(editor: &Editor, theme: Theme) -> Vec<Line<'static>> {
+fn editor_side_lines(editor: &Editor, language: Language, theme: Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    lines.push(line(vec![span("argv preview", theme.title())]));
     lines.push(line(vec![span(
-        "one element per line; | is not involved",
+        tr!(language, Key::ArgvPreviewHeading),
+        theme.title(),
+    )]));
+    lines.push(line(vec![span(
+        tr!(language, Key::ArgvPreviewHint),
         theme.muted(),
     )]));
-    match editor.draft.argv_preview(&editor.base) {
+    match editor.draft.argv_preview_in(language, &editor.base) {
         Ok(argv) => {
             for (index, value) in argv.iter().enumerate() {
                 lines.push(line(vec![
                     span(format!("{index}: "), theme.muted()),
                     if value.is_empty() {
-                        span("(empty string)", theme.warning())
+                        span(tr!(language, Key::EmptyString), theme.warning())
                     } else {
                         span(text::one_line(value), Style::default())
                     },
                 ]));
             }
         }
-        Err(error) => lines.push(line(vec![span(
-            format!(
-                "! {}: {}",
-                error.field.map(Field::label).unwrap_or("record"),
-                text::one_line(&error.message)
-            ),
-            theme.error(),
-        )])),
+        Err(error) => {
+            let label = error
+                .field
+                .map(|field| field.label_in(language))
+                .unwrap_or(tr!(language, Key::RecordFallback));
+            lines.push(line(vec![span(
+                format!("! {}: {}", label, text::one_line(&error.message)),
+                theme.error(),
+            )]));
+        }
     }
     lines.push(Line::default());
-    lines.push(line(vec![span("target semantics", theme.title())]));
     lines.push(line(vec![span(
-        target_type_semantics(&editor.draft.target_type).to_string(),
+        tr!(language, Key::TargetSemanticsHeading),
+        theme.title(),
+    )]));
+    lines.push(line(vec![span(
+        target_type_semantics_in(language, &editor.draft.target_type).to_string(),
         theme.muted(),
     )]));
     lines.push(Line::default());
-    match editor.validate_now() {
+    match editor.validate_now_in(language) {
         Ok(_) => lines.push(line(vec![span(
-            "[ok] core validate_alias accepts this draft",
+            tr!(language, Key::CoreValidateOk),
             theme.success(),
         )])),
-        Err(error) => lines.push(line(vec![span(
-            format!(
-                "! {}: {}",
-                error.field.map(Field::label).unwrap_or("record"),
-                text::one_line(&error.message)
-            ),
-            theme.error(),
-        )])),
+        Err(error) => {
+            let label = error
+                .field
+                .map(|field| field.label_in(language))
+                .unwrap_or(tr!(language, Key::RecordFallback));
+            lines.push(line(vec![span(
+                format!("! {}: {}", label, text::one_line(&error.message)),
+                theme.error(),
+            )]));
+        }
     }
     if let Some(revision) = editor.conflict_revision {
         lines.push(line(vec![span(
-            format!("! conflict: stored revision is now {revision}"),
+            tr!(language, Key::ConflictRevision, revision),
             theme.warning(),
         )]));
     }
     lines.push(Line::default());
     lines.push(line(vec![span(
-        "Ctrl+S writes the database only.",
+        tr!(language, Key::CtrlSWritesNote),
         theme.muted(),
     )]));
     lines.push(line(vec![span(
-        "Sync and reload are separate, explicit steps.",
+        tr!(language, Key::SyncReloadNote),
         theme.muted(),
     )]));
     lines
 }
 
-fn names_line(label: &str, names: &[String], theme: Theme) -> Option<Line<'static>> {
+fn names_line(
+    language: Language,
+    label: &str,
+    names: &[String],
+    theme: Theme,
+) -> Option<Line<'static>> {
     if names.is_empty() {
         return None;
     }
@@ -1186,7 +1344,7 @@ fn names_line(label: &str, names: &[String], theme: Theme) -> Option<Line<'stati
         .collect::<Vec<_>>()
         .join(", ");
     let suffix = if names.len() > 8 {
-        format!(", +{} more", names.len() - 8)
+        tr!(language, Key::NamesMore, names.len() - 8)
     } else {
         String::new()
     };
@@ -1197,15 +1355,16 @@ fn names_line(label: &str, names: &[String], theme: Theme) -> Option<Line<'stati
 }
 
 fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) {
+    let language = app.lang;
     let title = match state.phase {
-        ImportPhase::Input => "Import aliases",
-        ImportPhase::Preview if state.busy => "Import preview (working)",
-        ImportPhase::Preview => "Import preview",
-        ImportPhase::Confirming => "Importing accepted records",
-        ImportPhase::Result => "Import result",
+        ImportPhase::Input => tr!(language, Key::ImportTitleInput),
+        ImportPhase::Preview if state.busy => tr!(language, Key::ImportTitlePreviewWorking),
+        ImportPhase::Preview => tr!(language, Key::ImportTitlePreview),
+        ImportPhase::Confirming => tr!(language, Key::ImportTitleConfirming),
+        ImportPhase::Result => tr!(language, Key::ImportTitleResult),
     };
     let mut lines = Vec::new();
-    let mut path_spans = vec![span("File: ", app.theme.label())];
+    let mut path_spans = vec![span(tr!(language, Key::LabelFile), app.theme.label())];
     if state.phase == ImportPhase::Input {
         path_spans.extend(input_spans(&state.path_input, app.theme));
     } else {
@@ -1214,31 +1373,34 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
                 .path
                 .as_ref()
                 .map(|path| text::one_line(&path.display().to_string()))
-                .unwrap_or_else(|| "(none)".to_string()),
+                .unwrap_or_else(|| tr!(language, Key::NoneValue).to_string()),
             Style::default(),
         ));
     }
     lines.push(line(path_spans));
     lines.push(line(vec![
-        span("Format: ", app.theme.label()),
+        span(tr!(language, Key::LabelFormat), app.theme.label()),
         span(
             if state.path.is_some() {
-                format!("{} (extension-based)", state.format())
+                tr!(language, Key::FormatExtension, state.format())
             } else {
-                ".toml => TOML, anything else => JSON".to_string()
+                tr!(language, Key::FormatHint).to_string()
             },
             Style::default(),
         ),
     ]));
     lines.push(line(vec![
-        span("Conflict strategy: ", app.theme.label()),
-        span(strategy_label(state.strategy).to_string(), Style::default()),
-        span("  (c changes)", app.theme.muted()),
+        span(tr!(language, Key::LabelConflictStrategy), app.theme.label()),
+        span(
+            strategy_label_in(language, state.strategy).to_string(),
+            Style::default(),
+        ),
+        span(tr!(language, Key::StrategyHint), app.theme.muted()),
     ]));
     if state.busy {
         lines.push(Line::default());
         lines.push(line(vec![span(
-            "Reading and validating in the background; nothing is written during preview.",
+            tr!(language, Key::ImportBusyHint),
             app.theme.warning(),
         )]));
     }
@@ -1252,8 +1414,9 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
     if let Some(report) = &state.report {
         lines.push(Line::default());
         lines.push(line(vec![span(
-            format!(
-                "imported={} skipped={} unsupported={} warnings={}",
+            tr!(
+                language,
+                Key::ReportCounts,
                 report.imported.len(),
                 report.skipped.len(),
                 report.unsupported.len(),
@@ -1262,16 +1425,19 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
             app.theme.title(),
         )]));
         for (label, names) in [
-            ("Imported", &report.imported),
-            ("Skipped", &report.skipped),
-            ("Unsupported", &report.unsupported),
+            (tr!(language, Key::LabelImported), &report.imported),
+            (tr!(language, Key::LabelSkipped), &report.skipped),
+            (tr!(language, Key::LabelUnsupported), &report.unsupported),
         ] {
-            if let Some(value) = names_line(label, names, app.theme) {
+            if let Some(value) = names_line(language, label, names, app.theme) {
                 lines.push(value);
             }
         }
         if !report.warnings.is_empty() {
-            lines.push(line(vec![span("Warnings:", app.theme.warning())]));
+            lines.push(line(vec![span(
+                tr!(language, Key::LabelWarnings),
+                app.theme.warning(),
+            )]));
             for warning in &report.warnings {
                 lines.push(line(vec![
                     span("  ! ", app.theme.warning()),
@@ -1283,28 +1449,28 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
             ImportPhase::Preview if !state.busy => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
-                    "Preview only: the database has not been changed. y imports the accepted records atomically.",
+                    tr!(language, Key::ImportPreviewOnlyHint),
                     app.theme.warning(),
                 )]));
             }
             ImportPhase::Preview => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
-                    "Refreshing the read-only preview...",
+                    tr!(language, Key::ImportRefreshingHint),
                     app.theme.warning(),
                 )]));
             }
             ImportPhase::Confirming => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
-                    "Importing accepted records in one transaction...",
+                    tr!(language, Key::ImportConfirmingHint),
                     app.theme.warning(),
                 )]));
             }
             ImportPhase::Result => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
-                    "Import committed in one transaction. Esc returns to the alias list.",
+                    tr!(language, Key::ImportCommittedHint),
                     app.theme.success(),
                 )]));
             }
@@ -1313,7 +1479,7 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
     } else if state.phase == ImportPhase::Input {
         lines.push(Line::default());
         lines.push(line(vec![span(
-            "Enter previews imports/skips/warnings without writing. Esc cancels.",
+            tr!(language, Key::ImportInputHint),
             app.theme.muted(),
         )]));
     }
@@ -1327,13 +1493,14 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
 }
 
 fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) {
+    let language = app.lang;
     let title = match state.phase {
-        ExportPhase::Input => "Export aliases",
-        ExportPhase::ConfirmOverwrite => "Export: overwrite?",
-        ExportPhase::Result => "Export result",
+        ExportPhase::Input => tr!(language, Key::ExportTitleInput),
+        ExportPhase::ConfirmOverwrite => tr!(language, Key::ExportTitleOverwrite),
+        ExportPhase::Result => tr!(language, Key::ExportTitleResult),
     };
     let mut lines = Vec::new();
-    let mut path_spans = vec![span("File: ", app.theme.label())];
+    let mut path_spans = vec![span(tr!(language, Key::LabelFile), app.theme.label())];
     if state.phase == ExportPhase::Input {
         path_spans.extend(input_spans(&state.path_input, app.theme));
     } else {
@@ -1342,40 +1509,37 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
                 .path
                 .as_ref()
                 .map(|path| text::one_line(&path.display().to_string()))
-                .unwrap_or_else(|| "(none)".to_string()),
+                .unwrap_or_else(|| tr!(language, Key::NoneValue).to_string()),
             Style::default(),
         ));
     }
     lines.push(line(path_spans));
     lines.push(line(vec![
-        span("Format: ", app.theme.label()),
+        span(tr!(language, Key::LabelFormat), app.theme.label()),
         span(
             if state.path.is_some() {
-                format!("{} (extension-based)", state.format())
+                tr!(language, Key::FormatExtension, state.format())
             } else {
-                ".toml => TOML, anything else => JSON".to_string()
+                tr!(language, Key::FormatHint).to_string()
             },
             Style::default(),
         ),
     ]));
     lines.push(line(vec![
-        span("Scope: ", app.theme.label()),
+        span(tr!(language, Key::LabelScope), app.theme.label()),
         span(
-            format!(
-                "all aliases in the shared database ({} loaded)",
-                app.snapshot.aliases.len()
-            ),
+            tr!(language, Key::ExportScopeAll, app.snapshot.aliases.len()),
             Style::default(),
         ),
     ]));
     lines.push(line(vec![span(
-        "Sensitive environment variables are omitted by core; values are never shown.",
+        tr!(language, Key::ExportSensitiveHint),
         app.theme.muted(),
     )]));
     if state.busy {
         lines.push(Line::default());
         lines.push(line(vec![span(
-            "Exporting in the background...",
+            tr!(language, Key::ExportBusyHint),
             app.theme.warning(),
         )]));
     }
@@ -1394,14 +1558,14 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
             ExportPhase::Input => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
-                    "Enter exports after confirmation if the file exists. Esc cancels.",
+                    tr!(language, Key::ExportInputHint),
                     app.theme.muted(),
                 )]));
             }
             ExportPhase::ConfirmOverwrite => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
-                    "The target file already exists. y overwrites it, n/Esc returns to the path.",
+                    tr!(language, Key::ExportOverwriteHint),
                     app.theme.warning(),
                 )]));
             }
@@ -1409,8 +1573,9 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
                 if let Some(summary) = &state.summary {
                     lines.push(Line::default());
                     lines.push(line(vec![span(
-                        format!(
-                            "Exported {} alias(es) as {} to {}.",
+                        tr!(
+                            language,
+                            Key::ExportResult,
                             summary.count,
                             summary.format,
                             text::one_line(&summary.path.display().to_string())
@@ -1418,7 +1583,7 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
                         app.theme.success(),
                     )]));
                     lines.push(line(vec![span(
-                        "Esc returns to the alias list.",
+                        tr!(language, Key::EscReturnsHint),
                         app.theme.muted(),
                     )]));
                 }
@@ -1435,36 +1600,37 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
 }
 
 fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsState) {
-    let title = format!("Settings [field: {}]", state.field.label());
+    let language = app.lang;
+    let title = tr!(language, Key::SettingsTitle, state.field.label_in(language));
     let mut lines = vec![
         line(vec![
-            span("Config dir: ", app.theme.label()),
+            span(tr!(language, Key::SettingsConfigDir), app.theme.label()),
             span(
                 text::one_line(&state.config_dir.display().to_string()),
                 Style::default(),
             ),
-            span("  (fixed at startup)", app.theme.muted()),
+            span(
+                tr!(language, Key::SettingsFixedAtStartup),
+                app.theme.muted(),
+            ),
         ]),
         line(vec![span(
-            "Change the config root only by restarting with ALIASMGR_CONFIG_DIR or --config-dir.",
+            tr!(language, Key::SettingsConfigRootHint),
             app.theme.muted(),
         )]),
         line(vec![span(
-            "These settings are shared with the CLI and GUI; config.toml is the only file written.",
+            tr!(language, Key::SettingsSharedHint),
             app.theme.muted(),
         )]),
         Line::default(),
     ];
     if let Some(error) = &state.error {
+        let label = error
+            .field
+            .map(|field| field.label_in(language))
+            .unwrap_or_else(|| tr!(language, Key::ConfigToml).to_string());
         lines.push(line(vec![span(
-            format!(
-                "! {}: {}",
-                error
-                    .field
-                    .map(SettingsField::label)
-                    .unwrap_or("config.toml"),
-                text::one_line(&error.message)
-            ),
+            format!("! {}: {}", label, text::one_line(&error.message)),
             app.theme.error(),
         )]));
         lines.push(Line::default());
@@ -1473,13 +1639,13 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsSta
         let selected = state.field == field;
         let mut spans = vec![
             span(if selected { "> " } else { "  " }, app.theme.accent()),
-            span(format!("{}: ", field.label()), app.theme.label()),
+            span(format!("{}: ", field.label_in(language)), app.theme.label()),
         ];
         if selected && field.is_text() {
             spans.extend(input_spans(&state.input, app.theme));
         } else {
             spans.push(span(
-                text::one_line(&state.draft.display(field)),
+                text::one_line(&state.draft.display_in(language, field)),
                 if selected {
                     app.theme.selected()
                 } else {
@@ -1490,31 +1656,20 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsSta
         lines.push(line(spans));
     }
     lines.push(Line::default());
-    lines.push(line(vec![span("Effects", app.theme.title())]));
     lines.push(line(vec![span(
-        "  backups.rc_keep/generated_keep/db_keep and logs.keep_files apply to future rotations.",
-        app.theme.muted(),
+        tr!(language, Key::SettingsEffectsHeading),
+        app.theme.title(),
     )]));
-    lines.push(line(vec![span(
-        "  runtime.default_shell is saved to shared config but is not currently consumed by the CLI or this TUI.",
-        app.theme.muted(),
-    )]));
-    lines.push(line(vec![span(
-        "  runtime.language is the shared language mode (default en; CLI help and messages use it); this TUI interface is not localized yet.",
-        app.theme.muted(),
-    )]));
-    lines.push(line(vec![span(
-        "  allow_relative_paths is a shared config switch; the TUI does not gate its own input on it.",
-        app.theme.muted(),
-    )]));
-    lines.push(line(vec![span(
-        "  runtime.auto_sync runs one background sync after each successful TUI write; s remains the manual retry.",
-        app.theme.muted(),
-    )]));
-    lines.push(line(vec![span(
-        "  Shell integration panel: enabled intent, detection, loader status/path, path overrides, preview + apply.",
-        app.theme.muted(),
-    )]));
+    for effect in [
+        Key::EffectBackups,
+        Key::EffectDefaultShell,
+        Key::EffectLanguage,
+        Key::EffectAllowRelative,
+        Key::EffectAutoSync,
+        Key::EffectShellPanel,
+    ] {
+        lines.push(line(vec![span(effect.text(language), app.theme.muted())]));
+    }
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .block(block(&title, app.theme))
@@ -1523,10 +1678,10 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsSta
     );
 }
 
-fn preview_lines(state: &PreviewState, theme: Theme) -> Vec<Line<'static>> {
+fn preview_lines(language: Language, state: &PreviewState, theme: Theme) -> Vec<Line<'static>> {
     if let Some(error) = &state.error {
         vec![line(vec![span(
-            format!("! preview unavailable: {}", text::one_line(error)),
+            tr!(language, Key::PreviewUnavailable, text::one_line(error)),
             theme.error(),
         )])]
     } else {
@@ -1539,27 +1694,29 @@ fn preview_lines(state: &PreviewState, theme: Theme) -> Vec<Line<'static>> {
 }
 
 fn render_preview(frame: &mut Frame, area: Rect, app: &App, state: &PreviewState) {
+    let language = app.lang;
     let shell = state.shell().map(shell_label).unwrap_or("-");
     let rows = app.preview_rows;
     let first_row = (state.scroll as usize + 1).min(rows);
     let last_row = (state.scroll as usize + app.preview_height).min(rows);
     let position = if rows == 0 {
-        "rows 0/0".to_string()
+        tr!(language, Key::RowsZero).to_string()
     } else {
-        format!("rows {first_row}-{last_row}/{rows}")
+        tr!(language, Key::RowsRange, first_row, last_row, rows)
     };
     // Keep the mode and row labels before the (possibly long) alias name so a
     // narrow title can never hide which preview mode is active.
     let name = text::truncate_display(&state.alias.name, 24, app.theme.ascii);
-    let title = format!(
-        "Preview [{}] {}  {}  {}  (env masked)",
+    let title = tr!(
+        language,
+        Key::PreviewTitle,
         shell,
-        state.mode.label(),
+        state.mode.label_in(language),
         position,
         name
     );
     frame.render_widget(
-        Paragraph::new(Text::from(preview_lines(state, app.theme)))
+        Paragraph::new(Text::from(preview_lines(language, state, app.theme)))
             .block(block(&title, app.theme))
             .wrap(Wrap { trim: false })
             .scroll((state.scroll, 0)),
@@ -1567,24 +1724,27 @@ fn render_preview(frame: &mut Frame, area: Rect, app: &App, state: &PreviewState
     );
 }
 
-fn doctor_lines(state: &DoctorState, theme: Theme) -> Vec<Line<'static>> {
+fn doctor_lines(language: Language, state: &DoctorState, theme: Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if state.busy {
         lines.push(line(vec![span(
-            "Scanning read-only diagnostics...",
+            tr!(language, Key::DoctorScanning),
             theme.muted(),
         )]));
     }
     if let Some(error) = &state.error {
         lines.push(line(vec![span(
-            format!("! doctor failed: {}", text::one_line(error)),
+            tr!(language, Key::DoctorFailed, text::one_line(error)),
             theme.error(),
         )]));
     }
     if !state.busy && state.findings.is_empty() && state.error.is_none() {
-        lines.push(line(vec![span("No findings.", theme.success())]));
         lines.push(line(vec![span(
-            "Press r to rescan, s to sync, Esc to go back.",
+            tr!(language, Key::DoctorNoFindings),
+            theme.success(),
+        )]));
+        lines.push(line(vec![span(
+            tr!(language, Key::DoctorNoFindingsHint),
             theme.muted(),
         )]));
     }
@@ -1603,7 +1763,7 @@ fn doctor_lines(state: &DoctorState, theme: Theme) -> Vec<Line<'static>> {
             spans.push(span(format!("{}: ", shell_label(shell)), theme.label()));
         }
         spans.push(span(
-            text::one_line(&finding.message),
+            text::one_line(&i18n::doctor_message(language, finding)),
             if selected {
                 theme.selected()
             } else {
@@ -1612,15 +1772,15 @@ fn doctor_lines(state: &DoctorState, theme: Theme) -> Vec<Line<'static>> {
         ));
         spans.push(span(format!("  ({})", finding.code), theme.muted()));
         lines.push(line(spans));
-        if let Some(action) = &finding.action {
+        if let Some(action) = i18n::doctor_action(language, finding) {
             lines.push(line(vec![span(
-                format!("      action: {}", text::one_line(action)),
+                tr!(language, Key::DoctorActionPrefix, text::one_line(&action)),
                 theme.success(),
             )]));
         }
         if let Some(detail) = &finding.detail {
             lines.push(line(vec![span(
-                format!("      detail: {}", text::one_line(detail)),
+                tr!(language, Key::DoctorDetailPrefix, text::one_line(detail)),
                 theme.muted(),
             )]));
         }
@@ -1630,6 +1790,7 @@ fn doctor_lines(state: &DoctorState, theme: Theme) -> Vec<Line<'static>> {
 }
 
 fn render_doctor(frame: &mut Frame, area: Rect, app: &App, state: &DoctorState) {
+    let language = app.lang;
     let position = if state.findings.is_empty() {
         "0/0".to_string()
     } else {
@@ -1639,16 +1800,19 @@ fn render_doctor(frame: &mut Frame, area: Rect, app: &App, state: &DoctorState) 
     let first_row = (state.scroll as usize + 1).min(rows);
     let last_row = (state.scroll as usize + app.doctor_height).min(rows);
     let range = if rows == 0 {
-        "rows 0/0".to_string()
+        tr!(language, Key::RowsZero).to_string()
     } else {
-        format!("rows {first_row}-{last_row}/{rows}")
+        tr!(language, Key::RowsRange, first_row, last_row, rows)
     };
-    let title = format!(
-        "Doctor ({} findings) sel {position}  {range}",
-        state.findings.len()
+    let title = tr!(
+        language,
+        Key::DoctorTitle,
+        state.findings.len(),
+        position,
+        range
     );
     frame.render_widget(
-        Paragraph::new(Text::from(doctor_lines(state, app.theme)))
+        Paragraph::new(Text::from(doctor_lines(language, state, app.theme)))
             .block(block(&title, app.theme))
             .wrap(Wrap { trim: false })
             .scroll((state.scroll, 0)),
@@ -1674,13 +1838,20 @@ fn render_scroll(frame: &mut Frame, area: Rect, app: &App, state: &ScrollState, 
 }
 
 fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncReportState) {
-    let title = format!(
-        "{} (revision {})",
-        match &state.auto {
-            Some(reason) => format!("Auto-sync results after {reason}"),
-            None if state.retry => "Sync retry results".to_string(),
-            None => "Sync results".to_string(),
-        },
+    let language = app.lang;
+    let heading = match &state.auto {
+        Some(reason) => tr!(
+            language,
+            Key::SyncAutoTitle,
+            i18n::reason_label(language, reason)
+        ),
+        None if state.retry => tr!(language, Key::SyncRetryTitle).to_string(),
+        None => tr!(language, Key::SyncResultsTitle).to_string(),
+    };
+    let title = tr!(
+        language,
+        Key::SyncTitleRevision,
+        heading,
         state.run.revision
     );
     let mut lines = Vec::new();
@@ -1691,34 +1862,42 @@ fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncRepo
             ShellStatus::Stale => ("[warn]", app.theme.warning()),
             ShellStatus::LoaderMissing | ShellStatus::Unknown => ("[warn]", app.theme.warning()),
         };
+        let status_key = match result.status {
+            ShellStatus::Ok => Key::SyncStatusOk,
+            ShellStatus::Failed => Key::SyncStatusFailed,
+            ShellStatus::Stale => Key::SyncStatusStale,
+            ShellStatus::LoaderMissing => Key::SyncStatusLoaderMissing,
+            ShellStatus::Unknown => Key::SyncStatusUnknown,
+        };
         lines.push(line(vec![
             span(format!("{marker} "), style),
             span(
-                format!("{}: {:?}", shell_label(&result.shell), result.status),
+                format!(
+                    "{}: {}",
+                    shell_label(&result.shell),
+                    status_key.text(language)
+                ),
                 style,
             ),
         ]));
         lines.push(line(vec![
-            span("  generated: ", app.theme.label()),
+            span(tr!(language, Key::SyncGeneratedLabel), app.theme.label()),
             span(
                 result.generated_path.display().to_string(),
                 Style::default(),
             ),
         ]));
         lines.push(line(vec![
-            span("  loader: ", app.theme.label()),
+            span(tr!(language, Key::SyncLoaderLabel), app.theme.label()),
             span(
                 if result.loader_installed {
-                    "installed".to_string()
+                    tr!(language, Key::SyncLoaderInstalled).to_string()
                 } else {
-                    format!(
-                        "not installed{}",
-                        result
-                            .loader_error_code
-                            .as_deref()
-                            .map(|code| format!(" ({code})"))
-                            .unwrap_or_default()
-                    )
+                    let mut message = tr!(language, Key::SyncLoaderNotInstalled).to_string();
+                    if let Some(code) = result.loader_error_code.as_deref() {
+                        message.push_str(&tr!(language, Key::SyncLoaderCode, code));
+                    }
+                    message
                 },
                 app.theme.muted(),
             ),
@@ -1727,7 +1906,7 @@ fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncRepo
             lines.push(line(vec![span(format!("  ! {error}"), app.theme.error())]));
         }
         lines.push(line(vec![
-            span("  reload: ", app.theme.label()),
+            span(tr!(language, Key::SyncReloadLabel), app.theme.label()),
             span(
                 text::one_line(&sync::reload_command(&app.root, &result.shell)),
                 Style::default(),
@@ -1736,7 +1915,7 @@ fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncRepo
         lines.push(Line::default());
     }
     lines.push(line(vec![span(
-        "Reload is NOT executed automatically. Run the command above in this terminal.",
+        tr!(language, Key::ReloadNotExecuted),
         app.theme.warning(),
     )]));
     frame.render_widget(
@@ -1748,8 +1927,13 @@ fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncRepo
     );
 }
 
+fn footer_line_count(app: &App, width: usize) -> usize {
+    keybar::render_groups(app.theme, &footer_groups(app), width, 2).len()
+}
+
 fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let keys = footer_key_lines(app, area.width as usize);
+    let language = app.lang;
+    let keys = keybar::render_groups(app.theme, &footer_groups(app), area.width as usize, 2);
     let (prefix, style) = match app.status.kind {
         StatusKind::Info => ("[info]", app.theme.muted()),
         StatusKind::Success => ("[ok]", app.theme.success()),
@@ -1757,17 +1941,12 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
         StatusKind::Error => ("[error]", app.theme.error()),
     };
     let width = area.width as usize;
-    let status = format!(
-        "{prefix} {}{}",
-        text::one_line(&app.status.text),
-        app.busy_label()
-            .map(|busy| format!("  |  busy: {busy}"))
-            .unwrap_or_default()
-    );
-    let mut lines = keys
-        .into_iter()
-        .map(|line_text| line(vec![span(line_text, app.theme.muted())]))
-        .collect::<Vec<_>>();
+    let busy = app
+        .busy_label()
+        .map(|busy| format!("  |  {}", tr!(language, Key::BusyPrefix, busy)))
+        .unwrap_or_default();
+    let status = format!("{prefix} {}{busy}", text::one_line(&app.status.text),);
+    let mut lines = keys;
     lines.push(line(vec![span(
         text::truncate_display(&status, width, app.theme.ascii),
         style,
@@ -1775,118 +1954,346 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
-/// Wraps whole key tokens (never characters) into at most two lines so a
-/// narrow footer never shows a truncated action such as `d ...`. Tokens are
-/// already in priority order; anything that cannot fit is dropped whole.
-fn footer_key_lines(app: &App, width: usize) -> Vec<String> {
-    let raw = footer_keys(app);
-    let tokens = raw
-        .split("  ")
-        .filter(|token| !token.is_empty())
-        .collect::<Vec<_>>();
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for token in tokens {
-        if lines.len() >= 2 {
-            break;
-        }
-        let candidate = if current.is_empty() {
-            token.to_string()
-        } else {
-            format!("{current}  {token}")
-        };
-        if text::display_width(&candidate) <= width || current.is_empty() {
-            current = candidate;
-        } else {
-            lines.push(current);
-            current = token.to_string();
-        }
-    }
-    if lines.len() < 2 && !current.is_empty() {
-        lines.push(current);
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
+fn hint(language: Language, key: &str, label: Key) -> Hint {
+    Hint::new(key, label.text(language))
 }
 
-fn footer_keys(app: &App) -> String {
+fn note(language: Language, label: Key) -> Hint {
+    Hint::note(label.text(language))
+}
+
+fn key_group(priority: u8, hints: Vec<Hint>) -> Group {
+    Group::new(priority, hints)
+}
+
+/// Logical key groups for the current context. Higher-priority groups survive
+/// when the footer has to drop whole groups on a narrow terminal; the
+/// destructive delete hint always carries `(!)` text.
+fn footer_groups(app: &App) -> Vec<Group> {
+    let language = app.lang;
     if let Some(modal) = &app.modal {
         return match modal {
-            Modal::ConfirmDelete { .. } => "y confirm delete   n/Esc cancel".to_string(),
-            Modal::ConfirmQuit => "y discard and quit   n/Esc keep editing".to_string(),
-            Modal::ConfirmDiscard => "y discard   n/Esc keep editing".to_string(),
-            Modal::Rename { .. } => "type a new name   Enter rename   Esc cancel".to_string(),
-            Modal::Deleted { .. } => "d/Esc discard draft   r recreate alias".to_string(),
-            Modal::TagFilter { .. } => {
-                "j/k move   Space toggle   c clear   Enter apply   Esc cancel".to_string()
-            }
-            Modal::Conflict { .. } => {
-                "r reload latest   d discard draft   o overwrite (explicit)   Esc keep draft"
-                    .to_string()
-            }
-            Modal::ShellNotice { .. } => {
-                "j/k move   Enter re-enable/setup   i ignore session   d disable/dismiss   Esc close"
-                    .to_string()
-            }
-            Modal::ShellPreflight { .. } => {
-                "e enable/setup   Esc keep draft (not saved)".to_string()
-            }
-            Modal::Message { .. } => "Enter/Esc close".to_string(),
+            Modal::ConfirmDelete { .. } => vec![key_group(
+                100,
+                vec![
+                    hint(language, "y", Key::KeyConfirmDeleteLabel).destructive(),
+                    hint(language, "n/Esc", Key::KeyCancel),
+                ],
+            )],
+            Modal::ConfirmQuit => vec![key_group(
+                100,
+                vec![
+                    hint(language, "y", Key::KeyDiscardAndQuit),
+                    hint(language, "n/Esc", Key::KeyKeepEditing),
+                ],
+            )],
+            Modal::ConfirmDiscard => vec![key_group(
+                100,
+                vec![
+                    hint(language, "y", Key::KeyDiscard),
+                    hint(language, "n/Esc", Key::KeyKeepEditing),
+                ],
+            )],
+            Modal::Rename { .. } => vec![key_group(
+                100,
+                vec![
+                    note(language, Key::KeyTypeNewName),
+                    hint(language, "Enter", Key::KeyRenameAction),
+                    hint(language, "Esc", Key::KeyCancel),
+                ],
+            )],
+            Modal::Deleted { .. } => vec![key_group(
+                100,
+                vec![
+                    hint(language, "d/Esc", Key::KeyDiscardDraft),
+                    hint(language, "r", Key::KeyRecreate),
+                ],
+            )],
+            Modal::TagFilter { .. } => vec![key_group(
+                100,
+                vec![
+                    hint(language, "j/k", Key::KeyMove),
+                    hint(language, "Space", Key::KeyToggle),
+                    hint(language, "c", Key::KeyClear),
+                    hint(language, "Enter", Key::KeyApply),
+                    hint(language, "Esc", Key::KeyCancel),
+                ],
+            )],
+            Modal::Conflict { .. } => vec![key_group(
+                100,
+                vec![
+                    hint(language, "r", Key::KeyReloadLatest),
+                    hint(language, "d", Key::KeyDiscardDraft),
+                    hint(language, "o", Key::KeyOverwriteExplicit),
+                    hint(language, "Esc", Key::KeyKeepDraft),
+                ],
+            )],
+            Modal::ShellNotice { .. } => vec![key_group(
+                100,
+                vec![
+                    hint(language, "j/k", Key::KeyMove),
+                    hint(language, "Enter", Key::KeyReenableSetup),
+                    hint(language, "i", Key::KeyIgnoreSession),
+                    hint(language, "d", Key::KeyDisableDismiss),
+                    hint(language, "Esc", Key::KeyClose),
+                ],
+            )],
+            Modal::ShellPreflight { .. } => vec![key_group(
+                100,
+                vec![
+                    hint(language, "e", Key::KeyEnableSetup),
+                    hint(language, "Esc", Key::KeyKeepDraftNotSaved),
+                ],
+            )],
+            Modal::Message { .. } => vec![key_group(
+                100,
+                vec![hint(language, "Enter/Esc", Key::KeyCloseModal)],
+            )],
         };
     }
     match &app.screen {
-        Screen::Browse if app.filter.active => {
-            "type to search   Up/Down move   Enter apply   Esc clear".to_string()
-        }
-        Screen::Browse => {
-            "Up/Down move  Enter detail  q quit  / search  n new  e edit  r rename  Space on/off  d delete  s sync  p preview  D doctor  I import  X export  S settings  ? help  R refresh".to_string()
-        }
-        Screen::Editor(_) => {
-            "Tab field  Ctrl+S save  Esc cancel  Up/Down select  a add  d delete  J/K reorder  Enter edit  Space toggle  F3 advanced".to_string()
-        }
-        Screen::Preview(_) => {
-            "f mode  j/k scroll  PgUp/PgDn  Home/End  Tab/[ ] shell  Esc back  q quit"
-                .to_string()
-        }
-        Screen::Doctor(_) => {
-            "j/k move  PgUp/PgDn  Home/End  s sync  r rescan  Esc back  q quit".to_string()
-        }
-        Screen::Help(_) => "j/k scroll  PgUp/PgDn  Home/End  Esc back  q quit".to_string(),
-        Screen::SyncReport(_) => {
-            "j/k scroll  PgUp/PgDn  r retry failed  Esc back  q quit".to_string()
-        }
-        Screen::Import(state) if state.busy => match state.phase {
-            ImportPhase::Confirming => "import in progress...".to_string(),
-            _ => "preview in progress...".to_string(),
-        },
+        Screen::Browse if app.filter.active => vec![key_group(
+            100,
+            vec![
+                hint(language, "type", Key::KeyTypeToSearch),
+                hint(language, "Up/Down", Key::KeyMove),
+                hint(language, "Enter", Key::KeyApply),
+                hint(language, "Esc", Key::KeyClear),
+            ],
+        )],
+        Screen::Browse => vec![
+            key_group(
+                100,
+                vec![
+                    hint(language, "Up/Down", Key::KeyMove),
+                    hint(language, "Enter", Key::KeyDetail),
+                    hint(language, "/", Key::KeySearch),
+                ],
+            ),
+            key_group(
+                98,
+                vec![
+                    hint(language, "n", Key::KeyNew),
+                    hint(language, "e", Key::KeyEdit),
+                    hint(language, "r", Key::KeyRename),
+                    hint(language, "Space", Key::KeyOnOff),
+                    hint(language, "d", Key::KeyDeleteDestructive).destructive(),
+                ],
+            ),
+            key_group(
+                92,
+                vec![
+                    hint(language, "s", Key::KeySync),
+                    hint(language, "p", Key::KeyPreview),
+                    hint(language, "D", Key::KeyDoctor),
+                ],
+            ),
+            key_group(
+                70,
+                vec![
+                    hint(language, "I", Key::KeyImport),
+                    hint(language, "X", Key::KeyExport),
+                    hint(language, "S", Key::KeySettings),
+                    hint(language, "R", Key::KeyRefresh),
+                ],
+            ),
+            key_group(
+                99,
+                vec![
+                    hint(language, "?", Key::KeyHelp),
+                    hint(language, "L", Key::KeyLanguage),
+                    hint(language, "q", Key::KeyQuit),
+                ],
+            ),
+        ],
+        Screen::Editor(_) => vec![
+            key_group(
+                100,
+                vec![
+                    hint(language, "Tab", Key::KeyField),
+                    hint(language, "Ctrl+S", Key::KeySave),
+                    hint(language, "Esc", Key::KeyCancel),
+                ],
+            ),
+            key_group(
+                95,
+                vec![
+                    hint(language, "Up/Down", Key::KeySelect),
+                    hint(language, "Enter", Key::KeyEdit),
+                    hint(language, "Space", Key::KeyToggle),
+                    hint(language, "a", Key::KeyAdd),
+                    hint(language, "d", Key::KeyDelete),
+                    hint(language, "J/K", Key::KeyReorder),
+                ],
+            ),
+            key_group(85, vec![hint(language, "F3", Key::KeyAdvanced)]),
+        ],
+        Screen::Preview(_) => vec![
+            key_group(
+                100,
+                vec![
+                    hint(language, "j/k", Key::KeyScroll),
+                    hint(language, "PgUp/PgDn", Key::KeyPage),
+                    hint(language, "Home/End", Key::KeyEnds),
+                ],
+            ),
+            key_group(
+                95,
+                vec![
+                    hint(language, "f", Key::KeyMode),
+                    hint(language, "Tab/[ ]", Key::KeyShell),
+                ],
+            ),
+            key_group(
+                90,
+                vec![
+                    hint(language, "Esc", Key::KeyBack),
+                    hint(language, "q", Key::KeyQuit),
+                ],
+            ),
+        ],
+        Screen::Doctor(_) => vec![
+            key_group(
+                100,
+                vec![
+                    hint(language, "j/k", Key::KeyMove),
+                    hint(language, "PgUp/PgDn", Key::KeyPage),
+                    hint(language, "Home/End", Key::KeyEnds),
+                ],
+            ),
+            key_group(
+                95,
+                vec![
+                    hint(language, "s", Key::KeySync),
+                    hint(language, "r", Key::KeyRescan),
+                ],
+            ),
+            key_group(
+                90,
+                vec![
+                    hint(language, "Esc", Key::KeyBack),
+                    hint(language, "q", Key::KeyQuit),
+                ],
+            ),
+        ],
+        Screen::Help(_) => vec![
+            key_group(
+                100,
+                vec![
+                    hint(language, "j/k", Key::KeyScroll),
+                    hint(language, "PgUp/PgDn", Key::KeyPage),
+                    hint(language, "Home/End", Key::KeyEnds),
+                ],
+            ),
+            key_group(
+                90,
+                vec![
+                    hint(language, "Esc", Key::KeyBack),
+                    hint(language, "q", Key::KeyQuit),
+                ],
+            ),
+        ],
+        Screen::SyncReport(_) => vec![
+            key_group(
+                100,
+                vec![
+                    hint(language, "j/k", Key::KeyScroll),
+                    hint(language, "PgUp/PgDn", Key::KeyPage),
+                ],
+            ),
+            key_group(95, vec![hint(language, "r", Key::KeyRetryFailed)]),
+            key_group(
+                90,
+                vec![
+                    hint(language, "Esc", Key::KeyBack),
+                    hint(language, "q", Key::KeyQuit),
+                ],
+            ),
+        ],
+        Screen::Import(state) if state.busy => vec![key_group(
+            100,
+            vec![note(
+                language,
+                if state.phase == ImportPhase::Confirming {
+                    Key::FooterImportConfirmBusyNote
+                } else {
+                    Key::FooterImportBusyNote
+                },
+            )],
+        )],
         Screen::Import(state) => match state.phase {
-            ImportPhase::Input => "type a file path   Enter preview   Esc cancel".to_string(),
-            ImportPhase::Preview => {
-                "y import   c conflict strategy   j/k scroll   Esc cancel".to_string()
-            }
-            ImportPhase::Confirming => "import in progress...".to_string(),
-            ImportPhase::Result => "j/k scroll   Esc back".to_string(),
+            ImportPhase::Input => vec![key_group(
+                100,
+                vec![
+                    hint(language, "type", Key::KeyAFilePath),
+                    hint(language, "Enter", Key::KeyEnterPreview),
+                    hint(language, "Esc", Key::KeyCancel),
+                ],
+            )],
+            ImportPhase::Preview => vec![
+                key_group(
+                    100,
+                    vec![
+                        hint(language, "y", Key::KeyImport),
+                        hint(language, "c", Key::KeyConflictStrategy),
+                    ],
+                ),
+                key_group(95, vec![hint(language, "j/k", Key::KeyScroll)]),
+                key_group(90, vec![hint(language, "Esc", Key::KeyCancel)]),
+            ],
+            ImportPhase::Confirming => vec![key_group(
+                100,
+                vec![note(language, Key::FooterImportConfirmBusyNote)],
+            )],
+            ImportPhase::Result => vec![
+                key_group(100, vec![hint(language, "j/k", Key::KeyScroll)]),
+                key_group(95, vec![hint(language, "Esc", Key::KeyBack)]),
+            ],
         },
-        Screen::Export(state) if state.busy => "export in progress...".to_string(),
+        Screen::Export(state) if state.busy => vec![key_group(
+            100,
+            vec![note(language, Key::FooterExportBusyNote)],
+        )],
         Screen::Export(state) => match state.phase {
-            ExportPhase::Input => "type a file path   Enter export   Esc cancel".to_string(),
-            ExportPhase::ConfirmOverwrite => "y overwrite   n/Esc back".to_string(),
-            ExportPhase::Result => "j/k scroll   Esc back".to_string(),
+            ExportPhase::Input => vec![key_group(
+                100,
+                vec![
+                    hint(language, "type", Key::KeyAFilePath),
+                    hint(language, "Enter", Key::KeyEnterExport),
+                    hint(language, "Esc", Key::KeyCancel),
+                ],
+            )],
+            ExportPhase::ConfirmOverwrite => vec![key_group(
+                100,
+                vec![
+                    hint(language, "y", Key::KeyOverwrite),
+                    hint(language, "n/Esc", Key::KeyBack),
+                ],
+            )],
+            ExportPhase::Result => vec![
+                key_group(100, vec![hint(language, "j/k", Key::KeyScroll)]),
+                key_group(95, vec![hint(language, "Esc", Key::KeyBack)]),
+            ],
         },
-        Screen::Settings(_) => {
-            "Tab field  Left/Right or Space toggle  Enter opens shell panel  Ctrl+S save  Esc cancel"
-                .to_string()
-        }
-        Screen::ShellSetup(state) => {
-            if state.origin() == crate::shell_setup_ui::SetupOrigin::Doctor {
-                "j/k move  Space enable  Enter preview/apply  r rescan  q quit".to_string()
-            } else {
-                "j/k move  Space select  Enter preview/apply  e paths  c defaults  r rescan  q skip/back"
-                    .to_string()
-            }
-        }
+        Screen::Settings(_) => vec![
+            key_group(
+                100,
+                vec![
+                    hint(language, "Tab", Key::KeyField),
+                    hint(language, "Left/Right", Key::KeyToggle),
+                    hint(language, "Space", Key::KeySpaceToggle),
+                    hint(language, "Enter", Key::KeyOpenShellPanel),
+                ],
+            ),
+            key_group(
+                95,
+                vec![
+                    hint(language, "Ctrl+S", Key::KeySave),
+                    hint(language, "Esc", Key::KeyCancel),
+                ],
+            ),
+        ],
+        Screen::ShellSetup(state) => crate::shell_setup_ui::key_groups(state.origin(), language),
     }
 }
 
@@ -1909,18 +2316,11 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn diff_value(value: &str, ascii: bool) -> String {
+fn diff_value(language: Language, value: &str, ascii: bool) -> String {
     if value.is_empty() {
-        "(empty)".to_string()
+        Key::EmptyEntry.text(language).to_string()
     } else {
         text::truncate_display(value, 48, ascii)
-    }
-}
-
-fn restriction_text(restriction: &Option<aliasmgr_core::model::PathRestriction>) -> String {
-    match restriction {
-        Some(value) => format!("{}: {}", value.mode.as_str(), value.paths.join(", ")),
-        None => "none".to_string(),
     }
 }
 
@@ -1929,6 +2329,7 @@ fn restriction_text(restriction: &Option<aliasmgr_core::model::PathRestriction>)
 fn conflict_diff_lines(
     base: &AliasRecord,
     current: &AliasRecord,
+    language: Language,
     theme: Theme,
 ) -> Vec<Line<'static>> {
     let mut changes: Vec<(String, String, String)> = Vec::new();
@@ -1939,43 +2340,43 @@ fn conflict_diff_lines(
     }
     push(
         &mut changes,
-        "name",
+        Key::ModalDiffName.text(language),
         base.name.clone(),
         current.name.clone(),
     );
     push(
         &mut changes,
-        "description",
+        Key::ModalDiffDescription.text(language),
         base.description.clone(),
         current.description.clone(),
     );
     push(
         &mut changes,
-        "target type",
-        target_type_label(&base.target_type).to_string(),
-        target_type_label(&current.target_type).to_string(),
+        Key::ModalDiffTargetType.text(language),
+        target_type_label_in(language, &base.target_type).to_string(),
+        target_type_label_in(language, &current.target_type).to_string(),
     );
     push(
         &mut changes,
-        "executable",
+        Key::ModalDiffExecutable.text(language),
         base.executable.clone(),
         current.executable.clone(),
     );
     push(
         &mut changes,
-        "fixed args",
+        Key::ModalDiffFixedArgs.text(language),
         base.fixed_args.join(" | "),
         current.fixed_args.join(" | "),
     );
     push(
         &mut changes,
-        "pass args",
+        Key::ModalDiffPassArgs.text(language),
         base.pass_args.to_string(),
         current.pass_args.to_string(),
     );
     push(
         &mut changes,
-        "working dir",
+        Key::ModalDiffWorkingDir.text(language),
         base.working_directory.clone().unwrap_or_default(),
         current.working_directory.clone().unwrap_or_default(),
     );
@@ -1992,27 +2393,28 @@ fn conflict_diff_lines(
             .filter(|key| !current_keys.contains(key))
             .cloned()
             .collect::<Vec<_>>();
-        fn short_keys(keys: &[String]) -> String {
+        fn short_keys(language: Language, keys: &[String]) -> String {
             let shown = keys.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
             if keys.len() > 2 {
-                format!("{shown}, +{} more", keys.len() - 2)
+                format!("{shown}{}", tr!(language, Key::NamesMore, keys.len() - 2))
             } else {
                 shown
             }
         }
         changes.push((
-            "env".to_string(),
-            "masked".to_string(),
-            format!(
-                "changed +[{}] -[{}]",
-                short_keys(&added),
-                short_keys(&removed)
+            Key::ModalDiffEnv.text(language).to_string(),
+            Key::ModalDiffMasked.text(language).to_string(),
+            tr!(
+                language,
+                Key::ModalDiffEnvChanged,
+                short_keys(language, &added),
+                short_keys(language, &removed)
             ),
         ));
     }
     push(
         &mut changes,
-        "shells",
+        Key::ModalDiffShells.text(language),
         base.shells
             .iter()
             .map(shell_label)
@@ -2027,31 +2429,31 @@ fn conflict_diff_lines(
     );
     push(
         &mut changes,
-        "tags",
+        Key::ModalDiffTags.text(language),
         base.tags.join(", "),
         current.tags.join(", "),
     );
     push(
         &mut changes,
-        "path mode",
-        format!("{:?}", base.path_mode),
-        format!("{:?}", current.path_mode),
+        Key::ModalDiffPathMode.text(language),
+        path_mode_label_in(language, &base.path_mode).to_string(),
+        path_mode_label_in(language, &current.path_mode).to_string(),
     );
     push(
         &mut changes,
-        "restriction",
-        restriction_text(&base.restriction),
-        restriction_text(&current.restriction),
+        Key::ModalDiffRestriction.text(language),
+        restriction_text_in(language, &base.restriction),
+        restriction_text_in(language, &current.restriction),
     );
     push(
         &mut changes,
-        "enabled",
+        Key::ModalDiffEnabled.text(language),
         base.enabled.to_string(),
         current.enabled.to_string(),
     );
     if changes.is_empty() {
         return vec![line(vec![span(
-            "  fields are identical; only revision/metadata changed",
+            Key::ModalDiffIdentical.text(language),
             theme.muted(),
         )])];
     }
@@ -2062,7 +2464,11 @@ fn conflict_diff_lines(
             line(vec![
                 span(format!("  {label}: "), theme.label()),
                 span(
-                    format!("{} -> {}", diff_value(&old, ascii), diff_value(&new, ascii)),
+                    format!(
+                        "{} -> {}",
+                        diff_value(language, &old, ascii),
+                        diff_value(language, &new, ascii)
+                    ),
                     Style::default(),
                 ),
             ])
@@ -2072,6 +2478,7 @@ fn conflict_diff_lines(
 
 fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'static>>) {
     let theme = app.theme;
+    let language = app.lang;
     match modal {
         Modal::ConfirmDelete { alias } => {
             let shells = alias
@@ -2081,56 +2488,71 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                 .collect::<Vec<_>>()
                 .join(", ");
             (
-                "Delete alias".to_string(),
+                tr!(language, Key::ModalConfirmDeleteTitle).to_string(),
                 vec![
                     line(vec![span(
-                        format!("Delete \"{}\"?", text::one_line(&alias.name)),
+                        tr!(
+                            language,
+                            Key::ModalConfirmDeleteQuestion,
+                            text::one_line(&alias.name)
+                        ),
                         theme.title(),
                     )]),
                     Line::default(),
                     line(vec![span(
-                        format!(
-                            "Affected shells ({}): {}",
+                        tr!(
+                            language,
+                            Key::ModalAffectedShells,
                             alias.shells.len(),
                             shells
                         ),
                         theme.label(),
                     )]),
                     line(vec![span(
-                        format!(
-                            "Tombstones: retire \"{}\" for each affected shell at revision {}.",
+                        tr!(
+                            language,
+                            Key::ModalTombstones,
                             text::one_line(&alias.name),
                             alias.revision.saturating_add(1)
                         ),
                         theme.muted(),
                     )]),
                     line(vec![span(
-                        "Next sync removes the managed definitions; target executable/files are NOT deleted.",
+                        tr!(language, Key::ModalDeleteWarning),
                         theme.warning(),
                     )]),
                     Line::default(),
-                    line(vec![span("y confirm    n/Esc cancel", theme.warning())]),
+                    line(vec![span(
+                        tr!(language, Key::ModalConfirmDeleteKeys),
+                        theme.warning(),
+                    )]),
                 ],
             )
         }
         Modal::ConfirmQuit => (
-            "Unsaved changes".to_string(),
+            tr!(language, Key::ModalUnsavedTitle).to_string(),
             vec![
-                line(vec![span("The editor has unsaved changes.", theme.title())]),
+                line(vec![span(
+                    tr!(language, Key::ModalUnsavedBody),
+                    theme.title(),
+                )]),
                 Line::default(),
                 line(vec![span(
-                    "y discard and quit    n/Esc keep editing",
+                    tr!(language, Key::ModalUnsavedKeys),
                     theme.warning(),
                 )]),
             ],
         ),
         Modal::ConfirmDiscard => (
-            "Discard changes".to_string(),
+            tr!(language, Key::ModalDiscardTitle).to_string(),
             vec![
-                line(vec![span("Discard the unsaved edit?", theme.title())]),
+                line(vec![span(
+                    tr!(language, Key::ModalDiscardBody),
+                    theme.title(),
+                )]),
                 Line::default(),
                 line(vec![span(
-                    "y discard    n/Esc keep editing",
+                    tr!(language, Key::ModalDiscardKeys),
                     theme.warning(),
                 )]),
             ],
@@ -2140,7 +2562,7 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
             input,
             error,
         } => {
-            let mut spans = vec![span("New name: ", theme.label())];
+            let mut spans = vec![span(tr!(language, Key::ModalNewNameLabel), theme.label())];
             spans.extend(input_spans(input, theme));
             let mut lines = vec![line(spans)];
             match error {
@@ -2149,36 +2571,45 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                     theme.error(),
                 )])),
                 None => lines.push(line(vec![span(
-                    "name accepted by core validation",
+                    tr!(language, Key::ModalNameAccepted),
                     theme.success(),
                 )])),
             }
             lines.push(Line::default());
             lines.push(line(vec![span(
-                "Enter rename    Esc cancel. The old name is retired for its shells.",
+                tr!(language, Key::ModalRenameKeys),
                 theme.muted(),
             )]));
-            (format!("Rename {}", text::one_line(&alias.name)), lines)
+            (
+                tr!(language, Key::ModalRenameTitle, text::one_line(&alias.name)),
+                lines,
+            )
         }
         Modal::Deleted { name } => (
-            "Record deleted elsewhere".to_string(),
+            tr!(language, Key::ModalDeletedTitle).to_string(),
             vec![
                 line(vec![span(
-                    format!("{} was deleted in another front end.", text::one_line(name)),
+                    tr!(language, Key::ModalDeletedBody, text::one_line(name)),
                     theme.warning(),
                 )]),
                 Line::default(),
                 line(vec![span(
-                    "The draft is NOT saved. Choose explicitly:",
+                    tr!(language, Key::ModalDraftNotSaved),
                     theme.title(),
                 )]),
-                line(vec![span("d discard the draft and go back", theme.muted())]),
                 line(vec![span(
-                    "r recreate the alias from this draft",
+                    tr!(language, Key::ModalDiscardDraftOption),
+                    theme.muted(),
+                )]),
+                line(vec![span(
+                    tr!(language, Key::ModalRecreateOption),
                     theme.warning(),
                 )]),
                 Line::default(),
-                line(vec![span("Esc/D discard", theme.muted())]),
+                line(vec![span(
+                    tr!(language, Key::ModalEscDiscard),
+                    theme.muted(),
+                )]),
             ],
         ),
         Modal::TagFilter { entries, cursor } => {
@@ -2201,16 +2632,17 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
             }
             lines.push(Line::default());
             lines.push(line(vec![span(
-                "Space toggle   c clear   Enter apply   Esc cancel",
+                tr!(language, Key::ModalTagFilterKeys),
                 theme.muted(),
             )]));
-            ("Tag filter".to_string(), lines)
+            (tr!(language, Key::ModalTagFilterTitle).to_string(), lines)
         }
         Modal::Conflict { base, current } => {
             let mut lines = vec![
                 line(vec![span(
-                    format!(
-                        "{} was modified in another front end (revision {}).",
+                    tr!(
+                        language,
+                        Key::ModalConflictBody,
                         text::one_line(&current.name),
                         current.revision
                     ),
@@ -2218,39 +2650,39 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                 )]),
                 Line::default(),
                 line(vec![span(
-                    "Changed fields (stored -> external):",
+                    tr!(language, Key::ModalChangedFields),
                     theme.title(),
                 )]),
             ];
-            lines.extend(conflict_diff_lines(base, current, theme));
+            lines.extend(conflict_diff_lines(base, current, language, theme));
             lines.push(Line::default());
             lines.push(line(vec![span(
-                "Your draft is NOT saved. Choose explicitly:",
+                tr!(language, Key::ModalConflictChoose),
                 theme.title(),
             )]));
             lines.push(line(vec![span(
-                "r reload latest (discards draft)",
+                tr!(language, Key::ModalReloadLatestOption),
                 theme.muted(),
             )]));
             lines.push(line(vec![span(
-                "d discard draft and go back",
+                tr!(language, Key::ModalDiscardDraftGoBack),
                 theme.muted(),
             )]));
             lines.push(line(vec![span(
-                "o overwrite with this draft (explicit)",
+                tr!(language, Key::ModalOverwriteOption),
                 theme.warning(),
             )]));
             lines.push(Line::default());
             lines.push(line(vec![span(
-                "Esc keep editing without saving",
+                tr!(language, Key::ModalKeepEditingOption),
                 theme.muted(),
             )]));
-            ("Record changed elsewhere".to_string(), lines)
+            (tr!(language, Key::ModalConflictTitle).to_string(), lines)
         }
         Modal::ShellNotice { notices, cursor } => {
             let mut lines = vec![
                 line(vec![span(
-                    "Shell integration needs attention (one-time notice).",
+                    tr!(language, Key::ModalShellNoticeHeading),
                     theme.title(),
                 )]),
                 Line::default(),
@@ -2258,13 +2690,14 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
             for (index, notice) in notices.iter().enumerate() {
                 let selected = index == *cursor;
                 let label = match notice.kind {
-                    crate::app::ShellNoticeKind::InvalidEnabled => format!(
-                        "{} integration is invalid: loader missing/unavailable or executable gone",
+                    crate::app::ShellNoticeKind::InvalidEnabled => {
+                        tr!(language, Key::ModalShellNoticeInvalid, notice.shell.label())
+                    }
+                    crate::app::ShellNoticeKind::NewlyDetected => tr!(
+                        language,
+                        Key::ModalShellNoticeDetected,
                         notice.shell.label()
                     ),
-                    crate::app::ShellNoticeKind::NewlyDetected => {
-                        format!("{} was detected but is not enabled", notice.shell.label())
-                    }
                 };
                 lines.push(line(vec![
                     span(if selected { "> " } else { "  " }, theme.accent()),
@@ -2280,22 +2713,22 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
             }
             lines.push(Line::default());
             lines.push(line(vec![span(
-                "Enter/r re-enable (opens the setup preview)   i ignore this session",
+                tr!(language, Key::ModalShellNoticeKeys1),
                 theme.muted(),
             )]));
             lines.push(line(vec![span(
-                "d disable (invalid) / dismiss (newly detected), persisted in config.toml",
+                tr!(language, Key::ModalShellNoticeKeys2),
                 theme.muted(),
             )]));
             lines.push(line(vec![span(
-                "Esc close for this session",
+                tr!(language, Key::ModalShellNoticeKeys3),
                 theme.muted(),
             )]));
-            ("Shell integration".to_string(), lines)
+            (tr!(language, Key::ModalShellNoticeTitle).to_string(), lines)
         }
         Modal::ShellPreflight { problems, .. } => {
             let mut lines = vec![line(vec![span(
-                "Not saved: a target shell cannot load this alias yet.",
+                tr!(language, Key::ModalShellPreflightHeading),
                 theme.warning(),
             )])];
             lines.push(Line::default());
@@ -2304,21 +2737,24 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                     format!(
                         "{}: {}",
                         problem.kind.label(),
-                        text::one_line(&problem.message)
+                        text::one_line(&i18n::readiness_problem_message(language, problem))
                     ),
                     theme.error(),
                 )]));
             }
             lines.push(Line::default());
             lines.push(line(vec![span(
-                "The draft is kept. e/Enter opens the shared enable/setup flow.",
+                tr!(language, Key::ModalShellPreflightHint1),
                 theme.muted(),
             )]));
             lines.push(line(vec![span(
-                "Esc keeps the draft without saving.",
+                tr!(language, Key::ModalShellPreflightHint2),
                 theme.muted(),
             )]));
-            ("Shell preflight blocked the save".to_string(), lines)
+            (
+                tr!(language, Key::ModalShellPreflightTitle).to_string(),
+                lines,
+            )
         }
         Modal::Message { title, lines } => (
             title.clone(),
@@ -2395,8 +2831,20 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let mut output = String::new();
         for y in 0..height {
+            // Ratatui's TestBackend stores a blank symbol in the second cell of
+            // a wide glyph; skip that continuation cell so logical text (for
+            // example Chinese) stays contiguous for substring assertions.
+            let mut continuation = 0usize;
             for x in 0..width {
-                output.push_str(buffer[(x, y)].symbol());
+                if continuation > 0 {
+                    continuation -= 1;
+                    continue;
+                }
+                let symbol = buffer[(x, y)].symbol();
+                output.push_str(symbol);
+                if symbol.chars().count() == 1 && text::display_width(symbol) == 2 {
+                    continuation = 1;
+                }
             }
             output.push('\n');
         }
@@ -2429,6 +2877,7 @@ mod tests {
             error: None,
             busy: true,
             scroll: 0,
+            lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
         assert!(rendered.contains("preview in progress"), "{rendered}");
@@ -2443,6 +2892,7 @@ mod tests {
             error: None,
             busy: true,
             scroll: 0,
+            lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
         assert!(rendered.contains("export in progress"), "{rendered}");
@@ -2463,6 +2913,7 @@ mod tests {
             error: None,
             busy: true,
             scroll: 0,
+            lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
         assert!(
@@ -2503,6 +2954,7 @@ mod tests {
             error: None,
             busy: false,
             scroll: 0,
+            lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
         assert!(rendered.contains("Import preview"), "{rendered}");
@@ -2535,6 +2987,7 @@ mod tests {
             error: None,
             busy: false,
             scroll: 0,
+            lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
         assert!(
@@ -2556,6 +3009,7 @@ mod tests {
             error: None,
             busy: false,
             scroll: 0,
+            lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
         assert!(rendered.contains("Exported 7 alias(es)"), "{rendered}");
@@ -3498,8 +3952,9 @@ mod tests {
             error: None,
         });
         let _ = render_string(&mut app, 80, 24);
-        // 20 findings x (marker + blank) = 40 rows, pane height 18: max 22.
-        assert_eq!(app.doctor_max_scroll, 22);
+        // 20 findings x (marker + blank) = 40 rows; with the 2-line footer at
+        // 80x24 the pane inner height is 17: max 23.
+        assert_eq!(app.doctor_max_scroll, 23);
         app.handle_key(crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::End,
             crossterm::event::KeyModifiers::NONE,
@@ -3510,7 +3965,7 @@ mod tests {
             Screen::Doctor(state) => state.scroll,
             _ => panic!("doctor"),
         };
-        assert_eq!(scroll, 22);
+        assert_eq!(scroll, 23);
         app.handle_key(crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Home,
             crossterm::event::KeyModifiers::NONE,
@@ -3923,6 +4378,882 @@ mod tests {
         );
         assert!(rendered.contains("reload:"), "{rendered}");
         assert!(rendered.contains("not installed"), "{rendered}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn test_app_zh(label: &str) -> (PathBuf, App) {
+        let root = temp_root(label);
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut config = paths.load_config().unwrap();
+        config.runtime.language = "zh".into();
+        config.save(&paths).unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.theme = Theme::color();
+        (root, app)
+    }
+
+    fn press(app: &mut App, code: crossterm::event::KeyCode) {
+        app.handle_key(crossterm::event::KeyEvent::new(
+            code,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+    }
+
+    #[test]
+    fn footer_groups_are_logical_ordered_styled_and_drop_whole_groups_when_narrow() {
+        let (root, mut app) = test_app("footer-groups");
+        seed(&app, "gs", "tool");
+        app.reload();
+        let groups = footer_groups(&app);
+        assert_eq!(groups.len(), 5);
+        let keys = |group: &Group| -> Vec<String> {
+            group
+                .hints
+                .iter()
+                .map(|hint| hint.key.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&groups[0]), vec!["Up/Down", "Enter", "/"]);
+        assert_eq!(keys(&groups[1]), vec!["n", "e", "r", "Space", "d"]);
+        assert!(groups[1].hints.last().unwrap().destructive);
+        assert_eq!(keys(&groups[2]), vec!["s", "p", "D"]);
+        assert_eq!(keys(&groups[3]), vec!["I", "X", "S", "R"]);
+        assert_eq!(keys(&groups[4]), vec!["?", "L", "q"]);
+
+        // 120 columns keeps every group; labels use `·` inside a group and
+        // `│` only between groups (never between every command).
+        let wide = keybar::render_groups(Theme::color(), &groups, 120, 2);
+        assert!(wide.len() <= 2, "{:?}", keybar::plain_text(&wide));
+        let wide_text = keybar::plain_text(&wide).join("\n");
+        for token in [
+            "Up/Down move",
+            "Enter detail",
+            "/ search",
+            "n new",
+            "e edit",
+            "r rename",
+            "Space on/off",
+            "d delete (!)",
+            "s sync",
+            "p preview",
+            "D doctor",
+            "I import",
+            "X export",
+            "S settings",
+            "R refresh",
+            "? help",
+            "L lang",
+            "q quit",
+        ] {
+            assert!(wide_text.contains(token), "missing {token}: {wide_text}");
+        }
+        assert!(wide_text.contains(" │ "), "{wide_text}");
+        assert!(wide_text.contains(" · "), "{wide_text}");
+        assert!(!wide_text.contains("Enter detail │"), "{wide_text}");
+        assert!(!wide_text.contains(" · │"), "{wide_text}");
+        for line in keybar::plain_text(&wide) {
+            assert!(text::display_width(&line) <= 120, "{line}");
+            assert!(!line.contains('…') && !line.contains("..."));
+        }
+
+        // 80 columns drops the low-priority config group whole; never truncates.
+        let narrow = keybar::render_groups(Theme::mono(), &groups, 80, 2);
+        assert!(narrow.len() <= 2, "{:?}", keybar::plain_text(&narrow));
+        let narrow_text = keybar::plain_text(&narrow).join("\n");
+        assert!(narrow_text.contains("d delete (!)"), "{narrow_text}");
+        assert!(narrow_text.contains("q quit"), "{narrow_text}");
+        for token in ["I import", "X export", "S settings", "R refresh"] {
+            assert!(
+                !narrow_text.contains(token),
+                "config group must be dropped whole, found {token}: {narrow_text}"
+            );
+        }
+        assert!(!narrow_text.contains('…') && !narrow_text.contains("..."));
+        for line in keybar::plain_text(&narrow) {
+            assert!(text::display_width(&line) <= 80, "{line}");
+        }
+
+        // Rendered footer preserves status at both standard sizes.
+        app.set_status(StatusKind::Info, "status stays visible");
+        for (width, height) in [(80, 24), (120, 40)] {
+            let rendered = render_string(&mut app, width, height);
+            assert!(rendered.contains("status stays visible"));
+            assert!(rendered.contains("d delete (!)"), "{rendered}");
+            assert!(rendered.contains("q quit"), "{rendered}");
+            assert_eq!(rendered.lines().count(), height as usize);
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn footer_ascii_and_no_color_modes_keep_text_meaning_and_separators() {
+        let (root, mut app) = test_app("footer-ascii");
+        seed(&app, "gs", "tool");
+        app.reload();
+        app.theme = Theme::ascii_only();
+        app.set_status(StatusKind::Warning, "mono status visible");
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("d delete (!)"), "{rendered}");
+        assert!(rendered.contains("q quit"), "{rendered}");
+        assert!(rendered.contains("mono status visible"), "{rendered}");
+        assert!(rendered.contains("[warn]"), "{rendered}");
+        assert!(rendered.contains(" | "), "{rendered}");
+        assert!(rendered.contains(" - "), "{rendered}");
+        for unicode in ['│', '·', '╭', '╮', '╰', '╯'] {
+            assert!(
+                !rendered.contains(unicode),
+                "ascii leaked {unicode}: {rendered}"
+            );
+        }
+
+        // NO_COLOR/monochrome rendering has no colour cells and still carries
+        // bold keys, text markers and the destructive `(!)` marker.
+        app.theme = Theme::mono();
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut bold_cells = 0usize;
+        for y in 0..24 {
+            for x in 0..80 {
+                let cell = &buffer[(x, y)];
+                assert_eq!(cell.fg, ratatui::style::Color::Reset);
+                assert_eq!(cell.bg, ratatui::style::Color::Reset);
+                if cell.modifier.contains(ratatui::style::Modifier::BOLD) {
+                    bold_cells += 1;
+                }
+            }
+        }
+        assert!(
+            bold_cells > 0,
+            "footer keys should stay bold without colour"
+        );
+        assert!(render_string(&mut app, 80, 24).contains("d delete (!)"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn modal_and_shell_setup_key_bars_use_grouped_hints_and_destructive_marker() {
+        let (root, mut app) = test_app("footer-modal");
+        seed(&app, "gs", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('d'));
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("y confirm delete (!)"), "{rendered}");
+        assert!(rendered.contains("n/Esc cancel"), "{rendered}");
+        assert!(!rendered.contains("I import"), "{rendered}");
+        assert!(!rendered.contains("Up/Down move"), "{rendered}");
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(vec![aliasmgr_core::detection::ShellInstallation {
+            kind: ShellKind::Bash,
+            executable: None,
+            detected: false,
+            source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+            version: None,
+            wsl: false,
+        }]);
+        app.theme = Theme::ascii_only();
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("Space select"), "{rendered}");
+        assert!(rendered.contains("Enter preview/apply"), "{rendered}");
+        assert!(rendered.contains("q skip/back"), "{rendered}");
+        assert!(rendered.contains(" | "), "{rendered}");
+        assert!(rendered.contains(" - "), "{rendered}");
+        for unicode in ['│', '·'] {
+            assert!(
+                !rendered.contains(unicode),
+                "ascii leaked {unicode}: {rendered}"
+            );
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn zh_browse_detail_help_and_editor_screens_are_localized() {
+        let (root, mut app) = test_app_zh("zh-primary");
+        seed(&app, "gs", "git");
+        app.reload();
+        let browse = render_string(&mut app, 120, 40);
+        for expected in [
+            "别名（1） 1/1 [焦点]",
+            "焦点：列表",
+            "根目录：",
+            "Up/Down 移动",
+            "新建",
+            "重命名",
+            "启停",
+            "删除 (!)",
+            "同步",
+            "预览",
+            "诊断",
+            "导入",
+            "导出",
+            "设置",
+            "刷新",
+            "帮助",
+            "语言",
+            "退出",
+        ] {
+            assert!(browse.contains(expected), "missing {expected}: {browse}");
+        }
+        for old in [
+            "Aliases (",
+            "focus: list",
+            "Up/Down move",
+            "delete (!)",
+            "q quit",
+        ] {
+            assert!(!browse.contains(old), "english leak {old}: {browse}");
+        }
+
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        let detail = render_string(&mut app, 120, 40);
+        for expected in [
+            "目标类型：",
+            "固定参数：",
+            "传递用户参数：",
+            "argv 预览",
+            "Shell：",
+            "标签：",
+            "工作目录：",
+            "路径模式：",
+            "限制：",
+            "状态层",
+            "1 DB：已保存",
+            "2 生成文件",
+            "3 加载器",
+            "4 当前 Shell：未知",
+            "重载 [bash]：",
+            "保存只会写入数据库",
+        ] {
+            assert!(detail.contains(expected), "missing {expected}: {detail}");
+        }
+        for old in [
+            "Target type:",
+            "Pass user args:",
+            "Status layers",
+            "Saving writes the database",
+            "current shell: unknown",
+        ] {
+            assert!(!detail.contains(old), "english leak {old}: {detail}");
+        }
+
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Char('?'));
+        let help = render_string(&mut app, 120, 70);
+        for expected in [
+            "浏览",
+            "编辑",
+            "预览 / 诊断",
+            "导入 / 导出 / 设置",
+            "Shell 集成",
+            "目标类型",
+            "状态层",
+            "Python 脚本",
+            "当前 Shell 未知",
+            "从不运行 source/Invoke-Expression",
+        ] {
+            assert!(help.contains(expected), "missing {expected}: {help}");
+        }
+        for old in ["BROWSE", "STATUS LAYERS", "python_script", "Current shell"] {
+            assert!(!help.contains(old), "english leak {old}: {help}");
+        }
+
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        let editor = render_string(&mut app, 120, 40);
+        for expected in [
+            "编辑 gs",
+            "名称:",
+            "目标类型：",
+            "可执行文件:",
+            "固定参数（1）：",
+            "传递用户参数",
+            "Shell：",
+            "描述:",
+            "标签（0）：",
+            "草稿检查",
+            "argv 预览",
+            "每行一个元素",
+            "目标类型语义",
+            "[ok] 核心 validate_alias 已接受此草稿",
+            "Ctrl+S 只写入数据库。",
+            "F3 显示高级字段",
+        ] {
+            assert!(editor.contains(expected), "missing {expected}: {editor}");
+        }
+        for old in [
+            "Edit gs",
+            "Draft checks",
+            "Pass user args",
+            "target semantics",
+            "Ctrl+S writes the database only",
+            "F3 show advanced fields",
+        ] {
+            assert!(!editor.contains(old), "english leak {old}: {editor}");
+        }
+        press(&mut app, crossterm::event::KeyCode::F(3));
+        let advanced = render_string(&mut app, 120, 40);
+        for expected in [
+            "工作目录",
+            "环境变量",
+            "路径模式",
+            "限制路径",
+            "F3 隐藏高级字段",
+        ] {
+            assert!(
+                advanced.contains(expected),
+                "missing {expected}: {advanced}"
+            );
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn zh_import_export_settings_modals_and_shell_setup_are_localized() {
+        let (root, mut app) = test_app_zh("zh-secondary");
+        seed(&app, "gs", "git");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('I'));
+        let import = render_string(&mut app, 120, 40);
+        for expected in [
+            "导入别名",
+            "文件：",
+            "格式：",
+            ".toml => TOML，其他 => JSON",
+            "冲突策略：",
+            "询问（预览后跳过冲突）",
+            "Enter 预览",
+            "Esc 取消",
+            "按 Enter 预览导入/跳过/警告",
+        ] {
+            assert!(import.contains(expected), "missing {expected}: {import}");
+        }
+        for old in [
+            "Import aliases",
+            "Conflict strategy:",
+            "Enter preview",
+            "Esc cancel",
+        ] {
+            assert!(!import.contains(old), "english leak {old}: {import}");
+        }
+
+        app.screen = Screen::Import(crate::import_export::ImportState {
+            path_input: crate::input::TextInput::new("in.json"),
+            path: Some(PathBuf::from("in.json")),
+            strategy: aliasmgr_core::transfer::ConflictStrategy::Ask,
+            phase: crate::import_export::ImportPhase::Preview,
+            report: Some(data::ImportReportSummary {
+                imported: vec!["gs".into()],
+                skipped: vec!["taken".into()],
+                unsupported: vec![],
+                warnings: vec!["warning text".into()],
+                strategy: aliasmgr_core::transfer::ConflictStrategy::Ask,
+                path: PathBuf::from("in.json"),
+                format: "JSON",
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            }),
+            error: None,
+            busy: false,
+            scroll: 0,
+            lang: crate::i18n::Language::Zh,
+        });
+        let report = render_string(&mut app, 120, 40);
+        for expected in [
+            "导入预览",
+            "已导入=1 已跳过=1 不支持=0 警告=1",
+            "已导入: gs",
+            "已跳过: taken",
+            "警告：",
+            "仅预览：数据库尚未更改",
+            "y 导入",
+            "c 冲突策略",
+        ] {
+            assert!(report.contains(expected), "missing {expected}: {report}");
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Char('X'));
+        let export = render_string(&mut app, 120, 40);
+        for expected in [
+            "导出别名",
+            "文件：",
+            "格式：",
+            "范围：",
+            "共享数据库中的全部别名（已加载 1 条）",
+            "核心会省略敏感环境变量",
+            "Enter 导出",
+            "Esc 取消",
+            "按 Enter 导出",
+        ] {
+            assert!(export.contains(expected), "missing {expected}: {export}");
+        }
+        for old in ["Export aliases", "Scope:", "Enter export", "Esc cancel"] {
+            assert!(!export.contains(old), "english leak {old}: {export}");
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        press(&mut app, crossterm::event::KeyCode::Char('S'));
+        let settings = render_string(&mut app, 120, 40);
+        for expected in [
+            "设置 [字段：runtime.default_shell]",
+            "配置目录：",
+            "启动时固定",
+            "这些设置与 CLI 和 GUI 共享",
+            "作用",
+            "runtime.language 是共享语言模式",
+            "Ctrl+S 保存",
+        ] {
+            assert!(
+                settings.contains(expected),
+                "missing {expected}: {settings}"
+            );
+        }
+        for old in [
+            "Settings [field:",
+            "Config dir:",
+            "fixed at startup",
+            "Effects",
+            "not localized yet",
+            "Ctrl+S save",
+        ] {
+            assert!(!settings.contains(old), "english leak {old}: {settings}");
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        press(&mut app, crossterm::event::KeyCode::Char('d'));
+        let delete = render_string(&mut app, 120, 40);
+        for expected in [
+            "[modal] 删除别名",
+            "删除“gs”？",
+            "受影响的 Shell",
+            "墓碑",
+            "目标可执行文件/文件不会被删除",
+            "y 确认删除 (!)",
+            "n/Esc 取消",
+        ] {
+            assert!(delete.contains(expected), "missing {expected}: {delete}");
+        }
+        for old in [
+            "Delete alias",
+            "Affected shells",
+            "Tombstones",
+            "NOT deleted",
+        ] {
+            assert!(!delete.contains(old), "english leak {old}: {delete}");
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(vec![
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::Bash,
+                executable: None,
+                detected: false,
+                source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+                version: None,
+                wsl: false,
+            },
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::Zsh,
+                executable: None,
+                detected: false,
+                source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+                version: None,
+                wsl: false,
+            },
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::PowerShell5,
+                executable: None,
+                detected: false,
+                source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+                version: None,
+                wsl: false,
+            },
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::PowerShell7,
+                executable: None,
+                detected: false,
+                source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+                version: None,
+                wsl: false,
+            },
+        ]);
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        let setup_rendered = render_string(&mut app, 120, 34);
+        for expected in [
+            "Shell 集成（首次运行）",
+            "未找到",
+            "按键",
+            "状态",
+            "Space 选择",
+            "Enter 预览/应用",
+            "e 路径",
+            "c 默认值",
+            "q 跳过/返回",
+        ] {
+            assert!(
+                setup_rendered.contains(expected),
+                "missing {expected}: {setup_rendered}"
+            );
+        }
+        for old in [
+            "Shell integration (first run)",
+            "Space select",
+            "Enter preview/apply",
+            "e paths",
+            "c defaults",
+            "not found",
+        ] {
+            assert!(
+                !setup_rendered.contains(old),
+                "english leak {old}: {setup_rendered}"
+            );
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn zh_preview_sync_doctor_states_tiny_terminal_and_widths_are_localized() {
+        let (root, mut app) = test_app_zh("zh-more");
+        let mut alias = seed(&app, "gs", "git");
+        alias.executable = "C:\\长路径\\工具.exe".into();
+        alias.tags = vec!["中文".into()];
+        AliasService::new(&app.database).update(alias).unwrap();
+        app.reload();
+
+        let browse = render_string(&mut app, 80, 24);
+        assert!(browse.contains("删除 (!)"), "{browse}");
+        assert!(browse.contains("退出"), "{browse}");
+        assert_eq!(browse.lines().count(), 24);
+        let groups = footer_groups(&app);
+        for width in [80usize, 120] {
+            let lines = keybar::render_groups(Theme::mono(), &groups, width, 2);
+            assert!(lines.len() <= 2);
+            for line in keybar::plain_text(&lines) {
+                assert!(text::display_width(&line) <= width, "{line}");
+                assert!(!line.contains('…'));
+            }
+        }
+
+        press(&mut app, crossterm::event::KeyCode::Char('p'));
+        let preview = render_string(&mut app, 120, 40);
+        for expected in [
+            "预览 [bash] 别名定义",
+            "（环境变量已隐藏）",
+            "行 1-",
+            "f 模式",
+            "j/k 滚动",
+        ] {
+            assert!(preview.contains(expected), "missing {expected}: {preview}");
+        }
+        for old in ["Preview [", "env masked", "alias definition", "f mode"] {
+            assert!(!preview.contains(old), "english leak {old}: {preview}");
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 4,
+                results: vec![aliasmgr_core::sync::ShellSyncOutcome {
+                    shell: ShellKind::Bash,
+                    status: ShellStatus::LoaderMissing,
+                    error: None,
+                    error_code: None,
+                    generated_path: root.join("generated/bash.sh"),
+                    loader_installed: false,
+                    loader_error_code: Some("loader_missing".into()),
+                }],
+            },
+            scroll: 0,
+            retry: false,
+            auto: Some("save".into()),
+        });
+        let sync = render_string(&mut app, 120, 32);
+        for expected in [
+            "自动同步结果（来自保存）（修订 4）",
+            "缺少加载器",
+            "生成文件：",
+            "加载器：",
+            "未安装",
+            "重载：",
+            "重载不会自动执行",
+        ] {
+            assert!(sync.contains(expected), "missing {expected}: {sync}");
+        }
+        for old in [
+            "Auto-sync results after save",
+            "NOT executed automatically",
+            "not installed",
+            "reload:",
+        ] {
+            assert!(!sync.contains(old), "english leak {old}: {sync}");
+        }
+
+        app.screen = Screen::Doctor(DoctorState {
+            findings: vec![
+                DoctorFinding {
+                    shell: None,
+                    severity: "error",
+                    code: "database_missing",
+                    message: "CORE FALLBACK MESSAGE".into(),
+                    action: Some("CORE FALLBACK ACTION".into()),
+                    detail: None,
+                },
+                DoctorFinding {
+                    shell: Some(ShellKind::Bash),
+                    severity: "warning",
+                    code: "loader_missing",
+                    message: "CORE FALLBACK MESSAGE".into(),
+                    action: Some("CORE FALLBACK ACTION".into()),
+                    detail: None,
+                },
+            ],
+            selected: 0,
+            scroll: 0,
+            busy: false,
+            error: None,
+        });
+        let doctor = render_string(&mut app, 120, 34);
+        for expected in [
+            "诊断（2 个问题）",
+            "配置目录中缺少别名数据库文件。",
+            "创建配置目录或运行任意别名命令以初始化数据库。",
+            "此 Shell 配置文件中未安装 Alias Manager 加载器。",
+            "重新安装 Shell 集成。",
+            "操作：",
+        ] {
+            assert!(doctor.contains(expected), "missing {expected}: {doctor}");
+        }
+        assert!(!doctor.contains("CORE FALLBACK"), "{doctor}");
+        for old in [
+            "Doctor (",
+            "No findings.",
+            "The Alias Manager loader is not installed",
+        ] {
+            assert!(!doctor.contains(old), "english leak {old}: {doctor}");
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (empty_root, mut empty) = test_app_zh("zh-empty");
+        let empty_rendered = render_string(&mut empty, 80, 24);
+        assert!(empty_rendered.contains("还没有别名。"), "{empty_rendered}");
+        assert!(
+            empty_rendered.contains("按 n 新建别名。"),
+            "{empty_rendered}"
+        );
+        assert!(
+            !empty_rendered.contains("No aliases yet."),
+            "{empty_rendered}"
+        );
+        drop(empty);
+        let _ = std::fs::remove_dir_all(empty_root);
+
+        let (small_root, mut small) = test_app_zh("zh-small");
+        let small_rendered = render_string(&mut small, 40, 15);
+        assert!(small_rendered.contains("终端窗口过小"), "{small_rendered}");
+        assert!(
+            small_rendered.contains("至少需要 80x24"),
+            "{small_rendered}"
+        );
+        assert!(
+            small_rendered.contains("按 q / Ctrl+C 退出"),
+            "{small_rendered}"
+        );
+        assert!(
+            !small_rendered.contains("Terminal too small"),
+            "{small_rendered}"
+        );
+        drop(small);
+        let _ = std::fs::remove_dir_all(small_root);
+    }
+
+    #[test]
+    fn language_shortcut_repaints_and_external_config_change_applies_on_refresh() {
+        let (root, mut app) = test_app("lang-switch-ui");
+        seed(&app, "gs", "git");
+        app.reload();
+        let en = render_string(&mut app, 120, 40);
+        assert!(en.contains("Aliases (1)"), "{en}");
+        assert!(en.contains("Up/Down move"), "{en}");
+        assert!(en.contains("q quit"), "{en}");
+
+        press(&mut app, crossterm::event::KeyCode::Char('L'));
+        assert_eq!(app.lang, crate::i18n::Language::Zh);
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        assert_eq!(paths.load_config().unwrap().runtime.language, "zh");
+        let zh = render_string(&mut app, 120, 40);
+        assert!(zh.contains("别名（1）"), "{zh}");
+        assert!(zh.contains("Up/Down 移动"), "{zh}");
+        assert!(zh.contains("退出"), "{zh}");
+        assert!(!zh.contains("Aliases ("), "{zh}");
+        assert!(
+            app.status.text.contains("语言已设置为 zh"),
+            "{}",
+            app.status.text
+        );
+
+        press(&mut app, crossterm::event::KeyCode::Char('L'));
+        assert_eq!(app.lang, crate::i18n::Language::En);
+        assert_eq!(paths.load_config().unwrap().runtime.language, "en");
+        let en_again = render_string(&mut app, 120, 40);
+        assert!(en_again.contains("Aliases (1)"), "{en_again}");
+
+        // Simulate an external CLI/GUI write to the shared config; a manual
+        // refresh picks it up and repaints without restarting.
+        let mut config = paths.load_config().unwrap();
+        config.runtime.language = "zh".into();
+        config.save(&paths).unwrap();
+        app.manual_refresh();
+        assert_eq!(app.lang, crate::i18n::Language::Zh);
+        assert!(
+            app.status.text.contains("语言已更新为 zh"),
+            "{}",
+            app.status.text
+        );
+        let refreshed = render_string(&mut app, 120, 40);
+        assert!(refreshed.contains("别名（1）"), "{refreshed}");
+
+        // Opening Settings reloads config.toml, so an external switch back to
+        // English is also visible without pressing R first.
+        let mut config = paths.load_config().unwrap();
+        config.runtime.language = "en".into();
+        config.save(&paths).unwrap();
+        press(&mut app, crossterm::event::KeyCode::Char('S'));
+        assert_eq!(app.lang, crate::i18n::Language::En);
+        assert!(matches!(app.screen, Screen::Settings(_)));
+        let settings = render_string(&mut app, 120, 40);
+        assert!(settings.contains("Settings [field:"), "{settings}");
+
+        // Next startup reads the same persisted mode.
+        drop(app);
+        aliasmgr_core::config::AppConfig::default()
+            .save(&paths)
+            .unwrap();
+        let reopened = App::new(root.clone()).unwrap();
+        assert_eq!(reopened.lang, crate::i18n::Language::En);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_language_field_repaints_immediately_persists_and_keeps_clean_state() {
+        let (root, mut app) = test_app("settings-lang-ui");
+        seed(&app, "gs", "git");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('S'));
+        assert_eq!(app.lang, crate::i18n::Language::En);
+        press(&mut app, crossterm::event::KeyCode::Tab);
+        assert!(matches!(
+            &app.screen,
+            Screen::Settings(state) if state.field == crate::settings::SettingsField::Language
+        ));
+        press(&mut app, crossterm::event::KeyCode::Right);
+        assert_eq!(app.lang, crate::i18n::Language::Zh);
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        assert_eq!(paths.load_config().unwrap().runtime.language, "zh");
+        let zh = render_string(&mut app, 100, 34);
+        assert!(zh.contains("设置 [字段：runtime.language]"), "{zh}");
+        assert!(zh.contains("配置目录："), "{zh}");
+        assert!(zh.contains("作用"), "{zh}");
+        assert!(!zh.contains("Settings [field:"), "{zh}");
+        // The language was persisted immediately and original/base were
+        // updated, so Esc leaves without a dirty-draft confirmation.
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(!matches!(app.modal, Some(Modal::ConfirmDiscard)));
+        let browse = render_string(&mut app, 80, 24);
+        assert!(browse.contains("别名"), "{browse}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn english_doctor_findings_localize_by_code_and_keep_unknown_fallback() {
+        let (root, mut app) = test_app("doctor-i18n");
+        seed(&app, "gs", "git");
+        app.reload();
+        app.screen = Screen::Doctor(DoctorState {
+            findings: vec![
+                DoctorFinding {
+                    shell: Some(ShellKind::Bash),
+                    severity: "warning",
+                    code: "loader_missing",
+                    message: "Shell Bash 加载块未安装".into(),
+                    action: Some("重新安装 Shell 集成".into()),
+                    detail: Some("profile: /tmp/.bashrc".into()),
+                },
+                DoctorFinding {
+                    shell: None,
+                    severity: "info",
+                    code: "unknown_future_code",
+                    message: "核心原始消息".into(),
+                    action: Some("核心原始操作".into()),
+                    detail: None,
+                },
+            ],
+            selected: 0,
+            scroll: 0,
+            busy: false,
+            error: None,
+        });
+        let en = render_string(&mut app, 120, 30);
+        assert!(
+            en.contains("The Alias Manager loader is not installed in this shell profile."),
+            "{en}"
+        );
+        assert!(en.contains("Reinstall shell integration."), "{en}");
+        assert!(!en.contains("加载块未安装"), "{en}");
+        assert!(!en.contains("重新安装 Shell 集成"), "{en}");
+        assert!(en.contains("核心原始消息"), "{en}");
+        assert!(en.contains("核心原始操作"), "{en}");
+        assert!(en.contains("profile: /tmp/.bashrc"), "{en}");
+
+        app.lang = crate::i18n::Language::Zh;
+        app.screen = Screen::Doctor(DoctorState {
+            findings: vec![DoctorFinding {
+                shell: Some(ShellKind::Bash),
+                severity: "warning",
+                code: "loader_missing",
+                message: "CORE EN MESSAGE".into(),
+                action: Some("CORE EN ACTION".into()),
+                detail: None,
+            }],
+            selected: 0,
+            scroll: 0,
+            busy: false,
+            error: None,
+        });
+        let zh = render_string(&mut app, 120, 30);
+        assert!(
+            zh.contains("此 Shell 配置文件中未安装 Alias Manager 加载器。"),
+            "{zh}"
+        );
+        assert!(zh.contains("重新安装 Shell 集成。"), "{zh}");
+        assert!(!zh.contains("CORE EN MESSAGE"), "{zh}");
+        assert!(!zh.contains("CORE EN ACTION"), "{zh}");
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

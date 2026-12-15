@@ -5,7 +5,13 @@
 //! `shell_setup` API for detection, planning and apply; no loader or sync
 //! logic is duplicated here.
 
-use crate::terminal::{self, TerminalSession};
+use crate::{
+    i18n::{Key, Language},
+    keybar::{self, Group, Hint},
+    terminal::{self, TerminalSession},
+    theme::Theme,
+    tr,
+};
 use aliasmgr_core::{
     config::AppPaths,
     detection::{self, ShellInstallation},
@@ -17,8 +23,8 @@ use aliasmgr_core::{
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
-    text::Line,
+    style::Style,
+    text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
@@ -103,6 +109,8 @@ pub struct SetupApp {
     quit: bool,
     dirty: bool,
     origin: SetupOrigin,
+    /// Shared `runtime.language` read from the config and refreshed on reload.
+    pub(crate) lang: Language,
 }
 
 impl SetupApp {
@@ -119,6 +127,7 @@ impl SetupApp {
         checked: &[ShellKind],
     ) -> Result<Self, AliasError> {
         let config = paths.load_config()?;
+        let lang = Language::from_config_value(&config.runtime.language);
         let mut app = Self {
             paths,
             config,
@@ -131,13 +140,14 @@ impl SetupApp {
             receiver: None,
             pending_overrides: BTreeMap::new(),
             user_touched: checked.iter().cloned().collect(),
-            status: "Detecting shells... version probes may take a moment.".into(),
+            status: tr!(lang, Key::SetupDetecting).to_string(),
             summary: Vec::new(),
             apply_attempts: 0,
             apply_successes: 0,
             quit: false,
             dirty: true,
             origin,
+            lang,
         };
         app.start_detection(false);
         Ok(app)
@@ -145,6 +155,13 @@ impl SetupApp {
 
     pub(crate) fn origin(&self) -> SetupOrigin {
         self.origin
+    }
+
+    pub(crate) fn set_language(&mut self, language: Language) {
+        if self.lang != language {
+            self.lang = language;
+            self.dirty = true;
+        }
     }
 
     pub(crate) fn is_quit(&self) -> bool {
@@ -223,6 +240,7 @@ impl SetupApp {
     /// this screen is open is reflected by the next detection/plan/preview.
     fn reload_config(&mut self) {
         if let Ok(config) = self.paths.load_config() {
+            self.lang = Language::from_config_value(&config.runtime.language);
             self.config = config;
         }
     }
@@ -236,7 +254,7 @@ impl SetupApp {
         self.rows.clear();
         self.plans.clear();
         self.pending_overrides.clear();
-        self.status = "Detecting shells... version probes may take a moment.".into();
+        self.status = tr!(self.lang, Key::SetupDetecting).to_string();
         let config = self.config.clone();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -276,17 +294,11 @@ impl SetupApp {
         if changed {
             self.rebuild_plans();
             if self.detecting {
-                self.status = format!(
-                    "Detected {}/4 shells; version probes may still be running.",
-                    self.rows.len()
-                );
+                self.status = tr!(self.lang, Key::SetupDetectedProgress, self.rows.len());
             } else if self.rows.len() == SUPPORTED_SHELLS.len() {
-                self.status = "Space selects, Enter previews, r rescans, q quits.".into();
+                self.status = tr!(self.lang, Key::SetupReadyKeys).to_string();
             } else {
-                self.status = format!(
-                    "Detection stopped after {} shells; press r to rescan.",
-                    self.rows.len()
-                );
+                self.status = tr!(self.lang, Key::SetupDetectionStopped, self.rows.len());
             }
             self.dirty = true;
         }
@@ -432,9 +444,9 @@ impl SetupApp {
             focus: PathFocus::Executable,
         };
         self.status = if is_wsl {
-            "WSL launcher detected. Enter a native Windows executable (for example Git Bash) and an absolute profile/RC path, or Esc and run doctor inside the distribution.".into()
+            tr!(self.lang, Key::SetupWslPathStatus).to_string()
         } else {
-            "Enter an absolute executable path, then a profile/RC path. Leading ~/ expands. Esc cancels.".into()
+            tr!(self.lang, Key::SetupPathStatus).to_string()
         };
         self.dirty = true;
     }
@@ -464,7 +476,7 @@ impl SetupApp {
                 .collect()
         };
         if kinds.is_empty() {
-            self.status = "Select at least one shell first.".into();
+            self.status = tr!(self.lang, Key::SetupSelectAtLeastOne).to_string();
             self.mode = Mode::List;
             self.dirty = true;
             return;
@@ -477,35 +489,26 @@ impl SetupApp {
             }
             seen.push(kind.clone());
             let Some(plan) = self.plan_for(&kind) else {
-                self.status = format!("{}: no setup plan", kind.label());
+                self.status = tr!(self.lang, Key::SetupNoPlan, kind.label());
                 self.mode = Mode::List;
                 self.dirty = true;
                 return;
             };
             match plan.action {
                 SetupAction::WslManual if !self.pending_overrides.contains_key(&kind) => {
-                    self.status = format!(
-                        "{} is the WSL launcher; press Enter to enter a native Windows executable, or run doctor inside WSL.",
-                        kind.label()
-                    );
+                    self.status = tr!(self.lang, Key::SetupWslChooseNative, kind.label());
                     self.mode = Mode::List;
                     self.dirty = true;
                     return;
                 }
                 SetupAction::NeedsPath if !plan.detected => {
-                    self.status = format!(
-                        "{} still needs an executable that exists; press Enter on it and supply the paths.",
-                        kind.label()
-                    );
+                    self.status = tr!(self.lang, Key::SetupNeedsExistingExe, kind.label());
                     self.mode = Mode::List;
                     self.dirty = true;
                     return;
                 }
                 SetupAction::NeedsPath if !self.pending_overrides.contains_key(&kind) => {
-                    self.status = format!(
-                        "{} still needs an executable and profile path; press Enter on it first.",
-                        kind.label()
-                    );
+                    self.status = tr!(self.lang, Key::SetupNeedsPathsFirst, kind.label());
                     self.mode = Mode::List;
                     self.dirty = true;
                     return;
@@ -529,16 +532,13 @@ impl SetupApp {
             ) {
                 Ok(Some(preview)) => preview,
                 Ok(None) => {
-                    self.status = format!(
-                        "{} has no usable profile target; enter a path first.",
-                        kind.label()
-                    );
+                    self.status = tr!(self.lang, Key::SetupNoProfileTarget, kind.label());
                     self.mode = Mode::List;
                     self.dirty = true;
                     return;
                 }
                 Err(error) => {
-                    self.status = format!("{}: {error}", kind.label());
+                    self.status = tr!(self.lang, Key::SetupShellError, kind.label(), error);
                     self.mode = Mode::List;
                     self.dirty = true;
                     return;
@@ -550,7 +550,7 @@ impl SetupApp {
             });
         }
         if previews.is_empty() {
-            self.status = "Select at least one shell first.".into();
+            self.status = tr!(self.lang, Key::SetupSelectAtLeastOne).to_string();
             self.mode = Mode::List;
             self.dirty = true;
             return;
@@ -559,7 +559,7 @@ impl SetupApp {
             previews,
             scroll: 0,
         };
-        self.status = "Review every target and block. y applies exactly these, n cancels.".into();
+        self.status = tr!(self.lang, Key::SetupReviewConfirm).to_string();
         self.dirty = true;
     }
 
@@ -575,15 +575,20 @@ impl SetupApp {
         };
         let executable_path = aliasmgr_core::config::expand_home_path(Path::new(executable.trim()));
         if !executable_path.is_absolute() {
-            self.status = format!(
-                "Executable path must be absolute; use ~/... to expand the home directory (got {}).",
+            self.status = tr!(
+                self.lang,
+                Key::SetupExecutableMustBeAbsolute,
                 executable_path.display()
             );
             self.dirty = true;
             return;
         }
         if !executable_path.is_file() {
-            self.status = format!("Executable not found: {}", executable_path.display());
+            self.status = tr!(
+                self.lang,
+                Key::SetupExecutableNotFound,
+                executable_path.display()
+            );
             self.dirty = true;
             return;
         }
@@ -593,10 +598,7 @@ impl SetupApp {
         } else {
             let path = aliasmgr_core::config::expand_home_path(Path::new(profile_path));
             if !path.is_absolute() {
-                self.status = format!(
-                    "Profile/RC path must be absolute; use ~/... to expand the home directory (got {}).",
-                    path.display()
-                );
+                self.status = tr!(self.lang, Key::SetupProfileMustBeAbsolute, path.display());
                 self.dirty = true;
                 return;
             }
@@ -611,13 +613,13 @@ impl SetupApp {
         ) {
             Ok(plan) => plan,
             Err(error) => {
-                self.status = format!("{}: {error}", kind.label());
+                self.status = tr!(self.lang, Key::SetupShellError, kind.label(), error);
                 self.dirty = true;
                 return;
             }
         };
         if !plan.detected {
-            self.status = format!("{} executable was not detected.", kind.label());
+            self.status = tr!(self.lang, Key::SetupExecutableNotDetected, kind.label());
             self.dirty = true;
             return;
         }
@@ -666,25 +668,26 @@ impl SetupApp {
             };
             match shell_setup::apply_shell_setup(&self.paths, &kind, &options) {
                 Ok(outcome) => {
-                    let mut line = format!("{}: enabled", kind.label());
+                    let mut facts = vec![tr!(self.lang, Key::SetupResultEnabled).to_string()];
                     if outcome.loader_changed {
-                        line.push_str(", loader installed");
+                        facts.push(tr!(self.lang, Key::SetupLoaderInstalledWord).to_string());
                     } else if outcome.loader_installed {
-                        line.push_str(", loader already present");
+                        facts.push(tr!(self.lang, Key::SetupLoaderPresentWord).to_string());
                     }
                     if let Some(error) = &outcome.loader_error {
-                        line.push_str(&format!(", loader error: {error}"));
+                        facts.push(tr!(self.lang, Key::SetupLoaderErrorWord, error));
                     }
                     if let Some(error) = &outcome.sync_error {
-                        line.push_str(&format!(", sync error: {error}"));
+                        facts.push(tr!(self.lang, Key::SetupSyncErrorWord, error));
                     } else if let Some(run) = &outcome.sync {
                         if run.failed() {
-                            line.push_str(&format!(
-                                ", sync failed: {}",
+                            facts.push(tr!(
+                                self.lang,
+                                Key::SetupSyncFailedWord,
                                 run.failure_summary().join("; ")
                             ));
                         } else {
-                            line.push_str(", sync ok");
+                            facts.push(tr!(self.lang, Key::SetupSyncOkWord).to_string());
                         }
                     }
                     if !outcome.has_errors() {
@@ -694,20 +697,29 @@ impl SetupApp {
                         self.pending_overrides.remove(&kind);
                     }
                     applied.push((kind.clone(), outcome.executable.clone()));
+                    let line = tr!(
+                        self.lang,
+                        Key::SetupShellLine,
+                        kind.label(),
+                        facts.join(tr!(self.lang, Key::SetupListSeparator))
+                    );
                     summary.push(line);
                     if outcome.loader_installed {
-                        summary.push(format!(
-                            "Reload: {}",
+                        summary.push(tr!(
+                            self.lang,
+                            Key::SetupReloadLine,
                             sync::reload_command(&self.paths.root, &kind)
                         ));
                     }
                 }
-                Err(error) => summary.push(format!("{}: {error}", kind.label())),
+                Err(error) => {
+                    summary.push(tr!(self.lang, Key::SetupShellLine, kind.label(), error))
+                }
             }
         }
         self.summary = summary.clone();
         self.status = if summary.is_empty() {
-            "No changes.".into()
+            tr!(self.lang, Key::SetupNoChanges).to_string()
         } else {
             summary.join("\n")
         };
@@ -750,7 +762,7 @@ impl SetupApp {
             return;
         };
         if row.wsl {
-            self.status = "WSL launcher rows cannot be disabled from Windows.".into();
+            self.status = tr!(self.lang, Key::SetupWslCannotDisable).to_string();
             self.dirty = true;
             return;
         }
@@ -762,12 +774,9 @@ impl SetupApp {
                 self.checked.remove(&kind);
                 self.pending_overrides.remove(&kind);
                 self.rebuild_plans();
-                self.status = format!(
-                    "{} disabled; its loader block is left in place until removed with the CLI shell uninstall command.",
-                    kind.label()
-                );
+                self.status = tr!(self.lang, Key::SetupDisabledNote, kind.label());
             }
-            Err(error) => self.status = format!("{}: {error}", kind.label()),
+            Err(error) => self.status = tr!(self.lang, Key::SetupShellError, kind.label(), error),
         }
         self.dirty = true;
     }
@@ -780,8 +789,7 @@ impl SetupApp {
             return;
         };
         if row.wsl {
-            self.status =
-                "WSL launcher rows cannot use Windows executable/profile overrides.".into();
+            self.status = tr!(self.lang, Key::SetupWslCannotOverride).to_string();
             self.dirty = true;
             return;
         }
@@ -796,10 +804,7 @@ impl SetupApp {
         self.user_touched.insert(kind.clone());
         self.checked.insert(kind.clone());
         self.rebuild_plans();
-        self.status = format!(
-            "{}: executable/profile overrides will be cleared and platform defaults used. Enter previews; nothing is written yet.",
-            kind.label()
-        );
+        self.status = tr!(self.lang, Key::SetupOverridesCleared, kind.label());
         self.dirty = true;
     }
 
@@ -827,9 +832,7 @@ impl SetupApp {
                         let kind = row.kind.clone();
                         let wsl = row.wsl;
                         if wsl {
-                            self.status =
-                                "WSL launcher: press Enter to enter a native Windows executable, or run doctor inside the distribution."
-                                    .into();
+                            self.status = tr!(self.lang, Key::SetupWslLauncherHint).to_string();
                         } else {
                             self.user_touched.insert(kind.clone());
                             if !self.checked.remove(&kind) {
@@ -841,7 +844,7 @@ impl SetupApp {
                 }
                 KeyCode::Enter => {
                     if self.detecting {
-                        self.status = "Still detecting; wait for the rows to appear.".into();
+                        self.status = tr!(self.lang, Key::SetupStillDetecting).to_string();
                         self.dirty = true;
                     } else if let Some(action) = self.current_plan().map(|plan| plan.action) {
                         match action {
@@ -851,8 +854,7 @@ impl SetupApp {
                                         kind: row.kind.clone(),
                                     };
                                     self.status =
-                                        "Choose 1 (install and restart), 2 (enter paths), or 3 (cancel)."
-                                            .into();
+                                        tr!(self.lang, Key::SetupNeedsPathChoiceHint).to_string();
                                     self.dirty = true;
                                 }
                             }
@@ -957,17 +959,14 @@ impl SetupApp {
             },
             Mode::NeedsPathChoice { kind } => match key.code {
                 KeyCode::Char('1') => {
-                    self.status = format!(
-                        "Install {} and add it to PATH, then restart aliasmgr and run doctor again.",
-                        kind.label()
-                    );
+                    self.status = tr!(self.lang, Key::SetupInstallInstruction, kind.label());
                     self.mode = Mode::List;
                     self.dirty = true;
                 }
                 KeyCode::Char('2') => self.begin_path_input(),
                 KeyCode::Char('3') | KeyCode::Esc => {
                     self.mode = Mode::List;
-                    self.status = "Cancelled.".into();
+                    self.status = tr!(self.lang, Key::SetupCancelled).to_string();
                     self.dirty = true;
                 }
                 _ => {}
@@ -996,7 +995,7 @@ impl SetupApp {
                 KeyCode::Char('y' | 'Y') => self.apply_confirmed(),
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {
                     self.mode = Mode::List;
-                    self.status = "Cancelled.".into();
+                    self.status = tr!(self.lang, Key::SetupCancelled).to_string();
                     self.dirty = true;
                 }
                 _ => {}
@@ -1018,8 +1017,7 @@ impl SetupApp {
                         _ => {
                             self.mode = Mode::List;
                             self.rebuild_plans();
-                            self.status =
-                                "Some shells failed; fix the path or retry, or q to return.".into();
+                            self.status = tr!(self.lang, Key::SetupSomeFailed).to_string();
                         }
                     }
                 } else {
@@ -1033,20 +1031,86 @@ impl SetupApp {
 }
 
 fn render(frame: &mut Frame, app: &SetupApp) {
-    render_in(frame, frame.area(), app);
+    let theme = Theme::detect();
+    render_in(frame, frame.area(), app, theme);
+}
+
+fn styled_block<'a>(theme: Theme, title: &str) -> Block<'a> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_set(theme.border_set())
+        .border_style(theme.muted())
+        .title(Line::from(Span::styled(title.to_string(), theme.title())))
+}
+
+fn loader_status_label(language: Language, status: &str) -> &'static str {
+    match status {
+        "installed" => Key::SetupLoaderStatusInstalled.text(language),
+        "missing" => Key::SetupLoaderStatusMissing.text(language),
+        "unavailable" => Key::SetupLoaderStatusUnavailable.text(language),
+        "error" => Key::SetupLoaderStatusError.text(language),
+        _ => "...",
+    }
+}
+
+/// Shared key groups for the embedded footer and the standalone setup screen's
+/// own Keys block. Doctor advertises only its own keys; other origins include
+/// the settings-panel actions.
+pub(crate) fn key_groups(origin: SetupOrigin, language: Language) -> Vec<Group> {
+    let move_hint = Hint::new("Up/Down", tr!(language, Key::KeyMove));
+    if origin == SetupOrigin::Doctor {
+        vec![
+            Group::new(100, vec![move_hint]),
+            Group::new(
+                95,
+                vec![
+                    Hint::new("Space", tr!(language, Key::KeyEnable)),
+                    Hint::new("Enter", tr!(language, Key::KeyPreviewApply)),
+                ],
+            ),
+            Group::new(
+                90,
+                vec![
+                    Hint::new("r", tr!(language, Key::KeyRescan)),
+                    Hint::new("q", tr!(language, Key::KeyQuit)),
+                ],
+            ),
+        ]
+    } else {
+        let mut shell_hints = vec![Hint::new("r", tr!(language, Key::KeyRescan))];
+        if origin == SetupOrigin::Settings {
+            shell_hints.push(Hint::new("d", tr!(language, Key::KeyDisable)));
+        }
+        shell_hints.push(Hint::new("q", tr!(language, Key::KeySkipBack)));
+        vec![
+            Group::new(
+                100,
+                vec![move_hint, Hint::new("Space", tr!(language, Key::KeySelect))],
+            ),
+            Group::new(
+                95,
+                vec![
+                    Hint::new("Enter", tr!(language, Key::KeyPreviewApply)),
+                    Hint::new("e", tr!(language, Key::KeyPaths)),
+                    Hint::new("c", tr!(language, Key::KeyDefaults)),
+                ],
+            ),
+            Group::new(90, shell_hints),
+        ]
+    }
 }
 
 /// Renders the setup state into an arbitrary area so the TUI can embed it as a
 /// screen and the standalone `doctor` flow can use the whole terminal.
-pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp) {
+pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme) {
     let list_mode = matches!(app.mode, Mode::List);
     let chunks = if list_mode {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(2),
-                Constraint::Min(6),
-                Constraint::Length(3),
+                Constraint::Min(5),
+                Constraint::Length(4),
                 Constraint::Length(4),
             ])
             .split(area)
@@ -1057,29 +1121,26 @@ pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp) {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(2),
-                Constraint::Min(6),
+                Constraint::Min(5),
                 Constraint::Length(4),
             ])
             .split(area)
     };
 
     let title = match app.origin {
-        SetupOrigin::FirstRun => "Alias Manager — Shell integration (first run)",
-        SetupOrigin::Repair => "Alias Manager — Shell integration (repair)",
-        SetupOrigin::Preflight => "Alias Manager — Shell integration (required by this alias)",
-        SetupOrigin::Settings => "Alias Manager — Shell integration settings",
+        SetupOrigin::FirstRun => tr!(app.lang, Key::SetupTitleFirstRun),
+        SetupOrigin::Repair => tr!(app.lang, Key::SetupTitleRepair),
+        SetupOrigin::Preflight => tr!(app.lang, Key::SetupTitlePreflight),
+        SetupOrigin::Settings => tr!(app.lang, Key::SetupTitleSettings),
         SetupOrigin::Doctor => {
             if app.detecting {
-                "Alias Manager — Shell integration (detecting...)"
+                tr!(app.lang, Key::SetupTitleDoctorDetecting)
             } else {
-                "Alias Manager — Shell integration"
+                tr!(app.lang, Key::SetupTitleDoctor)
             }
         }
     };
-    frame.render_widget(
-        Paragraph::new(title).style(Style::default().add_modifier(Modifier::BOLD)),
-        chunks[0],
-    );
+    frame.render_widget(Paragraph::new(title).style(theme.title()), chunks[0]);
 
     if list_mode {
         let items = app
@@ -1097,25 +1158,25 @@ pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp) {
                 };
                 let plan = app.plans.get(index).and_then(|plan| plan.as_ref());
                 let loader = plan
-                    .map(|plan| plan.loader_status.as_str())
+                    .map(|plan| loader_status_label(app.lang, plan.loader_status.as_str()))
                     .unwrap_or("...");
                 let detail = if row.wsl {
-                    "WSL launcher (Enter: enter a native Windows path)".to_string()
+                    tr!(app.lang, Key::SetupWslRowDetail).to_string()
                 } else if row.detected {
                     format!(
                         "{} [{}]{}",
                         row.executable
                             .as_ref()
                             .map(|path| path.display().to_string())
-                            .unwrap_or_else(|| "<unknown>".into()),
+                            .unwrap_or_else(|| tr!(app.lang, Key::SetupUnknownPath).to_string()),
                         loader,
                         row.version
                             .as_ref()
-                            .map(|version| format!(" v{version}"))
+                            .map(|version| tr!(app.lang, Key::SetupVersionSuffix, version))
                             .unwrap_or_default()
                     )
                 } else {
-                    format!("not found [{loader}]")
+                    tr!(app.lang, Key::SetupNotFoundRow, loader)
                 };
                 let mut lines = vec![Line::from(format!(
                     "[{marker}] {:<16} {detail}",
@@ -1126,8 +1187,9 @@ pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp) {
                 if !row.wsl {
                     if let Some(target) = plan.and_then(|plan| plan.loader_target.as_ref()) {
                         let width = (area.width as usize).saturating_sub(14).max(8);
-                        lines.push(Line::from(format!(
-                            "    loader: {}",
+                        lines.push(Line::from(tr!(
+                            app.lang,
+                            Key::SetupLoaderTarget,
                             crate::text::truncate_display(
                                 &target.display().to_string(),
                                 width,
@@ -1140,32 +1202,25 @@ pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp) {
             })
             .collect::<Vec<_>>();
         let list = List::new(items)
-            .block(Block::default().borders(Borders::ALL).title("Shells"))
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+            .block(styled_block(theme, tr!(app.lang, Key::SetupShellsTitle)))
+            .highlight_style(theme.selected());
         let mut state = ListState::default();
         if !app.rows.is_empty() {
             state.select(Some(app.selected.min(app.rows.len() - 1)));
         }
         frame.render_stateful_widget(list, chunks[1], &mut state);
-        let mut keys = if app.origin == SetupOrigin::Doctor {
-            "↑/↓ or j/k move   Space enable   Enter preview/apply   r rescan   q quit".to_string()
-        } else {
-            "↑/↓ or j/k move   Space select   Enter preview/apply   e paths   c defaults   r rescan"
-                .to_string()
-        };
-        if app.origin == SetupOrigin::Settings {
-            keys.push_str("   d disable");
-        }
-        if app.origin != SetupOrigin::Doctor {
-            keys.push_str("   q skip");
-        }
+        let keys = keybar::render_groups(
+            theme,
+            &key_groups(app.origin, app.lang),
+            chunks[2].width.saturating_sub(2) as usize,
+            2,
+        );
         frame.render_widget(
-            Paragraph::new(keys)
-                .block(Block::default().borders(Borders::ALL).title("Keys"))
-                .wrap(Wrap { trim: true }),
+            Paragraph::new(ratatui::text::Text::from(keys))
+                .block(styled_block(theme, tr!(app.lang, Key::SetupKeysTitle))),
             chunks[2],
         );
-        frame.render_widget(status_widget(app), chunks[3]);
+        frame.render_widget(status_widget(app, theme), chunks[3]);
         return;
     }
 
@@ -1178,67 +1233,64 @@ pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp) {
             focus,
         } => {
             let marker = |is_focus: bool| if is_focus { ">" } else { " " };
-            Paragraph::new(format!(
-                "{} is not ready. Enter an absolute executable and profile/RC path.\n\
-                 {} Executable: {}\n\
-                 {} Profile/RC: {}\n\n\
-                 Leading ~/ (or ~\\) expands to the home directory. Tab switches fields, \
-                 Enter accepts, Esc cancels.",
+            Paragraph::new(tr!(
+                app.lang,
+                Key::SetupPathInputBody,
                 kind.label(),
                 marker(*focus == PathFocus::Executable),
                 executable,
                 marker(*focus == PathFocus::Profile),
                 profile
             ))
-            .block(Block::default().borders(Borders::ALL).title("Paths"))
+            .block(styled_block(theme, tr!(app.lang, Key::SetupPathsTitle)))
             .wrap(Wrap { trim: false })
+            .style(Style::default())
         }
-        Mode::NeedsPathChoice { kind } => Paragraph::new(format!(
-            "{} was not detected.\n\n\
-             1) Install {} and add it to PATH, then restart aliasmgr and run doctor again.\n\
-             2) It is installed in a non-standard location: enter the executable and profile/RC paths.\n\
-             3) Cancel without enabling this shell.",
+        Mode::NeedsPathChoice { kind } => Paragraph::new(tr!(
+            app.lang,
+            Key::SetupNeedsPathBody,
             kind.label(),
             kind.label()
         ))
-        .block(Block::default().borders(Borders::ALL).title("Options"))
+        .block(styled_block(theme, tr!(app.lang, Key::SetupOptionsTitle)))
         .wrap(Wrap { trim: false }),
         Mode::Confirm { previews, scroll } => {
             let mut text = String::new();
             for entry in previews {
-                text.push_str(&format!(
-                    "{} — {}\n{}\n\n",
+                text.push_str(&tr!(
+                    app.lang,
+                    Key::SetupConfirmHeading,
                     entry.kind.label(),
                     entry.preview.target.display(),
                     entry.preview.block.trim_end()
                 ));
             }
-            text.push_str("↑/↓ scroll   y = apply this exact set   n = cancel");
+            text.push_str(tr!(app.lang, Key::SetupConfirmKeys));
             Paragraph::new(text)
-                .block(Block::default().borders(Borders::ALL).title("Preview"))
+                .block(styled_block(theme, tr!(app.lang, Key::SetupPreviewTitle)))
                 .wrap(Wrap { trim: false })
                 .scroll((*scroll, 0))
         }
         Mode::Result => Paragraph::new(app.status.clone())
-            .block(Block::default().borders(Borders::ALL).title("Result"))
+            .block(styled_block(theme, tr!(app.lang, Key::SetupResultTitle)))
             .wrap(Wrap { trim: false }),
     };
     frame.render_widget(panel, chunks[1]);
-    frame.render_widget(status_widget(app), chunks[2]);
+    frame.render_widget(status_widget(app, theme), chunks[2]);
 }
 
-fn status_widget(app: &SetupApp) -> Paragraph<'_> {
+fn status_widget(app: &SetupApp, theme: Theme) -> Paragraph<'_> {
     let status = if app.mode == Mode::Result {
         if app.origin == SetupOrigin::Doctor {
-            "Press any key to rescan, q to quit.".to_string()
+            tr!(app.lang, Key::SetupResultDoctorFooter).to_string()
         } else {
-            "Press any key to return; the result above is kept.".to_string()
+            tr!(app.lang, Key::SetupResultFooter).to_string()
         }
     } else {
         app.status.clone()
     };
     Paragraph::new(status)
-        .block(Block::default().borders(Borders::ALL).title("Status"))
+        .block(styled_block(theme, tr!(app.lang, Key::SetupStatusTitle)))
         .wrap(Wrap { trim: true })
 }
 
@@ -1264,7 +1316,7 @@ fn event_loop(
         app.poll_detection();
     }
     if app.summary.is_empty() {
-        Ok("doctor: no changes".into())
+        Ok(tr!(app.lang, Key::SetupDoctorNoChanges).to_string())
     } else {
         Ok(app.summary.join("\n"))
     }
@@ -1330,6 +1382,7 @@ mod tests {
             quit: false,
             dirty: false,
             origin: SetupOrigin::Doctor,
+            lang: Language::En,
         };
         assert_eq!(app.apply_kinds(), vec![ShellKind::Bash]);
     }
@@ -1400,6 +1453,7 @@ mod tests {
             quit: false,
             dirty: false,
             origin: SetupOrigin::Doctor,
+            lang: Language::En,
         };
         app.apply_confirmed();
         let summary = app.summary.join("\n");
@@ -1530,6 +1584,7 @@ mod tests {
             quit: false,
             dirty: false,
             origin: SetupOrigin::Doctor,
+            lang: Language::En,
         };
         app.confirm_ready_row();
         let preview_kinds = match &app.mode {
@@ -1597,6 +1652,7 @@ mod tests {
             quit: false,
             dirty: false,
             origin: SetupOrigin::Doctor,
+            lang: Language::En,
         };
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         match app.mode {
@@ -1654,6 +1710,7 @@ mod tests {
             quit: false,
             dirty: false,
             origin: SetupOrigin::Doctor,
+            lang: Language::En,
         };
         app.confirm_ready_row();
         assert!(matches!(app.mode, Mode::List));
@@ -2202,6 +2259,69 @@ mod tests {
             app.status
         );
         assert!(app.pending_overrides.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn zh_language_pack_localizes_detection_status_and_key_groups() {
+        let root = ui_root("zh-pack");
+        let paths = AppPaths { root: root.clone() };
+        let mut config = paths.load_config().unwrap();
+        config.runtime.language = "zh".into();
+        config.save(&paths).unwrap();
+        let mut app = SetupApp::new_with_origin(paths, SetupOrigin::FirstRun, &[]).unwrap();
+        assert_eq!(app.lang, Language::Zh);
+        assert!(app.status.contains("正在检测 Shell"), "{}", app.status);
+        app.inject_rows_for_test(vec![
+            row(ShellKind::Bash, None),
+            row(ShellKind::Zsh, None),
+            row(ShellKind::PowerShell5, None),
+            row(ShellKind::PowerShell7, None),
+        ]);
+
+        let labels = |origin: SetupOrigin| -> Vec<String> {
+            key_groups(origin, Language::Zh)
+                .into_iter()
+                .flat_map(|group| group.hints)
+                .map(|hint| hint.label)
+                .collect()
+        };
+        let first_run = labels(SetupOrigin::FirstRun);
+        for expected in [
+            "移动",
+            "选择",
+            "预览/应用",
+            "路径",
+            "默认值",
+            "重新扫描",
+            "跳过/返回",
+        ] {
+            assert!(
+                first_run.iter().any(|label| label == expected),
+                "missing {expected}: {first_run:?}"
+            );
+        }
+        assert!(!first_run.iter().any(|label| label == "select"));
+        let doctor = labels(SetupOrigin::Doctor);
+        for expected in ["移动", "启用", "预览/应用", "重新扫描", "退出"] {
+            assert!(
+                doctor.iter().any(|label| label == expected),
+                "missing {expected}: {doctor:?}"
+            );
+        }
+        assert!(!doctor.iter().any(|label| {
+            matches!(label.as_str(), "paths" | "defaults" | "disable" | "select")
+        }));
+        let settings = labels(SetupOrigin::Settings);
+        assert!(settings.iter().any(|label| label == "禁用"));
+        let english = key_groups(SetupOrigin::FirstRun, Language::En)
+            .into_iter()
+            .flat_map(|group| group.hints)
+            .map(|hint| hint.label)
+            .collect::<Vec<_>>();
+        assert!(english.iter().any(|label| label == "preview/apply"));
+        assert!(english.iter().any(|label| label == "select"));
+        drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
 }

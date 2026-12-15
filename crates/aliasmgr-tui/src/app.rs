@@ -5,13 +5,15 @@
 
 use crate::{
     data::{self, JobKind, JobResult, Jobs, Snapshot},
+    i18n::{self, Key, Language},
     import_export::{ExportAction, ExportState, ImportAction, ImportState},
     input::{is_actionable, is_ctrl, TextInput},
     model::{DraftError, Editor, EditorOutcome, Field, ShellChoiceState},
-    settings::{SettingsOutcome, SettingsState},
+    settings::{SettingsField, SettingsOutcome, SettingsState},
     shell_setup_ui::{SetupApp, SetupOrigin},
     text,
     theme::Theme,
+    tr,
 };
 use aliasmgr_core::{
     config::AppPaths,
@@ -60,7 +62,7 @@ impl Default for Status {
     fn default() -> Self {
         Self {
             kind: StatusKind::Info,
-            text: "Ready. Press ? for help.".to_string(),
+            text: Key::Ready.text(Language::En).to_string(),
         }
     }
 }
@@ -98,10 +100,15 @@ pub enum PreviewMode {
 
 impl PreviewMode {
     pub fn label(self) -> &'static str {
-        match self {
-            PreviewMode::Alias => "alias definition",
-            PreviewMode::File => "whole shell file",
-        }
+        self.label_in(Language::En)
+    }
+
+    pub fn label_in(self, language: Language) -> &'static str {
+        let key = match self {
+            PreviewMode::Alias => Key::ModeAliasDefinition,
+            PreviewMode::File => Key::ModeWholeShellFile,
+        };
+        key.text(language)
     }
 }
 
@@ -243,6 +250,8 @@ pub struct App {
     pub modal: Option<Modal>,
     pub status: Status,
     pub theme: Theme,
+    /// Shared `runtime.language` mode read at startup / config reload.
+    pub lang: Language,
     pub should_quit: bool,
     pub dirty: bool,
     pub jobs: Jobs,
@@ -269,6 +278,10 @@ pub struct App {
 impl App {
     pub fn new(root: PathBuf) -> Result<Self, AliasError> {
         AppPaths { root: root.clone() }.ensure_directories()?;
+        let language = AppPaths { root: root.clone() }
+            .load_config()
+            .map(|config| Language::from_config_value(&config.runtime.language))
+            .unwrap_or(Language::En);
         // A sync interrupted by a crash leaves a journal. Recover it through
         // the shared core helper under the same lock sync uses; never write a
         // second recovery implementation here.
@@ -284,9 +297,9 @@ impl App {
                         .recover_pending_operations()
                         .map_err(|error| error.to_string()),
                 ),
-                Err(error) => Some(Err(format!("sync lock unavailable: {error}"))),
+                Err(error) => Some(Err(tr!(language, Key::ErrSyncLockUnavailable, error))),
             },
-            Err(error) => Some(Err(format!("cannot inspect the journal: {error}"))),
+            Err(error) => Some(Err(tr!(language, Key::ErrCannotInspectJournal, error))),
         };
         let database = Database::open(root.join("aliases.db"))?;
         let snapshot = data::load_snapshot(&database, &root)?;
@@ -312,8 +325,12 @@ impl App {
             show_detail: false,
             wide_layout: false,
             modal: None,
-            status: Status::default(),
+            status: Status {
+                kind: StatusKind::Info,
+                text: language.text(Key::Ready).to_string(),
+            },
             theme: Theme::detect(),
+            lang: language,
             should_quit: false,
             dirty: true,
             jobs: Jobs::new(),
@@ -333,11 +350,11 @@ impl App {
         match recovery {
             Some(Ok(())) => app.set_status(
                 StatusKind::Warning,
-                "recovered an interrupted sync; verify with Doctor and sync again",
+                tr!(language, Key::RecoveredInterruptedSync).to_string(),
             ),
             Some(Err(error)) => app.set_status(
                 StatusKind::Error,
-                format!("pending sync journal could not be recovered: {error}; run Doctor"),
+                tr!(language, Key::JournalRecoveryFailed, error),
             ),
             None => {}
         }
@@ -358,21 +375,22 @@ impl App {
             Err(error) => {
                 self.set_status(
                     StatusKind::Error,
-                    format!("could not read config.toml for shell integration: {error}"),
+                    tr!(self.lang, Key::ConfigReadForShellIntegrationFailed, error),
                 );
                 return;
             }
         };
+        let language = Language::from_config_value(&config.runtime.language);
+        if language != self.lang {
+            self.apply_language(language);
+        }
         let enabled = shell_setup::enabled_shells(&config);
         if !config_exists && enabled.is_empty() {
             self.open_shell_setup(SetupOrigin::FirstRun, &[]);
             return;
         }
         if enabled.is_empty() {
-            self.set_status(
-                StatusKind::Info,
-                "shell integration is not configured; press S to open settings and enable a shell",
-            );
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::ShellNotConfigured));
         }
         self.start_shell_scan();
     }
@@ -390,7 +408,7 @@ impl App {
             Err(error) => {
                 self.set_status(
                     StatusKind::Warning,
-                    format!("shell detection skipped: config.toml could not be read ({error})"),
+                    tr!(self.lang, Key::ShellDetectionSkippedConfig, error),
                 );
                 return;
             }
@@ -514,10 +532,7 @@ impl App {
             self.pending_shell_notices = notices;
             self.maybe_show_shell_notice();
         } else if enabled.is_empty() {
-            self.set_status(
-                StatusKind::Info,
-                "shell integration is not configured; press S to open settings and enable a shell",
-            );
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::ShellNotConfigured));
         }
     }
 
@@ -546,6 +561,10 @@ impl App {
         };
         match SetupApp::new_with_origin(paths, origin, checked) {
             Ok(state) => {
+                let language = state.lang;
+                if language != self.lang {
+                    self.apply_language(language);
+                }
                 let previous = std::mem::replace(&mut self.screen, Screen::Browse);
                 self.suspended = Some(Box::new(previous));
                 self.screen = Screen::ShellSetup(Box::new(state));
@@ -553,7 +572,7 @@ impl App {
             }
             Err(error) => self.set_status(
                 StatusKind::Error,
-                format!("could not open shell integration: {error}"),
+                tr!(self.lang, Key::ShellSetupOpenFailed, error),
             ),
         }
     }
@@ -585,67 +604,62 @@ impl App {
         match origin {
             SetupOrigin::FirstRun if success && !failed => self.set_status(
                 StatusKind::Success,
-                format!("shell integration ready; reload is still manual\n{summary}"),
+                tr!(self.lang, Key::ShellReady, summary),
             ),
             SetupOrigin::FirstRun if success => self.set_status(
                 StatusKind::Warning,
-                format!(
-                    "shell integration partially updated; some shells failed and may still not load aliases\n{summary}"
-                ),
+                tr!(self.lang, Key::ShellPartiallyUpdated, summary),
             ),
             SetupOrigin::FirstRun if attempted => self.set_status(
                 StatusKind::Error,
-                format!(
-                    "shell setup did not complete; nothing was reported as ready\n{summary}"
-                ),
+                tr!(self.lang, Key::ShellSetupDidNotComplete, summary),
             ),
             SetupOrigin::FirstRun => {
                 // Skipping is a real choice: persist an empty enabled list so
                 // the full wizard is not shown on every launch. A configuration
                 // that already existed is never modified.
                 match self.persist_first_run_skip() {
-                    Ok(()) => self.set_status(
-                        StatusKind::Warning,
-                        "shell integration skipped; add/edit is blocked until a shell is enabled in Settings (S)",
-                    ),
+                    Ok(()) => {
+                        self.set_status(StatusKind::Warning, tr!(self.lang, Key::ShellSkipped))
+                    }
                     Err(error) => self.set_status(
                         StatusKind::Error,
-                        format!(
-                            "shell integration skipped, but config.toml could not be saved: {error}; the wizard may appear again"
-                        ),
+                        tr!(self.lang, Key::ShellSkippedConfigSaveFailed, error),
                     ),
                 }
             }
             SetupOrigin::Preflight if success && !failed => self.set_status(
                 StatusKind::Success,
-                "shell integration updated; press Ctrl+S to save the alias again",
+                tr!(self.lang, Key::ShellUpdatedSaveAgain),
             ),
             SetupOrigin::Preflight if success => self.set_status(
                 StatusKind::Warning,
-                format!(
-                    "some shells were updated, but others failed; press Ctrl+S to re-check the draft\n{summary}"
-                ),
+                tr!(self.lang, Key::ShellSomeUpdatedFailed, summary),
             ),
             SetupOrigin::Preflight if attempted => self.set_status(
                 StatusKind::Error,
-                format!(
-                    "shell setup did not complete; the draft is kept and nothing was saved\n{summary}"
-                ),
+                tr!(self.lang, Key::ShellSetupDidNotCompleteDraftKept, summary),
             ),
             SetupOrigin::Preflight => self.set_status(
                 StatusKind::Warning,
-                "shell setup closed; the draft is kept and nothing was saved",
+                tr!(self.lang, Key::ShellSetupClosedDraftKept),
             ),
             SetupOrigin::Settings | SetupOrigin::Repair => {
                 if success && !failed {
-                    self.set_status(StatusKind::Success, "shell integration updated");
+                    self.set_status(
+                        StatusKind::Success,
+                        tr!(self.lang, Key::ShellIntegrationUpdated),
+                    );
                 } else if attempted {
                     self.set_status(
                         StatusKind::Warning,
-                        format!("shell integration finished with errors\n{summary}"),
+                        tr!(self.lang, Key::ShellIntegrationFinishedWithErrors, summary),
                     );
                 } else {
-                    self.set_status(StatusKind::Info, "shell integration closed");
+                    self.set_status(
+                        StatusKind::Info,
+                        tr!(self.lang, Key::ShellIntegrationClosed),
+                    );
                 }
             }
             SetupOrigin::Doctor => {}
@@ -759,7 +773,7 @@ impl App {
     }
 
     pub fn busy_label(&self) -> Option<String> {
-        self.jobs.running().map(JobKind::label)
+        self.jobs.running().map(|kind| kind.label_in(self.lang))
     }
 
     fn recompute_visible(&mut self) {
@@ -811,25 +825,123 @@ impl App {
                 true
             }
             Err(error) => {
-                self.set_status(StatusKind::Error, format!("refresh failed: {error}"));
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::RefreshFailed, error));
                 false
             }
         }
     }
 
+    /// Re-reads `runtime.language` from the shared configuration. Returns true
+    /// when the TUI language changed; callers repaint and report the change.
+    fn reload_language_from_config(&mut self) -> bool {
+        let Ok(config) = (AppPaths {
+            root: self.root.clone(),
+        })
+        .load_config() else {
+            return false;
+        };
+        let language = Language::from_config_value(&config.runtime.language);
+        if language == self.lang {
+            return false;
+        }
+        self.apply_language(language);
+        true
+    }
+
+    fn apply_language(&mut self, language: Language) {
+        self.lang = language;
+        self.sync_language_to_states();
+        if let Screen::Help(state) = &mut self.screen {
+            state.title = tr!(language, Key::HelpTitle).to_string();
+            state.lines = help_lines_in(language);
+            state.scroll = 0;
+        }
+        self.dirty = true;
+    }
+
+    fn sync_language_to_states(&mut self) {
+        let language = self.lang;
+        if let Some(screen) = &mut self.suspended {
+            Self::apply_language_to_screen(screen, language);
+        }
+        Self::apply_language_to_screen(&mut self.screen, language);
+    }
+
+    fn apply_language_to_screen(screen: &mut Screen, language: Language) {
+        match screen {
+            Screen::Settings(state) => state.set_language(language),
+            Screen::Import(state) => state.lang = language,
+            Screen::Export(state) => state.lang = language,
+            Screen::ShellSetup(state) => state.set_language(language),
+            _ => {}
+        }
+    }
+
+    /// Persists a language code to the shared `config.toml` through core
+    /// validation, preserving every other field and unknown top-level key.
+    fn persist_language(&self, code: &str) -> Result<Language, String> {
+        let normalized = match code.trim() {
+            "en" => "en",
+            "zh" => "zh",
+            other => return Err(tr!(self.lang, Key::UnsupportedLanguage, other)),
+        };
+        let paths = AppPaths {
+            root: self.root.clone(),
+        };
+        let mut config = paths.load_config().map_err(|error| error.to_string())?;
+        config.runtime.language = normalized.to_owned();
+        config.validate().map_err(|error| error.to_string())?;
+        config.save(&paths).map_err(|error| error.to_string())?;
+        Ok(Language::from_config_value(normalized))
+    }
+
+    /// The Browse `L` shortcut: switch between en and zh immediately, repaint
+    /// and persist the shared mode. A failed write leaves the old language.
+    fn toggle_language(&mut self) {
+        let next = self.lang.other();
+        match self.persist_language(next.code()) {
+            Ok(language) => {
+                self.apply_language(language);
+                let message = tr!(
+                    self.lang,
+                    Key::LanguageSetStatus,
+                    self.lang.code(),
+                    self.lang.native_name()
+                );
+                self.set_status(StatusKind::Info, message);
+            }
+            Err(error) => {
+                let message = tr!(self.lang, Key::LanguageSaveFailed, error);
+                self.set_status(StatusKind::Error, message);
+            }
+        }
+    }
+
     /// Re-reads the database on demand and reports whether another front end
-    /// changed it since the last snapshot.
+    /// changed it since the last snapshot. Also picks up an external
+    /// `runtime.language` change from `config.toml`.
     pub fn manual_refresh(&mut self) {
         let before = self.snapshot.fingerprint.clone();
+        let language_changed = self.reload_language_from_config();
         if !self.reload() {
             return;
         }
-        if before == self.snapshot.fingerprint {
-            self.set_status(StatusKind::Info, "refreshed; no external changes");
+        let external = before != self.snapshot.fingerprint;
+        if language_changed {
+            let code = self.lang.code();
+            let name = self.lang.native_name();
+            let message = if external {
+                tr!(self.lang, Key::RefreshedExternalWithLanguage, code, name)
+            } else {
+                tr!(self.lang, Key::RefreshedLanguageOnly, code, name)
+            };
+            self.set_status(StatusKind::Info, message);
+        } else if !external {
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::RefreshedNoExternal));
         } else {
             self.set_status(
                 StatusKind::Info,
-                "refreshed; external changes applied from the shared database",
+                tr!(self.lang, Key::RefreshedExternalApplied),
             );
         }
     }
@@ -867,12 +979,12 @@ impl App {
             if editor_open {
                 self.set_status(
                     StatusKind::Warning,
-                    "records changed in another front end; saving will ask before overwriting",
+                    tr!(self.lang, Key::ChangedExternalSavingAsks),
                 );
             } else {
                 self.set_status(
                     StatusKind::Info,
-                    "records changed in another front end; list refreshed",
+                    tr!(self.lang, Key::ChangedExternalListRefreshed),
                 );
             }
         }
@@ -1060,6 +1172,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('q') => self.request_quit(),
+            KeyCode::Char('L') => self.toggle_language(),
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
             KeyCode::PageDown => self.page(1),
@@ -1092,13 +1205,12 @@ impl App {
             KeyCode::Char('F') => {
                 self.filter.fuzzy = !self.filter.fuzzy;
                 self.recompute_visible();
-                self.set_status(
-                    StatusKind::Info,
-                    format!(
-                        "fuzzy search {}",
-                        if self.filter.fuzzy { "on" } else { "off" }
-                    ),
-                );
+                let key = if self.filter.fuzzy {
+                    Key::FuzzySearchOn
+                } else {
+                    Key::FuzzySearchOff
+                };
+                self.set_status(StatusKind::Info, tr!(self.lang, key));
             }
             KeyCode::Char(' ') => self.toggle_selected_enabled(),
             KeyCode::Tab | KeyCode::BackTab => {
@@ -1142,12 +1254,15 @@ impl App {
         self.selected = 0;
         self.list_offset = 0;
         self.recompute_visible();
-        self.set_status(StatusKind::Info, "filters cleared; showing all aliases");
+        self.set_status(StatusKind::Info, tr!(self.lang, Key::FiltersCleared));
     }
 
     fn edit_selected(&mut self) {
         let Some(alias) = self.selected_alias_cloned() else {
-            self.set_status(StatusKind::Warning, "no alias selected");
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::NoAliasSelectedStatus),
+            );
             return;
         };
         self.screen = Screen::Editor(Box::new(Editor::new(Some(&alias))));
@@ -1157,7 +1272,10 @@ impl App {
 
     fn open_rename(&mut self) {
         let Some(alias) = self.selected_alias_cloned() else {
-            self.set_status(StatusKind::Warning, "no alias selected");
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::NoAliasSelectedStatus),
+            );
             return;
         };
         let error = self.rename_error(&alias, &alias.name);
@@ -1171,7 +1289,10 @@ impl App {
 
     fn open_delete(&mut self) {
         let Some(alias) = self.selected_alias_cloned() else {
-            self.set_status(StatusKind::Warning, "no alias selected");
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::NoAliasSelectedStatus),
+            );
             return;
         };
         self.modal = Some(Modal::ConfirmDelete {
@@ -1182,8 +1303,8 @@ impl App {
 
     fn open_help(&mut self) {
         self.screen = Screen::Help(ScrollState {
-            title: "Help".to_string(),
-            lines: help_lines(),
+            title: tr!(self.lang, Key::HelpTitle).to_string(),
+            lines: help_lines_in(self.lang),
             scroll: 0,
         });
         self.dirty = true;
@@ -1204,7 +1325,7 @@ impl App {
             })
             .collect::<Vec<_>>();
         if entries.is_empty() {
-            self.set_status(StatusKind::Info, "no tags in the database");
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::NoTagsInDatabase));
             return;
         }
         self.modal = Some(Modal::TagFilter { entries, cursor: 0 });
@@ -1231,61 +1352,89 @@ impl App {
         self.filter.sort = fields[next];
         self.filter.descending = false;
         self.recompute_visible();
-        self.set_status(
-            StatusKind::Info,
-            format!("sort: {} (ascending)", sort_label(self.filter.sort)),
+        let message = tr!(
+            self.lang,
+            Key::SortAscendingStatus,
+            sort_label_in(self.lang, self.filter.sort)
         );
+        self.set_status(StatusKind::Info, message);
     }
 
     fn toggle_descending(&mut self) {
         self.filter.descending = !self.filter.descending;
         self.recompute_visible();
-        self.set_status(
-            StatusKind::Info,
-            format!(
-                "sort: {} ({})",
-                sort_label(self.filter.sort),
-                if self.filter.descending {
-                    "descending"
-                } else {
-                    "ascending"
-                }
-            ),
+        let direction = if self.filter.descending {
+            tr!(self.lang, Key::Descending)
+        } else {
+            tr!(self.lang, Key::Ascending)
+        };
+        let message = tr!(
+            self.lang,
+            Key::SortStatus,
+            sort_label_in(self.lang, self.filter.sort),
+            direction
         );
+        self.set_status(StatusKind::Info, message);
     }
 
     fn open_import(&mut self) {
-        self.screen = Screen::Import(ImportState::new());
+        let mut state = ImportState::new();
+        state.lang = self.lang;
+        self.screen = Screen::Import(state);
         self.dirty = true;
     }
 
     fn open_export(&mut self) {
-        self.screen = Screen::Export(ExportState::new());
+        let mut state = ExportState::new();
+        state.lang = self.lang;
+        self.screen = Screen::Export(state);
         self.dirty = true;
     }
 
     fn open_settings(&mut self) {
         match SettingsState::new(&self.root) {
             Ok(state) => {
+                let language = state.lang;
+                if language != self.lang {
+                    self.apply_language(language);
+                }
                 self.screen = Screen::Settings(Box::new(state));
                 self.dirty = true;
             }
             Err(error) => {
                 self.set_status(
                     StatusKind::Error,
-                    format!("could not load config.toml: {error}"),
+                    tr!(self.lang, Key::SettingsLoadFailed, error),
                 );
             }
         }
     }
 
     fn handle_settings_key(&mut self, key: KeyEvent) {
-        let (outcome, dirty) = if let Screen::Settings(state) = &mut self.screen {
-            (state.handle_key(key), state.is_dirty())
-        } else {
-            return;
+        let before_language = match &self.screen {
+            Screen::Settings(state) => Some(state.draft.language.clone()),
+            _ => None,
         };
+        let (outcome, dirty, field, after_language) =
+            if let Screen::Settings(state) = &mut self.screen {
+                let outcome = state.handle_key(key);
+                (
+                    outcome,
+                    state.is_dirty(),
+                    state.field,
+                    state.draft.language.clone(),
+                )
+            } else {
+                return;
+            };
         self.dirty = true;
+        if matches!(outcome, SettingsOutcome::Dirty)
+            && field == SettingsField::Language
+            && before_language.as_deref() != Some(after_language.as_str())
+        {
+            self.apply_settings_language_change(before_language.unwrap_or_default());
+            return;
+        }
         match outcome {
             SettingsOutcome::None | SettingsOutcome::Dirty => {}
             SettingsOutcome::SaveRequested => self.save_settings(),
@@ -1300,11 +1449,46 @@ impl App {
                 if dirty {
                     self.set_status(
                         StatusKind::Warning,
-                        "save or discard settings first; the shell panel keeps the shared config consistent",
+                        tr!(self.lang, Key::SaveOrDiscardSettingsFirst),
                     );
                 } else {
                     self.open_shell_setup(SetupOrigin::Settings, &[]);
                 }
+            }
+        }
+    }
+
+    /// Settings language field: the UI switches immediately and the shared
+    /// `runtime.language` is persisted right away. The loaded/original draft
+    /// language is updated so Cancel never silently reverts a persisted value.
+    fn apply_settings_language_change(&mut self, previous: String) {
+        let requested = match &self.screen {
+            Screen::Settings(state) => state.draft.language.clone(),
+            _ => return,
+        };
+        match self.persist_language(&requested) {
+            Ok(language) => {
+                self.apply_language(language);
+                if let Screen::Settings(state) = &mut self.screen {
+                    state.base.runtime.language = language.code().to_string();
+                    state.original.language = language.code().to_string();
+                    state.lang = language;
+                    state.error = None;
+                }
+                let message = tr!(
+                    self.lang,
+                    Key::LanguageSetStatus,
+                    self.lang.code(),
+                    self.lang.native_name()
+                );
+                self.set_status(StatusKind::Info, message);
+            }
+            Err(error) => {
+                if let Screen::Settings(state) = &mut self.screen {
+                    state.draft.language = previous;
+                }
+                let message = tr!(self.lang, Key::LanguageSaveFailed, error);
+                self.set_status(StatusKind::Error, message);
             }
         }
     }
@@ -1318,21 +1502,31 @@ impl App {
             _ => return,
         };
         match result {
-            Ok(()) => self.set_status(
-                StatusKind::Success,
-                "settings saved to the shared config.toml; CLI/GUI see the same values (restart the shell after changing the default shell)",
-            ),
-            Err(error) => self.set_status(
-                StatusKind::Error,
-                format!(
-                    "{}: {}",
-                    error
-                        .field
-                        .map(|field| field.label())
-                        .unwrap_or("config.toml"),
-                    error.message
-                ),
-            ),
+            Ok(()) => {
+                let language = match &self.screen {
+                    Screen::Settings(state) => {
+                        Some(Language::from_config_value(&state.base.runtime.language))
+                    }
+                    _ => None,
+                };
+                if let Some(language) = language {
+                    if language != self.lang {
+                        self.apply_language(language);
+                    }
+                }
+                self.set_status(StatusKind::Success, tr!(self.lang, Key::SettingsSaved));
+            }
+            Err(error) => {
+                if let Screen::Settings(state) = &mut self.screen {
+                    state.lang = self.lang;
+                }
+                let label = error
+                    .field
+                    .map(|field| field.label_in(self.lang))
+                    .unwrap_or_else(|| tr!(self.lang, Key::ConfigToml).to_string());
+                let message = format!("{}: {}", label, error.message);
+                self.set_status(StatusKind::Error, message);
+            }
         }
         self.dirty = true;
     }
@@ -1374,27 +1568,27 @@ impl App {
         strategy: aliasmgr_core::transfer::ConflictStrategy,
     ) {
         if self.jobs.is_busy() {
+            let message = tr!(self.lang, Key::AnotherJobImportPreviewNotStarted).to_string();
             if let Screen::Import(state) = &mut self.screen {
-                state.on_error(
-                    "another background job is running; import preview was not started".to_string(),
-                );
+                state.on_error(message);
             }
-            self.set_status(StatusKind::Warning, "a background job is already running");
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::BackgroundJobRunning),
+            );
             return;
         }
-        if self
-            .jobs
-            .start(JobKind::ImportPreview { path, strategy }, self.root.clone())
-        {
+        if self.jobs.start_with_lang(
+            JobKind::ImportPreview { path, strategy },
+            self.root.clone(),
+            self.lang,
+        ) {
             if let Screen::Import(state) = &mut self.screen {
                 state.begin_preview();
             }
-            self.set_status(
-                StatusKind::Info,
-                "reading and validating the import file...",
-            );
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::ReadingImportFile));
         } else if let Screen::Import(state) = &mut self.screen {
-            state.on_error("could not start the import preview worker".to_string());
+            state.on_error(tr!(self.lang, Key::ImportPreviewWorkerFailed).to_string());
         }
     }
 
@@ -1404,7 +1598,10 @@ impl App {
         strategy: aliasmgr_core::transfer::ConflictStrategy,
     ) {
         if self.jobs.is_busy() {
-            self.set_status(StatusKind::Warning, "a background job is already running");
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::BackgroundJobRunning),
+            );
             return;
         }
         let (overwrite_existing, file_fingerprint) = match &self.screen {
@@ -1420,7 +1617,7 @@ impl App {
                 .unwrap_or_default(),
             _ => (BTreeMap::new(), data::FileFingerprint::default()),
         };
-        if self.jobs.start(
+        if self.jobs.start_with_lang(
             JobKind::ImportConfirm {
                 path,
                 strategy,
@@ -1428,42 +1625,47 @@ impl App {
                 file_fingerprint,
             },
             self.root.clone(),
+            self.lang,
         ) {
             if let Screen::Import(state) = &mut self.screen {
                 state.begin_confirm();
             }
-            self.set_status(
-                StatusKind::Info,
-                "importing accepted records in one transaction...",
-            );
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::ImportingRecords));
         } else if let Screen::Import(state) = &mut self.screen {
-            state.on_error("could not start the import worker".to_string());
+            state.on_error(tr!(self.lang, Key::ImportWorkerFailed).to_string());
         }
     }
 
     fn start_export(&mut self, path: PathBuf, overwrite: bool) {
         if self.jobs.is_busy() {
-            self.set_status(StatusKind::Warning, "a background job is already running");
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::BackgroundJobRunning),
+            );
             return;
         }
         if let Screen::Export(state) = &mut self.screen {
             state.busy = true;
             state.error = None;
         }
-        if self
-            .jobs
-            .start(JobKind::Export { path, overwrite }, self.root.clone())
-        {
-            self.set_status(StatusKind::Info, "exporting aliases...");
+        if self.jobs.start_with_lang(
+            JobKind::Export { path, overwrite },
+            self.root.clone(),
+            self.lang,
+        ) {
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::ExportingAliases));
         } else if let Screen::Export(state) = &mut self.screen {
             state.busy = false;
-            state.error = Some("could not start the export worker".to_string());
+            state.error = Some(tr!(self.lang, Key::ExportWorkerFailed).to_string());
         }
     }
 
     fn open_preview(&mut self) {
         let Some(alias) = self.selected_alias_cloned() else {
-            self.set_status(StatusKind::Warning, "no alias selected");
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::NoAliasSelectedStatus),
+            );
             return;
         };
         let shells = alias.shells.clone();
@@ -1483,7 +1685,7 @@ impl App {
 
     fn fill_preview(&self, state: &mut PreviewState) {
         let Some(shell) = state.shell().cloned() else {
-            state.error = Some("this alias has no shells".to_string());
+            state.error = Some(tr!(self.lang, Key::NoShellsForAlias).to_string());
             state.body.clear();
             return;
         };
@@ -1686,24 +1888,24 @@ impl App {
             Modal::ConfirmDelete { alias } => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => self.perform_delete(*alias),
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    self.set_status(StatusKind::Info, "delete cancelled");
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::DeleteCancelled));
                 }
                 _ => self.modal = Some(Modal::ConfirmDelete { alias }),
             },
             Modal::ConfirmQuit => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => self.should_quit = true,
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    self.set_status(StatusKind::Info, "quit cancelled");
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::QuitCancelled));
                 }
                 _ => self.modal = Some(Modal::ConfirmQuit),
             },
             Modal::ConfirmDiscard => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     self.screen = Screen::Browse;
-                    self.set_status(StatusKind::Info, "local changes discarded");
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::LocalChangesDiscarded));
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    self.set_status(StatusKind::Info, "kept local changes");
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::KeptLocalChanges));
                 }
                 _ => self.modal = Some(Modal::ConfirmDiscard),
             },
@@ -1715,7 +1917,10 @@ impl App {
                 KeyCode::Enter => {
                     error = self.rename_error(&alias, input.value());
                     if let Some(message) = &error {
-                        self.set_status(StatusKind::Error, format!("rename blocked: {message}"));
+                        self.set_status(
+                            StatusKind::Error,
+                            tr!(self.lang, Key::RenameBlocked, message),
+                        );
                         self.modal = Some(Modal::Rename {
                             alias,
                             input,
@@ -1726,7 +1931,7 @@ impl App {
                     }
                 }
                 KeyCode::Esc => {
-                    self.set_status(StatusKind::Info, "rename cancelled");
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::RenameCancelled));
                 }
                 KeyCode::Tab | KeyCode::BackTab => {
                     self.modal = Some(Modal::Rename {
@@ -1751,7 +1956,11 @@ impl App {
                     self.reload();
                     self.set_status(
                         StatusKind::Info,
-                        format!("{name} was deleted externally; draft discarded"),
+                        tr!(
+                            self.lang,
+                            Key::DeletedExternallyDraftDiscarded,
+                            text::one_line(&name)
+                        ),
                     );
                 }
                 KeyCode::Char('r') | KeyCode::Char('R') => {
@@ -1797,17 +2006,15 @@ impl App {
                         .collect();
                     self.recompute_visible();
                     let count = self.filter.tags.len();
-                    self.set_status(
-                        StatusKind::Info,
-                        if count == 0 {
-                            "tag filter cleared".to_string()
-                        } else {
-                            format!("tag filter: {}", self.filter.tags.join(", "))
-                        },
-                    );
+                    let message = if count == 0 {
+                        tr!(self.lang, Key::TagFilterCleared).to_string()
+                    } else {
+                        tr!(self.lang, Key::TagFilterStatus, self.filter.tags.join(", "))
+                    };
+                    self.set_status(StatusKind::Info, message);
                 }
                 KeyCode::Esc => {
-                    self.set_status(StatusKind::Info, "tag filter unchanged");
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::TagFilterUnchanged));
                 }
                 _ => self.modal = Some(Modal::TagFilter { entries, cursor }),
             },
@@ -1819,13 +2026,13 @@ impl App {
                     }
                     self.set_status(
                         StatusKind::Info,
-                        "loaded the latest revision; local changes were discarded",
+                        tr!(self.lang, Key::LoadedLatestDiscardedLocal),
                     );
                 }
                 KeyCode::Char('d') | KeyCode::Char('D') => {
                     self.external_pending = false;
                     self.screen = Screen::Browse;
-                    self.set_status(StatusKind::Info, "local changes discarded");
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::LocalChangesDiscarded));
                 }
                 KeyCode::Char('o') | KeyCode::Char('O') => {
                     self.external_pending = false;
@@ -1838,25 +2045,19 @@ impl App {
                     self.save_editor();
                 }
                 _ => {
-                    self.set_status(
-                        StatusKind::Warning,
-                        "conflict not resolved: reload, discard, or explicitly overwrite",
-                    );
+                    self.set_status(StatusKind::Warning, tr!(self.lang, Key::ConflictUnresolved));
                 }
             },
             Modal::ShellPreflight { problems, shells } => match key.code {
                 KeyCode::Enter | KeyCode::Char('e') | KeyCode::Char('E') => {
                     let _ = problems;
                     self.open_shell_setup(SetupOrigin::Preflight, &shells);
-                    self.set_status(
-                        StatusKind::Info,
-                        "enable the target shell, then press Ctrl+S to save the draft again",
-                    );
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::EnableShellThenSave));
                 }
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
                     self.set_status(
                         StatusKind::Warning,
-                        "not saved; the draft is kept and the target shell is still not enabled",
+                        tr!(self.lang, Key::NotSavedShellStillDisabled),
                     );
                 }
                 _ => self.modal = Some(Modal::ShellPreflight { problems, shells }),
@@ -1866,7 +2067,10 @@ impl App {
                 mut cursor,
             } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('n') => {
-                    self.set_status(StatusKind::Info, "shell notice closed for this session");
+                    self.set_status(
+                        StatusKind::Info,
+                        tr!(self.lang, Key::ShellNoticeClosedSession),
+                    );
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
                     cursor = cursor.saturating_sub(1);
@@ -1893,7 +2097,7 @@ impl App {
                         self.shell_notices_ignored.push(notice.shell.clone());
                         self.set_status(
                             StatusKind::Info,
-                            format!("{} ignored for this session", notice.shell.label()),
+                            tr!(self.lang, Key::ShellIgnoredSession, notice.shell.label()),
                         );
                         notices.remove(cursor);
                         if notices.is_empty() {
@@ -1912,13 +2116,13 @@ impl App {
                         let result = match notice.kind {
                             ShellNoticeKind::InvalidEnabled => {
                                 shell_setup::set_shell_enabled(&paths, &notice.shell, false)
-                                    .map(|_| "disabled")
+                                    .map(|_| tr!(self.lang, Key::ShellActionDisabled))
                             }
                             ShellNoticeKind::NewlyDetected => shell_setup::mark_shells_seen(
                                 &paths,
                                 std::slice::from_ref(&notice.shell),
                             )
-                            .map(|_| "dismissed"),
+                            .map(|_| tr!(self.lang, Key::ShellActionDismissed)),
                         };
                         match result {
                             Ok(action) => {
@@ -1937,7 +2141,7 @@ impl App {
                             Err(error) => {
                                 self.set_status(
                                     StatusKind::Error,
-                                    format!("shell notice action failed: {error}"),
+                                    tr!(self.lang, Key::ShellNoticeActionFailed, error),
                                 );
                                 self.modal = Some(Modal::ShellNotice { notices, cursor });
                             }
@@ -1960,21 +2164,28 @@ impl App {
             return;
         }
         if self.saving {
-            self.set_status(StatusKind::Warning, "save already in progress");
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::SaveAlreadyInProgress),
+            );
             return;
         }
         if let Screen::Editor(editor) = &self.screen {
             if editor.saving {
-                self.set_status(StatusKind::Warning, "save already in progress");
+                self.set_status(
+                    StatusKind::Warning,
+                    tr!(self.lang, Key::SaveAlreadyInProgress),
+                );
                 return;
             }
         }
+        let language = self.lang;
         let prepared = match &mut self.screen {
             Screen::Editor(editor) => {
                 if editor.saving {
                     return;
                 }
-                match editor.draft.to_record(&editor.base) {
+                match editor.draft.to_record_in(language, &editor.base) {
                     Ok(record) => {
                         editor.error = None;
                         editor.saving = true;
@@ -1996,14 +2207,9 @@ impl App {
         let Some((record, is_new, base_revision, base)) = prepared else {
             if let Screen::Editor(editor) = &self.screen {
                 if let Some(error) = &editor.error {
-                    self.set_status(
-                        StatusKind::Error,
-                        format!(
-                            "{}: {}",
-                            error.field.map(Field::label).unwrap_or("record"),
-                            error.message
-                        ),
-                    );
+                    let label = field_label_or_record(self.lang, error.field);
+                    let message = format!("{}: {}", label, error.message);
+                    self.set_status(StatusKind::Error, message);
                 }
             }
             return;
@@ -2023,7 +2229,7 @@ impl App {
                 }
                 self.set_status(
                     StatusKind::Error,
-                    format!("not saved: could not read config.toml for shell preflight: {error}"),
+                    tr!(self.lang, Key::ConfigReadForPreflightFailed, error),
                 );
                 self.dirty = true;
                 return;
@@ -2033,7 +2239,7 @@ impl App {
             Ok(problems) if !problems.is_empty() => {
                 let message = problems
                     .iter()
-                    .map(|problem| problem.message.clone())
+                    .map(|problem| i18n::readiness_problem_message(self.lang, problem))
                     .collect::<Vec<_>>()
                     .join("; ");
                 let shells = problems
@@ -2047,7 +2253,7 @@ impl App {
                 self.modal = Some(Modal::ShellPreflight { problems, shells });
                 self.set_status(
                     StatusKind::Warning,
-                    format!("not saved: {message}. Enable a target shell in the setup screen"),
+                    tr!(self.lang, Key::PreflightBlockedStatus, message),
                 );
                 self.dirty = true;
                 return;
@@ -2059,7 +2265,7 @@ impl App {
                 }
                 self.set_status(
                     StatusKind::Error,
-                    format!("not saved: shell preflight failed: {error}"),
+                    tr!(self.lang, Key::PreflightFailed, error),
                 );
                 self.dirty = true;
                 return;
@@ -2093,7 +2299,7 @@ impl App {
                 let suffix = self.auto_sync_after_write(&affected, "save");
                 self.set_status(
                     StatusKind::Success,
-                    format!("saved {name} (revision {revision}); {suffix}"),
+                    tr!(self.lang, Key::SavedStatus, name, revision, suffix),
                 );
             }
             Err(AliasError::AliasConflict(message)) => {
@@ -2112,7 +2318,7 @@ impl App {
                 }
                 self.set_status(
                     StatusKind::Warning,
-                    format!("not saved: {message}. Choose reload, discard, or overwrite"),
+                    tr!(self.lang, Key::ConflictNotSaved, message),
                 );
             }
             Err(AliasError::NotFound(message)) if !is_new => {
@@ -2127,9 +2333,7 @@ impl App {
                 self.modal = Some(Modal::Deleted { name: name.clone() });
                 self.set_status(
                     StatusKind::Warning,
-                    format!(
-                        "{name} was deleted in another front end; discard the draft or recreate it"
-                    ),
+                    tr!(self.lang, Key::DeletedExternallyRecreate, name),
                 );
             }
             Err(error) => {
@@ -2138,7 +2342,7 @@ impl App {
                     editor.saving = false;
                     editor.error = Some(DraftError::from(error));
                 }
-                self.set_status(StatusKind::Error, format!("not saved: {message}"));
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotSaved, message));
             }
         }
         self.dirty = true;
@@ -2151,7 +2355,7 @@ impl App {
         if self.jobs.is_busy() {
             self.set_status(
                 StatusKind::Warning,
-                "a background job is running; wait for it to finish before writing",
+                tr!(self.lang, Key::JobRunningBeforeWrite),
             );
             true
         } else {
@@ -2170,22 +2374,25 @@ impl App {
                 let suffix = self.auto_sync_after_write(&alias.shells, "delete");
                 self.set_status(
                     StatusKind::Success,
-                    format!("deleted {}; {suffix}", alias.name),
+                    tr!(self.lang, Key::DeletedStatus, alias.name, suffix),
                 );
             }
             Ok(false) => {
                 self.reload();
-                self.set_status(StatusKind::Warning, "alias was already deleted");
+                self.set_status(
+                    StatusKind::Warning,
+                    tr!(self.lang, Key::AliasAlreadyDeleted),
+                );
             }
             Err(AliasError::AliasConflict(message)) => {
                 self.reload();
                 self.set_status(
                     StatusKind::Error,
-                    format!("not deleted: {message}. Refresh and try again"),
+                    tr!(self.lang, Key::NotDeletedConflict, message),
                 );
             }
             Err(error) => {
-                self.set_status(StatusKind::Error, format!("not deleted: {error}"));
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotDeleted, error));
             }
         }
         self.dirty = true;
@@ -2212,7 +2419,7 @@ impl App {
         }
         match self.database.get_alias_by_name(new_name) {
             Ok(Some(existing)) if existing.id != alias.id => {
-                return Some(format!("alias name already exists: {}", existing.name));
+                return Some(tr!(self.lang, Key::AliasNameExists, existing.name));
             }
             Ok(_) => {}
             Err(error) => return Some(error.to_string()),
@@ -2222,7 +2429,9 @@ impl App {
                 .database
                 .has_powershell_case_conflict(new_name, Some(alias.id))
             {
-                Ok(true) => return Some("PowerShell case-fold alias conflict".to_string()),
+                Ok(true) => {
+                    return Some(tr!(self.lang, Key::PowerShellCaseFoldConflict).to_string())
+                }
                 Ok(false) => {}
                 Err(error) => return Some(error.to_string()),
             }
@@ -2235,10 +2444,7 @@ impl App {
             return;
         }
         if new_name == alias.name {
-            self.set_status(
-                StatusKind::Info,
-                format!("{new_name} already has this name; no rename performed"),
-            );
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::RenameNoOp, new_name));
             return;
         }
         let service = AliasService::new(&self.database);
@@ -2248,25 +2454,28 @@ impl App {
                 let suffix = self.auto_sync_after_write(&alias.shells, "rename");
                 self.set_status(
                     StatusKind::Success,
-                    format!("renamed {} to {}; {suffix}", alias.name, saved.name),
+                    tr!(
+                        self.lang,
+                        Key::RenamedStatus,
+                        alias.name,
+                        saved.name,
+                        suffix
+                    ),
                 );
             }
             Err(AliasError::AliasConflict(message)) => {
                 self.reload();
                 self.set_status(
                     StatusKind::Error,
-                    format!("not renamed: {message}. Refresh and try again"),
+                    tr!(self.lang, Key::NotRenamedConflict, message),
                 );
             }
             Err(AliasError::NotFound(_)) => {
                 self.reload();
-                self.set_status(
-                    StatusKind::Error,
-                    "not renamed: the alias was deleted in another front end; list refreshed",
-                );
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotRenamedDeleted));
             }
             Err(error) => {
-                self.set_status(StatusKind::Error, format!("not renamed: {error}"));
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotRenamed, error));
             }
         }
         self.dirty = true;
@@ -2277,7 +2486,10 @@ impl App {
             return;
         }
         let Some(alias) = self.selected_alias_cloned() else {
-            self.set_status(StatusKind::Warning, "no alias selected");
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::NoAliasSelectedStatus),
+            );
             return;
         };
         let target = !alias.enabled;
@@ -2289,18 +2501,19 @@ impl App {
                     &alias.shells,
                     if saved.enabled { "enable" } else { "disable" },
                 );
+                let word = if saved.enabled {
+                    tr!(self.lang, Key::EnableWord)
+                } else {
+                    tr!(self.lang, Key::DisableWord)
+                };
                 self.set_status(
                     StatusKind::Success,
-                    format!(
-                        "{} {}; {suffix}",
-                        if saved.enabled { "enabled" } else { "disabled" },
-                        saved.name
-                    ),
+                    tr!(self.lang, Key::ToggleStatus, word, saved.name, suffix),
                 );
             }
             Err(error) => {
                 self.reload();
-                self.set_status(StatusKind::Error, format!("not changed: {error}"));
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotChanged, error));
             }
         }
         self.dirty = true;
@@ -2312,7 +2525,7 @@ impl App {
     fn auto_sync_after_write(&mut self, affected: &[ShellKind], reason: &str) -> String {
         let shells = union_shells(&[], affected);
         if shells.is_empty() {
-            return "no target shells to sync".to_string();
+            return tr!(self.lang, Key::NoTargetShellsSync).to_string();
         }
         let config = match (AppPaths {
             root: self.root.clone(),
@@ -2321,31 +2534,26 @@ impl App {
         {
             Ok(config) => config,
             Err(error) => {
-                return format!(
-                "saved, but config.toml could not be read for auto-sync ({error}); press s to sync"
-            )
+                return tr!(self.lang, Key::AutoSyncConfigReadFailed, error);
             }
         };
         if !config.runtime.auto_sync {
-            return "auto-sync is off; press s to sync".to_string();
+            return tr!(self.lang, Key::AutoSyncOff).to_string();
         }
         if self.jobs.is_busy() {
-            return "auto-sync skipped because another background job is running; press s to sync"
-                .to_string();
+            return tr!(self.lang, Key::AutoSyncBusy).to_string();
         }
-        if self.jobs.start(
+        if self.jobs.start_with_lang(
             JobKind::AutoSync {
                 shells: shells.clone(),
                 reason: reason.to_string(),
             },
             self.root.clone(),
+            self.lang,
         ) {
-            format!(
-                "auto-syncing {} shell(s) in the background; the database is already committed",
-                shells.len()
-            )
+            tr!(self.lang, Key::AutoSyncStarted, shells.len())
         } else {
-            "could not start auto-sync; press s to sync".to_string()
+            tr!(self.lang, Key::AutoSyncStartFailed).to_string()
         }
     }
 
@@ -2359,45 +2567,40 @@ impl App {
         {
             Ok(config) => config,
             Err(error) => {
-                return format!(
-                    "imported, but config.toml could not be read for auto-sync ({error}); press s to sync"
-                )
+                return tr!(self.lang, Key::ImportedAutoSyncConfigReadFailed, error);
             }
         };
         if !config.runtime.auto_sync {
-            return "auto-sync is off; press s to sync".to_string();
+            return tr!(self.lang, Key::AutoSyncOff).to_string();
         }
         if self.jobs.is_busy() {
-            return "auto-sync skipped because another background job is running; press s to sync"
-                .to_string();
+            return tr!(self.lang, Key::AutoSyncBusy).to_string();
         }
-        if self.jobs.start(
+        if self.jobs.start_with_lang(
             JobKind::AutoSyncAll {
                 reason: reason.to_string(),
             },
             self.root.clone(),
+            self.lang,
         ) {
-            "auto-syncing all referenced shells in the background".to_string()
+            tr!(self.lang, Key::AutoSyncAllStarted).to_string()
         } else {
-            "could not start auto-sync; press s to sync".to_string()
+            tr!(self.lang, Key::AutoSyncStartFailed).to_string()
         }
     }
 
     pub fn start_sync(&mut self) {
         if self.jobs.is_busy() {
-            self.set_status(
-                StatusKind::Warning,
-                "another background job is running; wait for it to finish",
-            );
+            self.set_status(StatusKind::Warning, tr!(self.lang, Key::SyncJobBusy));
             return;
         }
-        if self.jobs.start(JobKind::Sync, self.root.clone()) {
-            self.set_status(
-                StatusKind::Info,
-                "syncing in the background; the sync lock is held by core",
-            );
+        if self
+            .jobs
+            .start_with_lang(JobKind::Sync, self.root.clone(), self.lang)
+        {
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::SyncingStatus));
         } else {
-            self.set_status(StatusKind::Error, "could not start the sync worker");
+            self.set_status(StatusKind::Error, tr!(self.lang, Key::SyncWorkerFailed));
         }
     }
 
@@ -2405,10 +2608,7 @@ impl App {
     /// shells are not rewritten; core applies the same lock/journal rules.
     pub fn start_retry_failed(&mut self) {
         if self.jobs.is_busy() {
-            self.set_status(
-                StatusKind::Warning,
-                "another background job is running; wait for it to finish",
-            );
+            self.set_status(StatusKind::Warning, tr!(self.lang, Key::SyncJobBusy));
             return;
         }
         let shells = match &self.screen {
@@ -2422,17 +2622,19 @@ impl App {
             _ => Vec::new(),
         };
         if shells.is_empty() {
-            self.set_status(StatusKind::Info, "no failed shells to retry");
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::NoFailedShells));
             return;
         }
-        if self
-            .jobs
-            .start(JobKind::SyncRetry(shells.clone()), self.root.clone())
-        {
+        if self.jobs.start_with_lang(
+            JobKind::SyncRetry(shells.clone()),
+            self.root.clone(),
+            self.lang,
+        ) {
             self.set_status(
                 StatusKind::Info,
-                format!(
-                    "retrying {} failed shell(s): {}",
+                tr!(
+                    self.lang,
+                    Key::RetryingFailedShells,
                     shells.len(),
                     shells
                         .iter()
@@ -2442,16 +2644,13 @@ impl App {
                 ),
             );
         } else {
-            self.set_status(StatusKind::Error, "could not start the retry worker");
+            self.set_status(StatusKind::Error, tr!(self.lang, Key::RetryWorkerFailed));
         }
     }
 
     pub fn start_doctor(&mut self) {
         if self.jobs.is_busy() {
-            self.set_status(
-                StatusKind::Warning,
-                "another background job is running; wait for it to finish",
-            );
+            self.set_status(StatusKind::Warning, tr!(self.lang, Key::SyncJobBusy));
             return;
         }
         if !matches!(self.screen, Screen::Doctor(_)) {
@@ -2466,13 +2665,14 @@ impl App {
             state.busy = true;
             state.error = None;
         }
-        if self.jobs.start(JobKind::Doctor, self.root.clone()) {
-            self.set_status(StatusKind::Info, "running read-only diagnostics...");
-        } else {
-            if let Screen::Doctor(state) = &mut self.screen {
-                state.busy = false;
-                state.error = Some("could not start the doctor worker".to_string());
-            }
+        if self
+            .jobs
+            .start_with_lang(JobKind::Doctor, self.root.clone(), self.lang)
+        {
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::RunningDiagnostics));
+        } else if let Screen::Doctor(state) = &mut self.screen {
+            state.busy = false;
+            state.error = Some(tr!(self.lang, Key::DoctorWorkerFailed).to_string());
         }
         self.dirty = true;
     }
@@ -2499,7 +2699,8 @@ impl App {
                     .filter(|result| !result.loader_installed)
                     .map(|result| result.shell.as_str().to_string())
                     .collect::<Vec<_>>();
-                if let Some(reason) = auto_reason {
+                if let Some(reason_code) = auto_reason {
+                    let reason = i18n::reason_label(self.lang, &reason_code);
                     self.reload();
                     if matches!(
                         self.screen,
@@ -2509,30 +2710,29 @@ impl App {
                             run,
                             scroll: 0,
                             retry: false,
-                            auto: Some(reason.clone()),
+                            auto: Some(reason_code),
                         });
                     }
                     if failed {
                         self.set_status(
                             StatusKind::Warning,
-                            format!(
-                                "auto-sync after {reason} finished with failures; the database save is committed; press s to retry"
-                            ),
+                            tr!(self.lang, Key::AutoSyncAfterReasonFailed, reason),
                         );
                     } else if !loader_missing.is_empty() {
                         self.set_status(
                             StatusKind::Warning,
-                            format!(
-                                "auto-sync after {reason} wrote {count} shell(s), but no loader is installed for {}; new terminals will not load aliases",
+                            tr!(
+                                self.lang,
+                                Key::AutoSyncAfterReasonLoaderMissing,
+                                reason,
+                                count,
                                 loader_missing.join(", ")
                             ),
                         );
                     } else {
                         self.set_status(
                             StatusKind::Success,
-                            format!(
-                                "auto-sync after {reason} synced {count} shell(s); run the shown reload command in this terminal"
-                            ),
+                            tr!(self.lang, Key::AutoSyncAfterReasonSynced, reason, count),
                         );
                     }
                     self.dirty = true;
@@ -2547,12 +2747,12 @@ impl App {
                     if failed {
                         self.set_status(
                             StatusKind::Warning,
-                            "sync finished with failures; editor kept; reload is still manual",
+                            tr!(self.lang, Key::SyncFailedEditorKept),
                         );
                     } else {
                         self.set_status(
                             StatusKind::Success,
-                            format!("synced {count} shell(s); editor kept; reload is still manual"),
+                            tr!(self.lang, Key::SyncedEditorKept, count),
                         );
                     }
                 } else {
@@ -2566,39 +2766,35 @@ impl App {
                         self.set_status(
                             StatusKind::Warning,
                             if retried {
-                                "retry finished with failures; reload is still manual"
+                                tr!(self.lang, Key::RetryFailedReloadManual)
                             } else {
-                                "sync finished with failures; generated files may be stale; reload is still manual"
+                                tr!(self.lang, Key::SyncFailedReloadManual)
                             },
+                        );
+                    } else if retried {
+                        self.set_status(
+                            StatusKind::Success,
+                            tr!(self.lang, Key::RetriedFailedShells, count),
                         );
                     } else {
                         self.set_status(
                             StatusKind::Success,
-                            if retried {
-                                format!(
-                                    "retried {count} failed shell(s); successful shells were not rewritten; reload is still manual"
-                                )
-                            } else {
-                                format!(
-                                    "synced {count} shell(s); run the shown reload command in this terminal"
-                                )
-                            },
+                            tr!(self.lang, Key::SyncedShells, count),
                         );
                     }
                 }
             }
             JobResult::Sync(Err(error)) => {
                 if let Some(reason) = auto_reason {
+                    let reason = i18n::reason_label(self.lang, &reason);
                     self.set_status(
                         StatusKind::Error,
-                        format!(
-                            "the database save after {reason} is committed, but auto-sync failed: {error}; press s to retry"
-                        ),
+                        tr!(self.lang, Key::AutoSyncFailedAfterCommit, reason, error),
                     );
                 } else {
                     self.set_status(
                         StatusKind::Error,
-                        format!("sync failed: {error}. Another process may hold the sync lock"),
+                        tr!(self.lang, Key::SyncFailedError, error),
                     );
                 }
             }
@@ -2614,17 +2810,17 @@ impl App {
                     Screen::Doctor(state) => state.findings.len(),
                     _ => 0,
                 };
-                self.set_status(
-                    StatusKind::Info,
-                    format!("doctor finished with {count} finding(s)"),
-                );
+                self.set_status(StatusKind::Info, tr!(self.lang, Key::DoctorFinished, count));
             }
             JobResult::Doctor(Err(error)) => {
                 if let Screen::Doctor(state) = &mut self.screen {
                     state.busy = false;
                     state.error = Some(error.clone());
                 }
-                self.set_status(StatusKind::Error, format!("doctor failed: {error}"));
+                self.set_status(
+                    StatusKind::Error,
+                    tr!(self.lang, Key::DoctorFailedStatus, error),
+                );
             }
             JobResult::ImportPreview(Ok(report)) => {
                 let counts = (
@@ -2638,9 +2834,13 @@ impl App {
                 }
                 self.set_status(
                     StatusKind::Info,
-                    format!(
-                        "import preview: imported={} skipped={} unsupported={} warnings={}",
-                        counts.0, counts.1, counts.2, counts.3
+                    tr!(
+                        self.lang,
+                        Key::ImportPreviewCounts,
+                        counts.0,
+                        counts.1,
+                        counts.2,
+                        counts.3
                     ),
                 );
             }
@@ -2648,7 +2848,10 @@ impl App {
                 if let Screen::Import(state) = &mut self.screen {
                     state.on_error(error.clone());
                 }
-                self.set_status(StatusKind::Error, format!("import preview failed: {error}"));
+                self.set_status(
+                    StatusKind::Error,
+                    tr!(self.lang, Key::ImportPreviewFailed, error),
+                );
             }
             JobResult::ImportConfirm(Ok(report)) => {
                 let counts = (
@@ -2664,13 +2867,18 @@ impl App {
                 let suffix = if counts.0 > 0 {
                     self.auto_sync_full("import")
                 } else {
-                    "no imported records; sync skipped".to_string()
+                    tr!(self.lang, Key::NoImportedRecordsSyncSkipped).to_string()
                 };
                 self.set_status(
                     StatusKind::Success,
-                    format!(
-                        "imported {} alias(es); skipped={} unsupported={} warnings={} (single transaction); {suffix}",
-                        counts.0, counts.1, counts.2, counts.3
+                    tr!(
+                        self.lang,
+                        Key::ImportedCountsStatus,
+                        counts.0,
+                        counts.1,
+                        counts.2,
+                        counts.3,
+                        suffix
                     ),
                 );
             }
@@ -2678,7 +2886,7 @@ impl App {
                 if let Screen::Import(state) = &mut self.screen {
                     state.on_error(error.clone());
                 }
-                self.set_status(StatusKind::Error, format!("import failed: {error}"));
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::ImportFailed, error));
             }
             JobResult::Export(Ok(summary)) => {
                 if let Screen::Export(state) = &mut self.screen {
@@ -2686,8 +2894,9 @@ impl App {
                 }
                 self.set_status(
                     StatusKind::Success,
-                    format!(
-                        "exported {} alias(es) to {} ({})",
+                    tr!(
+                        self.lang,
+                        Key::ExportedStatus,
                         summary.count,
                         summary.path.display(),
                         summary.format
@@ -2698,7 +2907,7 @@ impl App {
                 if let Screen::Export(state) = &mut self.screen {
                     state.on_error(error.clone());
                 }
-                self.set_status(StatusKind::Error, format!("export failed: {error}"));
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::ExportFailed, error));
             }
             JobResult::WorkerFailed(message) => {
                 if let Screen::Doctor(state) = &mut self.screen {
@@ -2707,22 +2916,24 @@ impl App {
                 }
                 self.set_status(
                     StatusKind::Error,
-                    format!("background job failed: {message}"),
+                    tr!(self.lang, Key::BackgroundJobFailed, message),
                 );
             }
             JobResult::Loader(result) => match result {
                 Ok(outcome) => {
                     self.reload();
+                    let word = if outcome.changed {
+                        tr!(self.lang, Key::LoaderUpdated)
+                    } else {
+                        tr!(self.lang, Key::LoaderUnchanged)
+                    };
                     self.set_status(
                         StatusKind::Success,
-                        format!(
-                            "{} loader {} ({})",
+                        tr!(
+                            self.lang,
+                            Key::LoaderOperationStatus,
                             outcome.shell,
-                            if outcome.changed {
-                                "updated"
-                            } else {
-                                "unchanged"
-                            },
+                            word,
                             outcome.target.display()
                         ),
                     );
@@ -2730,7 +2941,7 @@ impl App {
                 Err(error) => {
                     self.set_status(
                         StatusKind::Error,
-                        format!("loader operation failed: {error}"),
+                        tr!(self.lang, Key::LoaderOperationFailed, error),
                     );
                 }
             },
@@ -2784,24 +2995,40 @@ fn scroll_event(key: &KeyEvent, scroll: &mut u16, max: usize) -> ScrollAction {
     ScrollAction::None
 }
 
+#[allow(dead_code)]
 pub fn sort_label(field: SortField) -> &'static str {
-    match field {
-        SortField::Name => "name",
-        SortField::UpdatedAt => "updated_at",
-        SortField::CreatedAt => "created_at",
-        SortField::TargetType => "target_type",
-        SortField::Enabled => "enabled",
-    }
+    sort_label_in(Language::En, field)
 }
 
+pub fn sort_label_in(language: Language, field: SortField) -> &'static str {
+    let key = match field {
+        SortField::Name => Key::SortName,
+        SortField::UpdatedAt => Key::SortUpdatedAt,
+        SortField::CreatedAt => Key::SortCreatedAt,
+        SortField::TargetType => Key::SortTargetType,
+        SortField::Enabled => Key::SortEnabled,
+    };
+    key.text(language)
+}
+
+#[allow(dead_code)]
 pub fn filter_summary(filter: &FilterState) -> String {
+    filter_summary_in(Language::En, filter)
+}
+
+pub fn filter_summary_in(language: Language, filter: &FilterState) -> String {
     let mut parts = Vec::new();
     if !filter.input.is_empty() {
-        parts.push(format!("search: {}", text::one_line(filter.input.value())));
+        parts.push(tr!(
+            language,
+            Key::FilterSearch,
+            text::one_line(filter.input.value())
+        ));
     }
     if !filter.tags.is_empty() {
-        parts.push(format!(
-            "tags: {}",
+        parts.push(tr!(
+            language,
+            Key::FilterTags,
             filter
                 .tags
                 .iter()
@@ -2810,103 +3037,107 @@ pub fn filter_summary(filter: &FilterState) -> String {
                 .join(",")
         ));
     }
-    parts.push(format!(
-        "sort: {}{}",
-        sort_label(filter.sort),
-        if filter.descending { " desc" } else { "" }
+    let descending = if filter.descending {
+        tr!(language, Key::FilterDescendingSuffix).to_string()
+    } else {
+        String::new()
+    };
+    parts.push(tr!(
+        language,
+        Key::FilterSort,
+        sort_label_in(language, filter.sort),
+        descending
     ));
     if filter.fuzzy {
-        parts.push("fuzzy".to_string());
+        parts.push(tr!(language, Key::FilterFuzzy).to_string());
     }
-    parts.join("  ")
+    parts.join(tr!(language, Key::FilterSummarySeparator))
+}
+
+fn field_label_or_record(language: Language, field: Option<Field>) -> String {
+    field
+        .map(|field| field.label_in(language).to_string())
+        .unwrap_or_else(|| tr!(language, Key::RecordFallback).to_string())
 }
 
 /// Static help text. It documents the target-type semantics the editor renders
 /// so the two cannot drift.
+#[allow(dead_code)]
 pub fn help_lines() -> Vec<String> {
+    help_lines_in(Language::En)
+}
+
+pub fn help_lines_in(language: Language) -> Vec<String> {
     let mut lines = vec![
-        "Alias Manager TUI".to_string(),
+        tr!(language, Key::HelpLineTitle).to_string(),
         String::new(),
-        "BROWSE".to_string(),
-        "  Up/Down or j/k    move        Enter   detail (narrow) / focus detail".to_string(),
-        "  PageUp/PageDown   page        Home/End or g/G  first/last".to_string(),
-        "  /                 search      F       toggle fuzzy search".to_string(),
-        "  n                 new         e       edit".to_string(),
-        "  r                 rename      Space   enable/disable".to_string(),
-        "  d                 delete      s       sync (background)".to_string(),
-        "  p                 preview     D       Doctor".to_string(),
-        "  t                 tag filter  o / O   cycle sort / toggle descending".to_string(),
-        "  R                 manual refresh        Esc     clear applied search/tag/sort filters"
-            .to_string(),
-        "  Tab               list/detail focus    ?  help    q / Ctrl+C  quit".to_string(),
+        tr!(language, Key::HelpLineBrowse).to_string(),
+        tr!(language, Key::HelpLineBrowse1).to_string(),
+        tr!(language, Key::HelpLineBrowse2).to_string(),
+        tr!(language, Key::HelpLineBrowse3).to_string(),
+        tr!(language, Key::HelpLineBrowse4).to_string(),
+        tr!(language, Key::HelpLineBrowse5).to_string(),
+        tr!(language, Key::HelpLineBrowse6).to_string(),
+        tr!(language, Key::HelpLineBrowse7).to_string(),
+        tr!(language, Key::HelpLineBrowse8).to_string(),
+        tr!(language, Key::HelpLineBrowse9).to_string(),
+        tr!(language, Key::HelpLineBrowse10).to_string(),
         String::new(),
-        "EDIT".to_string(),
-        "  Tab/Shift+Tab     field       Ctrl+S  save      Esc  cancel".to_string(),
-        "  text fields: printable characters are input, never shortcuts".to_string(),
-        "  fixed args/tags/paths: a add, d delete, J/K reorder, Enter edit".to_string(),
-        "  environment: a add key, Enter edit value (values are masked)".to_string(),
-        "  Space/Enter toggles target type, shells, pass-args, path mode".to_string(),
-        "  F3                show/hide advanced fields".to_string(),
+        tr!(language, Key::HelpLineEdit).to_string(),
+        tr!(language, Key::HelpLineEdit1).to_string(),
+        tr!(language, Key::HelpLineEdit2).to_string(),
+        tr!(language, Key::HelpLineEdit3).to_string(),
+        tr!(language, Key::HelpLineEdit4).to_string(),
+        tr!(language, Key::HelpLineEdit5).to_string(),
+        tr!(language, Key::HelpLineEdit6).to_string(),
         String::new(),
-        "PREVIEW / DOCTOR".to_string(),
-        "  j/k PgUp/PgDn Home/End scroll    Tab/[ ] switch preview shell".to_string(),
-        "  preview: f toggles per-alias definition / whole shell file; rows show position"
-            .to_string(),
-        "  Doctor: j/k PgUp/PgDn Home/End scroll, s sync, r rescan, Esc back".to_string(),
-        "  Sync results: r retries only the failed shells".to_string(),
+        tr!(language, Key::HelpLinePreview).to_string(),
+        tr!(language, Key::HelpLinePreview1).to_string(),
+        tr!(language, Key::HelpLinePreview2).to_string(),
+        tr!(language, Key::HelpLinePreview3).to_string(),
+        tr!(language, Key::HelpLinePreview4).to_string(),
         String::new(),
-        "IMPORT / EXPORT / SETTINGS".to_string(),
-        "  I: type a path, Enter previews, c changes conflict strategy, y imports, Esc cancels"
-            .to_string(),
-        "  X: type a path, Enter exports; an existing file requires y overwrite confirmation"
-            .to_string(),
-        "  S: Tab field, Left/Right or Space toggle, Ctrl+S save, Esc cancel".to_string(),
-        "  S -> shells.enabled opens the shell panel: Space select, Enter preview/apply, e paths,"
-            .to_string(),
-        "  c clear overrides (preview defaults), d disable, r rescan, q back".to_string(),
-        "  Import preview is read-only; confirmation re-evaluates and persists atomically."
-            .to_string(),
-        "  Sensitive environment values are filtered by core; config.toml is shared with CLI/GUI."
-            .to_string(),
+        tr!(language, Key::HelpLineImport).to_string(),
+        tr!(language, Key::HelpLineImport1).to_string(),
+        tr!(language, Key::HelpLineImport2).to_string(),
+        tr!(language, Key::HelpLineImport3).to_string(),
+        tr!(language, Key::HelpLineImport4).to_string(),
+        tr!(language, Key::HelpLineImport5).to_string(),
+        tr!(language, Key::HelpLineImport6).to_string(),
+        tr!(language, Key::HelpLineImport7).to_string(),
         String::new(),
-        "SHELL INTEGRATION".to_string(),
-        "  First run lists all four shells; Space selects, Enter previews, r rescans, q skips."
-            .to_string(),
-        "  A skip persists an empty shells.enabled; later starts show only a compact notice."
-            .to_string(),
-        "  Startup notices: Enter repair, i ignore this session, d disable/dismiss (persisted),"
-            .to_string(),
-        "  Esc close for this session. A reinstall at a different path may prompt once again."
-            .to_string(),
-        "  Add/edit is blocked while a target shell is disabled or its loader is invalid:"
-            .to_string(),
-        "  the draft is kept and e/Enter opens the same enable/setup flow.".to_string(),
-        "  Successful writes auto-sync affected shells when runtime.auto_sync is true;".to_string(),
-        "  results show per-shell status, loader warnings and reload commands. Import syncs once."
-            .to_string(),
+        tr!(language, Key::HelpLineShell).to_string(),
+        tr!(language, Key::HelpLineShell1).to_string(),
+        tr!(language, Key::HelpLineShell2).to_string(),
+        tr!(language, Key::HelpLineShell3).to_string(),
+        tr!(language, Key::HelpLineShell4).to_string(),
+        tr!(language, Key::HelpLineShell5).to_string(),
+        tr!(language, Key::HelpLineShell6).to_string(),
+        tr!(language, Key::HelpLineShell7).to_string(),
+        tr!(language, Key::HelpLineShell8).to_string(),
         String::new(),
-        "TARGET TYPES".to_string(),
+        tr!(language, Key::HelpLineTargetTypes).to_string(),
     ];
     for target in crate::model::target_type_choices() {
         lines.push(format!(
             "  {:<20} {}",
-            crate::model::target_type_label(&target),
-            crate::model::target_type_semantics(&target)
+            crate::model::target_type_label_in(language, &target),
+            crate::model::target_type_semantics_in(language, &target)
         ));
     }
     lines.extend([
         String::new(),
-        "STATUS LAYERS".to_string(),
-        "  1 DB saved    2 generated file    3 loader installed    4 current shell unknown".to_string(),
-        "  Saving only writes the database. Sync writes generated files.".to_string(),
-        "  Reloading the current terminal is always manual; the TUI never runs source/Invoke-Expression.".to_string(),
+        tr!(language, Key::HelpLineStatusLayers).to_string(),
+        tr!(language, Key::HelpLineStatus1).to_string(),
+        tr!(language, Key::HelpLineStatus2).to_string(),
+        tr!(language, Key::HelpLineStatus3).to_string(),
         String::new(),
-        "NOTES".to_string(),
-        "  Environment values are masked in details, previews and errors.".to_string(),
-        "  Preview renders environment values as *** before the core renderer sees them.".to_string(),
-        "  Terminal smaller than 80x24 shows a clear message, ignores other keys, and clears modals; resize to continue.".to_string(),
-        "  No mouse, clipboard, Nerd Font or emoji dependency; ASCII fallback via ALIASMGR_TUI_ASCII=1.".to_string(),
-        "  Ctrl+C quits (asks before discarding an unsaved editor draft).".to_string(),
+        tr!(language, Key::HelpLineNotes).to_string(),
+        tr!(language, Key::HelpLineNotes1).to_string(),
+        tr!(language, Key::HelpLineNotes2).to_string(),
+        tr!(language, Key::HelpLineNotes3).to_string(),
+        tr!(language, Key::HelpLineNotes4).to_string(),
+        tr!(language, Key::HelpLineNotes5).to_string(),
     ]);
     lines
 }
@@ -5223,5 +5454,144 @@ mod tests {
         assert!(matches!(app.screen, Screen::Settings(_)));
         drop(app);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn language_shortcut_persists_shared_config_preserving_other_fields_and_handles_failure() {
+        let root = temp_root("lang-persist-extra");
+        let paths = AppPaths { root: root.clone() };
+        // Unknown top-level keys and shell settings must survive a language write.
+        let file = paths.config_file();
+        let existing = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            format!(
+                "custom_top_level = \"keep\"
+{existing}"
+            ),
+        )
+        .unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        assert_eq!(app.lang, Language::En);
+        app.handle_key(key(KeyCode::Char('L')));
+        assert_eq!(app.lang, Language::Zh);
+        let loaded = paths.load_config().unwrap();
+        assert_eq!(loaded.runtime.language, "zh");
+        assert!(!loaded.runtime.auto_sync);
+        assert_eq!(loaded.shells.bash_rc_path, Some(root.join("bashrc")));
+        assert_eq!(loaded.shells.enabled, vec!["bash".to_string()]);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("custom_top_level = \"keep\""), "{text}");
+        assert!(text.contains("language = \"zh\""), "{text}");
+        assert!(
+            app.status.text.contains("语言已设置为 zh"),
+            "{}",
+            app.status.text
+        );
+
+        // An unsupported language is rejected before any save.
+        let error = app.persist_language("fr").unwrap_err();
+        assert!(error.contains("不支持的语言"), "{error}");
+
+        // A write failure leaves the old language active and reports it.
+        let file = paths.config_file();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        app.handle_key(key(KeyCode::Char('L')));
+        assert_eq!(app.lang, Language::Zh);
+        assert_eq!(app.status.kind, StatusKind::Error);
+        assert!(
+            app.status.text.contains("无法保存语言设置"),
+            "{}",
+            app.status.text
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_language_change_is_immediate_and_failure_reverts_the_draft() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('S')));
+        app.handle_key(key(KeyCode::Tab));
+        assert!(matches!(
+            &app.screen,
+            Screen::Settings(state) if state.field == crate::settings::SettingsField::Language
+        ));
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.lang, Language::Zh);
+        let paths = AppPaths { root: root.clone() };
+        assert_eq!(paths.load_config().unwrap().runtime.language, "zh");
+        let Screen::Settings(state) = &app.screen else {
+            panic!("settings");
+        };
+        assert_eq!(state.draft.language, "zh");
+        assert_eq!(state.original.language, "zh");
+        assert!(!state.is_dirty());
+        assert!(app.status.text.contains("语言已设置为 zh"));
+        // Esc returns immediately because the language change was persisted.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(!matches!(app.modal, Some(Modal::ConfirmDiscard)));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Failure path: a non-writable config target keeps the old language
+        // and restores the previous field value.
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('S')));
+        app.handle_key(key(KeyCode::Tab));
+        let file = root.join("config.toml");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.lang, Language::En);
+        let Screen::Settings(state) = &app.screen else {
+            panic!("settings stays open");
+        };
+        assert_eq!(state.field, crate::settings::SettingsField::Language);
+        assert_eq!(state.draft.language, "en");
+        assert_eq!(state.original.language, "en");
+        assert_eq!(state.lang, Language::En);
+        assert_eq!(app.status.kind, StatusKind::Error);
+        assert!(
+            app.status.text.contains("could not save language setting"),
+            "{}",
+            app.status.text
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn language_pack_changes_help_filter_summary_and_status_messages() {
+        let filter = FilterState {
+            input: TextInput::new("git"),
+            tags: vec!["work".into()],
+            sort: SortField::UpdatedAt,
+            descending: true,
+            fuzzy: true,
+            ..Default::default()
+        };
+        let en = filter_summary_in(Language::En, &filter);
+        assert!(en.contains("search: git"));
+        assert!(en.contains("sort: updated_at desc"));
+        let zh = filter_summary_in(Language::Zh, &filter);
+        assert!(zh.contains("搜索：git"), "{zh}");
+        assert!(zh.contains("标签：work"), "{zh}");
+        assert!(zh.contains("排序：更新时间 降序"), "{zh}");
+        assert!(zh.contains("模糊"), "{zh}");
+        assert!(!zh.contains("search:") && !zh.contains("descending"));
+
+        let help_en = help_lines_in(Language::En).join("\n");
+        let help_zh = help_lines_in(Language::Zh).join("\n");
+        assert!(help_en.contains("BROWSE"));
+        assert!(help_en.contains("python_script"));
+        assert!(help_zh.contains("浏览"));
+        assert!(help_zh.contains("Python 脚本"));
+        assert!(help_zh.contains("状态层"));
+        assert!(!help_zh.contains("BROWSE"));
+        assert!(!help_zh.contains("python_script"));
+        assert_ne!(help_en, help_zh);
     }
 }

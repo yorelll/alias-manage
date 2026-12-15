@@ -7,8 +7,10 @@
 
 mod app;
 mod data;
+mod i18n;
 mod import_export;
 mod input;
+mod keybar;
 mod model;
 mod settings;
 mod shell_setup_ui;

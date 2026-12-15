@@ -42,7 +42,9 @@ compiled in and exits with code 1. No ratatui/crossterm code is linked.
   immediately even with an unsaved draft, because no confirmation can be shown.
 - No mouse, clipboard, Nerd Font, emoji or true-colour dependency.
 - `NO_COLOR` (presence) and `TERM=dumb` disable colour; `TERM=dumb` and
-  `ALIASMGR_TUI_ASCII=1` use plain borders and `...` instead of `…`.
+  `ALIASMGR_TUI_ASCII=1` use plain borders, ASCII key-bar separators (`|`, `-`)
+  and `...` instead of `…`. Key shortcuts stay bold even without colour and
+  every label remains readable text; destructive delete carries `(!)` text.
 - Status is never colour-only: `[on]`, `[off]`, `[ok]`, `[warn]`, `[error]`,
   `[x]`, `[ ]` and `!` carry the meaning.
 - Ctrl+C is handled as a key (raw mode disables the signal) and asks before
@@ -76,6 +78,7 @@ compiled in and exits with code 1. No ratatui/crossterm code is linked.
 | `I` | import aliases from JSON/TOML |
 | `X` | export all aliases to JSON/TOML |
 | `S` | edit shared `config.toml` settings |
+| `L` | toggle interface language (en/zh), repaint, and persist the shared mode |
 | `?` | help |
 | `q` / `Ctrl+C` | quit |
 
@@ -180,11 +183,14 @@ opens the shell integration panel described below (save or discard settings
 first, so the panel never works from a stale draft).
 Backup/log retention applies to future rotations. The config directory is
 fixed at startup and shown read-only; change it with `ALIASMGR_CONFIG_DIR` or
-`--config-dir` before launching. `runtime.language` is the shared language mode
-(default `en`, values `en`/`zh`): the CLI consumes it for help and messages,
-and the GUI has its own zh/en pack. The TUI's own interface strings remain
-English in this part; its full language pack and footer redesign are a later
-task.
+`--config-dir` before launching. The language field edits the shared `runtime.language`
+mode (default `en`, values `en`/`zh`). Changing it in this screen switches the
+whole TUI immediately, repaints, and writes the shared `config.toml` right away
+through core validation, preserving shell overrides, unknown top-level keys
+and external edits to other fields; the loaded/original draft value is updated
+so a later Cancel does not silently revert a persisted language. A failed write
+keeps the previous language and field value and reports the error. `L` in the
+browser toggles between `en` and `zh` with the same persistent behavior.
 `runtime.default_shell` is saved to shared config but is not currently consumed
 by the CLI or TUI. Unknown keys nested inside known config tables are not
 preserved; top-level unknown keys are.
@@ -303,11 +309,28 @@ vice versa.
 
 ## Interaction details
 
-- The footer adapts to width. Key hints wrap as whole tokens (never a truncated
-  `d ...`), and the status line remains visible at 80x24 and 120x40.
-- `ALIASMGR_TUI_ASCII=1` uses `+ - |` borders and `...` truncation. It changes
-  glyphs only and does not disable colour; combine it with `NO_COLOR` or
-  `TERM=dumb` for monochrome ASCII output.
+- The footer is a grouped key bar: navigation (`Up/Down`, `Enter`, `/`),
+  edit/actions (`n` new, `e` edit, `r` rename, `Space` on/off, `d` delete),
+  sync/view (`s` sync, `p` preview, `D` doctor), configuration (`I` import,
+  `X` export, `S` settings, `R` refresh) and help/quit (`?` help, `L` lang,
+  `q` quit). Shortcuts render in the primary accent + bold and labels in a
+  neutral/dim style, so they remain distinguishable without colour. A dim `│`
+  separates groups only; hints inside a group use `·` (or spaces), never a
+  vertical bar between every command. The destructive delete hint is rendered
+  as `delete (!)` with warning styling and `!` text; confirmations use explicit
+  destructive wording. The same styled key-bar renderer is used by modals, the
+  settings screen, Import/Export and the Shell setup screen (standalone
+  `doctor` and embedded).
+- The key bar adapts to width. Hints wrap as whole tokens (never a truncated
+  `d ...` or `…`); at 80x24 the lowest-priority group is dropped whole (for
+  Browse, the configuration group) so the primary groups fit in at most two
+  key lines, while 120x40 shows every group. The status line remains visible at
+  both 80x24 and 120x40.
+- `ALIASMGR_TUI_ASCII=1` (or `TERM=dumb`) uses `+ - |` borders and replaces the
+  group/item separators with `|` and `-`; `...` replaces `…`. It changes glyphs
+  only and does not disable colour; combine it with `NO_COLOR` or `TERM=dumb`
+  for monochrome ASCII output. In ASCII + `NO_COLOR` mode keys are still bold
+  and separators/casing/`!` carry the meaning.
 - Focus is marked in text: the header shows `focus: list/detail/field X/modal`,
   pane titles carry `[focus]`, the editor marks the selected field with `>`,
   and modal titles start with `[modal]`.
@@ -424,10 +447,14 @@ the next sync emits the cleanup block, matching `aliasmgr rename`.
 ## Doctor
 
 `D` runs the shared read-only diagnostics and lists findings with severity,
-Shell, stable code, message, action and detail. `s` starts a sync (the
-actionable fix for stale/missing generated files); `r` rescans. To enable a
-Shell or install/repair a loader, use the first-run/settings shell panel; the
-advanced uninstall action remains `aliasmgr shell uninstall` with the CLI.
+Shell, stable code, message, action and detail. Findings are localized in the
+TUI by their stable `code` in both language packs (en/zh) with the core message
+and action kept only as a fallback for an unknown code, so the English TUI
+never shows raw Chinese core findings; core/CLI behavior is unchanged. `s`
+starts a sync (the actionable fix for stale/missing generated files); `r`
+rescans. To enable a Shell or install/repair a loader, use the
+first-run/settings shell panel; the advanced uninstall action remains
+`aliasmgr shell uninstall` with the CLI.
 
 A leftover generated file with no alias or tombstone, and a `shell_state`-only
 shell, are not targeted by `sync`. They therefore never keep the header at
@@ -442,6 +469,35 @@ remedy, and the finding disappears after it.
 - Mouse and clipboard integration (deliberately out of scope).
 - Search-field selection beyond "all fields" (name/target/description/tags/
   shells/target type); tag filtering and sorting are available.
+
+## Language and localization
+
+The TUI has complete English and Chinese packs in a single central table
+(`crates/aliasmgr-tui/src/i18n.rs`); all user-visible TUI strings—headers,
+screen/list/detail labels, status messages, errors, modals, help lines, key
+bars, Settings, Import/Export, Shell setup, Sync/Doctor/Preview reports,
+target-type labels, empty/too-small states and loader/sync messages—are keyed
+there. Language packs are frontend-owned: the TUI pack may differ in wording
+from the CLI or GUI packs, but the mode is the same shared
+`runtime.language` field in `config.toml` (default `en`; legacy configs without
+the field load as `en`; unsupported persisted values normalize to `en`).
+
+- Startup reads `runtime.language` from the shared config root.
+- `L` in Browse or changing the Settings language field switches immediately,
+  repaints, and atomically persists the shared value without writing
+  environment variables or the registry. A failed write keeps the previous
+  language and reports the error; once persisted, Cancel in Settings does not
+  revert it.
+- External changes made by the CLI (`aliasmgr language`) or GUI are picked up
+  on manual refresh `R`, when opening Settings (config reload), or on the next
+  TUI startup; an already-open TUI is not pushed a repaint while idle. `R`
+  reports the language update together with database refresh status.
+- Doctor findings are localized by stable code in both packs with fallback to
+  core messages/actions for unknown codes. Technical payload details (paths,
+  core validation/sync/I/O error text) remain in their source language.
+- CJK width/truncation behavior is unchanged: all layout uses display-cell
+  widths, the minimum 80x24 frame is preserved in both languages, and footer
+  lines never split a wide character or truncate a hint mid-token.
 
 ## Manual platforms
 

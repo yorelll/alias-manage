@@ -12,6 +12,7 @@ import {
   translationKeys,
   untranslatedKeys,
 } from "./i18n.ts";
+import { normalizeSettings, shouldAdoptExternalSettings } from "./lib.ts";
 
 test("English is the default language and unknown values fall back to it", () => {
   assert.equal(DEFAULT_LANGUAGE, "en");
@@ -150,4 +151,70 @@ test("App loads the persisted language at startup and keeps English on failure",
   assert.match(app, /document\.documentElement\.lang = htmlLang\(language\)/);
   assert.match(app, /I18nContext\.Provider/);
   assert.match(app, /\.catch\(\(\) => undefined\)/);
+});
+
+test("external language changes are re-read on focus and visibility without clobbering a dirty draft", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.match(app, /window\.addEventListener\("focus", onFocus\)/);
+  assert.match(app, /document\.addEventListener\("visibilitychange", onVisibilityChange\)/);
+  assert.match(app, /document\.visibilityState === "visible"/);
+  assert.match(app, /window\.removeEventListener\("focus", onFocus\)/);
+  assert.match(app, /document\.removeEventListener\("visibilitychange", onVisibilityChange\)/);
+  const refreshStart = app.indexOf("const refreshSharedConfig = useCallback");
+  assert.ok(refreshStart >= 0, "App should define the shared config refresh callback");
+  const refreshEnd = app.indexOf("useEffect", refreshStart);
+  const refresh = app.slice(refreshStart, refreshEnd);
+  assert.match(refresh, /tauriInvoke\("config_get"\)/);
+  assert.match(refresh, /if \(settingsDirtyRef\.current\)/);
+  assert.ok(
+    refresh.indexOf("settingsDirtyRef.current") < refresh.indexOf("setLanguage(value.language)"),
+    "the dirty guard must run before applying an external language",
+  );
+  assert.match(refresh, /setPendingExternalLanguage\(value\.language\)/);
+  assert.match(refresh, /setExternalSettings\(value\)/);
+  assert.match(refresh, /setExternalRefreshToken\(/);
+  assert.match(app, /data-testid="language-deferred-notice"/);
+  assert.match(app, /settings\.externalLanguagePending/);
+  assert.match(app, /onDirtyChange=\{handleSettingsDirtyChange\}/);
+  assert.match(app, /pendingLanguageRef\.current !== null/);
+  assert.match(app, /void refreshSharedConfig\(\)/);
+
+  const settings = await readFile(new URL("./components/SettingsPanel.tsx", import.meta.url), "utf8");
+  assert.match(settings, /shouldAdoptExternalSettings\(loaded, draft, busy\)/);
+  assert.match(settings, /\[externalRefreshToken\]/);
+  assert.match(settings, /onDirtyChange\?\.\(draftDirty \|\| busy\)/);
+  assert.match(settings, /externalSettings\?: Settings \| null/);
+  assert.match(settings, /onDirtyChange\?: \(dirty: boolean\) => void/);
+  const adoptStart = settings.indexOf("External config changes");
+  assert.ok(adoptStart >= 0);
+  const adoptEnd = settings.indexOf("const edit =", adoptStart);
+  const adopt = settings.slice(adoptStart, adoptEnd);
+  assert.ok(
+    adopt.indexOf("shouldAdoptExternalSettings") < adopt.indexOf("setDraft({ ...next })"),
+    "external settings must be rejected before replacing the draft",
+  );
+});
+
+test("external settings adoption is clean-only and never clobbers a dirty or busy editor", () => {
+  const loaded = normalizeSettings({
+    config_directory: "/tmp",
+    default_shell: "bash",
+    backup_keep: 3,
+    log_keep: 4,
+    language: "en",
+  });
+  assert.equal(shouldAdoptExternalSettings(loaded, { ...loaded }, false), true);
+  assert.equal(shouldAdoptExternalSettings(loaded, { ...loaded, language: "zh" }, false), false);
+  assert.equal(shouldAdoptExternalSettings(loaded, { ...loaded, backup_keep: 9 }, false), false);
+  assert.equal(shouldAdoptExternalSettings(loaded, { ...loaded }, true), false);
+  assert.equal(shouldAdoptExternalSettings(null, null, false), true);
+  assert.equal(shouldAdoptExternalSettings(null, null, true), false);
+});
+
+test("the deferred external-language notice is localized in both languages", () => {
+  const en = t("en", "settings.externalLanguagePending");
+  const zh = t("zh", "settings.externalLanguagePending");
+  assert.ok(en.trim().length > 0 && zh.trim().length > 0);
+  assert.notEqual(en, zh);
+  assert.match(zh, /[一-鿿]/);
 });

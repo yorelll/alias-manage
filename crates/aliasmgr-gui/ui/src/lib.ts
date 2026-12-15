@@ -1564,6 +1564,20 @@ export function settingsDirty(loaded: Settings, draft: Settings): boolean {
     || loaded.auto_sync !== draft.auto_sync;
 }
 
+/**
+ * External config/language updates (window focus or visibilitychange) may only
+ * be adopted when the Settings editor is not busy and has no unsaved draft.
+ */
+export function shouldAdoptExternalSettings(
+  loaded: Settings | null,
+  draft: Settings | null,
+  busy: boolean,
+): boolean {
+  if (busy) return false;
+  if (loaded && draft && settingsDirty(loaded, draft)) return false;
+  return true;
+}
+
 export interface UninstallRiskSummary {
   kept: string[];
   removed: string[];

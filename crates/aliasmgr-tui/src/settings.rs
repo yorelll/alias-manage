@@ -4,7 +4,11 @@
 //! from disk, so shell path overrides and unknown top-level keys survive a
 //! save. Validation follows the shared `AppConfig::validate` rules.
 
-use crate::input::{is_actionable, is_ctrl, TextInput};
+use crate::{
+    i18n::{Key, Language},
+    input::{is_actionable, is_ctrl, TextInput},
+    tr,
+};
 use aliasmgr_core::{
     config::{AppConfig, AppPaths, MAX_RETAINED_FILES},
     error::AliasError,
@@ -61,6 +65,14 @@ impl SettingsField {
         }
     }
 
+    pub fn label_in(self, language: Language) -> String {
+        if self == SettingsField::ShellIntegration {
+            tr!(language, Key::SettingsFieldShellIntegration).to_string()
+        } else {
+            self.label().to_string()
+        }
+    }
+
     pub fn is_text(self) -> bool {
         matches!(
             self,
@@ -99,18 +111,22 @@ impl SettingsDraft {
     }
 
     pub fn display(&self, field: SettingsField) -> String {
+        self.display_in(Language::En, field)
+    }
+
+    pub fn display_in(&self, language: Language, field: SettingsField) -> String {
         match field {
             SettingsField::DefaultShell => self
                 .default_shell
                 .clone()
                 .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| "(none)".to_string()),
+                .unwrap_or_else(|| tr!(language, Key::SettingsDisplayNone).to_string()),
             SettingsField::Language => self.language.clone(),
             SettingsField::AllowRelativePaths => {
                 if self.allow_relative_paths {
-                    "[x] allowed".to_string()
+                    tr!(language, Key::SettingsAllowed).to_string()
                 } else {
-                    "[ ] denied".to_string()
+                    tr!(language, Key::SettingsDenied).to_string()
                 }
             }
             SettingsField::RcKeep => self.rc_keep.clone(),
@@ -119,13 +135,13 @@ impl SettingsDraft {
             SettingsField::LogKeep => self.log_keep.clone(),
             SettingsField::AutoSync => {
                 if self.auto_sync {
-                    "[x] enabled".to_string()
+                    tr!(language, Key::SettingsEnabledValue).to_string()
                 } else {
-                    "[ ] disabled".to_string()
+                    tr!(language, Key::SettingsDisabledValue).to_string()
                 }
             }
             SettingsField::ShellIntegration => {
-                "press Enter to open the shell integration panel".to_string()
+                tr!(language, Key::SettingsShellPanelPrompt).to_string()
             }
         }
     }
@@ -211,6 +227,8 @@ pub struct SettingsState {
     pub field: SettingsField,
     pub input: TextInput,
     pub error: Option<SettingsError>,
+    /// Language used for validation/save messages on this screen.
+    pub lang: Language,
 }
 
 impl SettingsState {
@@ -219,6 +237,7 @@ impl SettingsState {
             root: root.to_path_buf(),
         };
         let base = paths.load_config()?;
+        let lang = Language::from_config_value(&base.runtime.language);
         let draft = SettingsDraft::from_config(&base);
         let input = TextInput::new(draft.text(SettingsField::DefaultShell).unwrap_or_default());
         Ok(Self {
@@ -230,7 +249,12 @@ impl SettingsState {
             field: SettingsField::DefaultShell,
             input,
             error: None,
+            lang,
         })
+    }
+
+    pub fn set_language(&mut self, language: Language) {
+        self.lang = language;
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -297,16 +321,22 @@ impl SettingsState {
     }
 
     fn parse_count(&self, field: SettingsField, value: &str) -> Result<usize, SettingsError> {
+        let label = field.label_in(self.lang);
         let parsed = value.trim().parse::<usize>().map_err(|_| {
             SettingsError::new(
                 Some(field),
-                format!("{} must be a non-negative integer", field.label()),
+                tr!(self.lang, Key::SettingsMustBeNonNegative, label),
             )
         })?;
         if parsed > MAX_RETAINED_FILES {
             return Err(SettingsError::new(
                 Some(field),
-                format!("{} must be <= {MAX_RETAINED_FILES}", field.label()),
+                tr!(
+                    self.lang,
+                    Key::SettingsMustBeAtMost,
+                    field.label_in(self.lang),
+                    MAX_RETAINED_FILES
+                ),
             ));
         }
         Ok(parsed)
@@ -350,9 +380,7 @@ impl SettingsState {
             Err(error) => {
                 let failure = SettingsError::new(
                     None,
-                    format!(
-                        "could not reload config.toml before saving: {error}; settings were not saved"
-                    ),
+                    tr!(self.lang, Key::SettingsReloadBeforeSaveFailed, error),
                 );
                 self.error = Some(failure.clone());
                 return Err(failure);
@@ -366,7 +394,7 @@ impl SettingsState {
             }
         };
         if let Err(error) = config.save(&paths) {
-            let message = friendly_save_error(&error, &self.config_file);
+            let message = friendly_save_error(self.lang, &error, &self.config_file);
             let failure = SettingsError::new(None, message);
             self.error = Some(failure.clone());
             return Err(failure);
@@ -455,24 +483,15 @@ impl SettingsState {
     }
 }
 
-fn friendly_save_error(error: &AliasError, path: &Path) -> String {
+fn friendly_save_error(language: Language, error: &AliasError, path: &Path) -> String {
     match error {
         AliasError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
-            format!(
-                "permission denied writing {}; settings were not saved",
-                path.display()
-            )
+            tr!(language, Key::SettingsPermissionDenied, path.display())
         }
         AliasError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
-            format!(
-                "configuration directory is missing for {}; settings were not saved",
-                path.display()
-            )
+            tr!(language, Key::SettingsDirMissing, path.display())
         }
-        _ => format!(
-            "could not save {}: {error}; settings were not saved",
-            path.display()
-        ),
+        _ => tr!(language, Key::SettingsSaveFailed, path.display(), error),
     }
 }
 
@@ -764,6 +783,60 @@ mod tests {
             SettingsOutcome::ShellPanelRequested
         );
         assert!(!state.is_dirty(), "opening the panel must not edit config");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn localized_display_and_validation_errors_follow_the_shared_language() {
+        let root = temp_root("zh-localized");
+        fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let mut config = AppConfig::default();
+        config.runtime.language = "zh".into();
+        config.save(&paths).unwrap();
+        let mut state = SettingsState::new(&root).unwrap();
+        assert_eq!(state.lang, Language::Zh);
+        assert_eq!(
+            state
+                .draft
+                .display_in(Language::Zh, SettingsField::AllowRelativePaths),
+            "[ ] 拒绝"
+        );
+        state.draft.allow_relative_paths = true;
+        assert_eq!(
+            state
+                .draft
+                .display_in(Language::Zh, SettingsField::AllowRelativePaths),
+            "[x] 允许"
+        );
+        assert_eq!(
+            state
+                .draft
+                .display_in(Language::En, SettingsField::AllowRelativePaths),
+            "[x] allowed"
+        );
+        assert!(state
+            .draft
+            .display_in(Language::Zh, SettingsField::ShellIntegration)
+            .contains("按 Enter 打开"));
+        assert!(SettingsField::ShellIntegration
+            .label_in(Language::Zh)
+            .contains("Shell 集成面板"));
+        assert_eq!(
+            SettingsField::ShellIntegration.label_in(Language::En),
+            "shells.enabled (shell integration panel)"
+        );
+
+        state.draft.rc_keep = "not-a-number".into();
+        let error = state.save().unwrap_err();
+        assert!(
+            error.message.contains("必须是非负整数"),
+            "{}",
+            error.message
+        );
+        let loaded = paths.load_config().unwrap();
+        assert_eq!(loaded.backups.rc_keep, AppConfig::default().backups.rc_keep);
+        drop(state);
         let _ = fs::remove_dir_all(root);
     }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./styles.css";
 import { AliasTable } from "./components/AliasTable";
 import { SearchBar } from "./components/SearchBar";
@@ -348,6 +348,12 @@ export function App() {
   const [statusError, setStatusError] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
   const [language, setLanguage] = useState<Language>(DEFAULT_LANGUAGE);
+  const languageRef = useRef<Language>(DEFAULT_LANGUAGE);
+  const settingsDirtyRef = useRef(false);
+  const pendingLanguageRef = useRef<Language | null>(null);
+  const [pendingExternalLanguage, setPendingExternalLanguage] = useState<Language | null>(null);
+  const [externalSettings, setExternalSettings] = useState<Settings | null>(null);
+  const [externalRefreshToken, setExternalRefreshToken] = useState(0);
   const [shellState, setShellState] = useState<ShellStartupState | null>(null);
   const [shellStateError, setShellStateError] = useState<string | null>(null);
   const [shellStateLoading, setShellStateLoading] = useState(true);
@@ -395,15 +401,70 @@ export function App() {
   }, [language]);
 
   useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
+
+  useEffect(() => {
+    pendingLanguageRef.current = pendingExternalLanguage;
+  }, [pendingExternalLanguage]);
+
+  useEffect(() => {
     let cancelled = false;
     // Default stays English when config cannot be read.
     tauriInvoke("config_get")
       .then((value) => {
-        if (!cancelled) setLanguage(normalizeSettings(value as Settings).language);
+        if (!cancelled) {
+          const loaded = normalizeSettings(value as Settings);
+          languageRef.current = loaded.language;
+          setExternalSettings(loaded);
+          setLanguage(normalizeSettings(value as Settings).language);
+        }
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
   }, []);
+
+  // Window focus / returning to the tab re-reads the shared language mode so a
+  // CLI/TUI change applies without a restart. A dirty Settings draft is never
+  // clobbered: the language update is deferred behind a notice until clean.
+  const refreshSharedConfig = useCallback(async () => {
+    try {
+      const value = normalizeSettings(await tauriInvoke("config_get"));
+      if (settingsDirtyRef.current) {
+        if (value.language !== languageRef.current) {
+          setPendingExternalLanguage(value.language);
+        }
+        return;
+      }
+      languageRef.current = value.language;
+      setPendingExternalLanguage(null);
+      setLanguage(value.language);
+      setExternalSettings(value);
+      setExternalRefreshToken((token) => token + 1);
+    } catch {
+      // Keep the current language and state when config cannot be read.
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFocus = () => { void refreshSharedConfig(); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refreshSharedConfig();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [refreshSharedConfig]);
+
+  const handleSettingsDirtyChange = useCallback((dirty: boolean) => {
+    settingsDirtyRef.current = dirty;
+    if (!dirty && pendingLanguageRef.current !== null) {
+      void refreshSharedConfig();
+    }
+  }, [refreshSharedConfig]);
 
   useEffect(() => {
     if (page === "sync" && focusSyncAfterNavigation.current) {
@@ -453,6 +514,13 @@ export function App() {
           </ul>
         </nav>
         <div className="main-content">
+          {pendingExternalLanguage && (
+            <div className="shell-startup-banners" data-testid="language-deferred-notice">
+              <div className="shell-banner shell-banner-warning" role="status">
+                <p>{i18n.t("settings.externalLanguagePending")}</p>
+              </div>
+            </div>
+          )}
           {showShellWizard && (
             <ShellSetupWizard
               statuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
@@ -498,6 +566,9 @@ export function App() {
                 onShellsChanged={refreshShellState}
                 shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
                 active={page === "settings"}
+                externalRefreshToken={externalRefreshToken}
+                externalSettings={externalSettings}
+                onDirtyChange={handleSettingsDirtyChange}
               />
               <UninstallPanel onUninstalled={invalidateAliasData} />
             </div>

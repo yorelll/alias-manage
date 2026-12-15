@@ -4,7 +4,11 @@
 //! and persistence all stay in `aliasmgr-core`; [`AliasDraft::to_record`] builds
 //! an `AliasRecord` and calls the same `validate_alias` the CLI and GUI use.
 
-use crate::input::{is_actionable, is_ctrl, TextInput};
+use crate::{
+    i18n::{Key, Language},
+    input::{is_actionable, is_ctrl, TextInput},
+    tr,
+};
 use aliasmgr_core::{
     error::AliasError,
     executor::render_argv,
@@ -41,43 +45,49 @@ pub fn target_type_choices() -> Vec<TargetType> {
     ]
 }
 
+#[allow(dead_code)]
 pub fn target_type_label(target: &TargetType) -> &'static str {
-    match target {
-        TargetType::NativeExecutable => "native_executable",
-        TargetType::PythonScript => "python_script",
-        TargetType::PowerShellScript => "powershell_script",
-        TargetType::Batch => "batch",
-        TargetType::ShellScript => "shell_script",
-        TargetType::JavaJar => "java_jar",
-        TargetType::Cmdlet => "cmdlet",
-        TargetType::ChangeDirectory => "change_directory",
-        TargetType::RawShellCommand => "raw_shell_command",
-    }
+    target_type_label_in(Language::En, target)
 }
 
 /// The runtime semantics that matter when choosing a target type. Only `batch`
 /// adds validation and `change_directory` changes the command; the remaining
 /// types are classification metadata and still run `executable` directly.
+#[allow(dead_code)]
 pub fn target_type_semantics(target: &TargetType) -> &'static str {
-    match target {
-        TargetType::NativeExecutable => "runs `executable` directly",
-        TargetType::PythonScript => {
-            "classification only; runs `executable` directly (use executable=python, args=script.py)"
-        }
-        TargetType::PowerShellScript => {
-            "classification only; runs `executable` directly (no interpreter is added)"
-        }
-        TargetType::Batch => "runs through the batch executor; % ! & | ^ < > are rejected",
-        TargetType::ShellScript => {
-            "classification only; runs `executable` directly (no interpreter is added)"
-        }
-        TargetType::JavaJar => {
-            "classification only; runs `executable` directly (use executable=java, args=-jar ...)"
-        }
-        TargetType::Cmdlet => "classification only; runs `executable` directly",
-        TargetType::ChangeDirectory => "changes the invocation directory instead of running a tool",
-        TargetType::RawShellCommand => "unsupported: raw shell commands are rejected by the model",
-    }
+    target_type_semantics_in(Language::En, target)
+}
+
+/// Localized target-type label. English keeps the stable identifiers used by
+/// existing documents/tests; Chinese shows the human-readable name.
+pub fn target_type_label_in(language: Language, target: &TargetType) -> &'static str {
+    let key = match target {
+        TargetType::NativeExecutable => Key::TargetTypeNativeExecutable,
+        TargetType::PythonScript => Key::TargetTypePythonScript,
+        TargetType::PowerShellScript => Key::TargetTypePowerShellScript,
+        TargetType::Batch => Key::TargetTypeBatch,
+        TargetType::ShellScript => Key::TargetTypeShellScript,
+        TargetType::JavaJar => Key::TargetTypeJavaJar,
+        TargetType::Cmdlet => Key::TargetTypeCmdlet,
+        TargetType::ChangeDirectory => Key::TargetTypeChangeDirectory,
+        TargetType::RawShellCommand => Key::TargetTypeRawShellCommand,
+    };
+    key.text(language)
+}
+
+pub fn target_type_semantics_in(language: Language, target: &TargetType) -> &'static str {
+    let key = match target {
+        TargetType::NativeExecutable => Key::SemanticsNativeExecutable,
+        TargetType::PythonScript => Key::SemanticsPythonScript,
+        TargetType::PowerShellScript => Key::SemanticsPowerShellScript,
+        TargetType::Batch => Key::SemanticsBatch,
+        TargetType::ShellScript => Key::SemanticsShellScript,
+        TargetType::JavaJar => Key::SemanticsJavaJar,
+        TargetType::Cmdlet => Key::SemanticsCmdlet,
+        TargetType::ChangeDirectory => Key::SemanticsChangeDirectory,
+        TargetType::RawShellCommand => Key::SemanticsRawShellCommand,
+    };
+    key.text(language)
 }
 
 pub fn shell_label(shell: &ShellKind) -> &'static str {
@@ -98,13 +108,18 @@ pub enum ShellChoiceState {
 
 impl ShellChoiceState {
     pub fn label(self) -> &'static str {
-        match self {
-            ShellChoiceState::Enabled => "[enabled]",
-            ShellChoiceState::Disabled => "[disabled]",
-            ShellChoiceState::NotInstalled => "[not installed]",
-            ShellChoiceState::LoaderInvalid => "[loader invalid]",
-            ShellChoiceState::Wsl => "[wsl: integrate inside WSL]",
-        }
+        self.label_in(Language::En)
+    }
+
+    pub fn label_in(self, language: Language) -> &'static str {
+        let key = match self {
+            ShellChoiceState::Enabled => Key::ShellChoiceEnabled,
+            ShellChoiceState::Disabled => Key::ShellChoiceDisabled,
+            ShellChoiceState::NotInstalled => Key::ShellChoiceNotInstalled,
+            ShellChoiceState::LoaderInvalid => Key::ShellChoiceLoaderInvalid,
+            ShellChoiceState::Wsl => Key::ShellChoiceWsl,
+        };
+        key.text(language)
     }
 }
 
@@ -145,21 +160,26 @@ impl Field {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
-            Field::Name => "Name",
-            Field::TargetType => "Target type",
-            Field::Executable => "Executable",
-            Field::FixedArgs => "Fixed args",
-            Field::PassArgs => "Pass user args",
-            Field::Shells => "Shells",
-            Field::Description => "Description",
-            Field::Tags => "Tags",
-            Field::WorkingDirectory => "Working dir",
-            Field::Environment => "Environment",
-            Field::PathMode => "Path mode",
-            Field::RestrictionMode => "Restriction",
-            Field::RestrictionPaths => "Restriction paths",
-        }
+        self.label_in(Language::En)
+    }
+
+    pub fn label_in(self, language: Language) -> &'static str {
+        let key = match self {
+            Field::Name => Key::FieldName,
+            Field::TargetType => Key::FieldTargetType,
+            Field::Executable => Key::FieldExecutable,
+            Field::FixedArgs => Key::FieldFixedArgs,
+            Field::PassArgs => Key::FieldPassArgs,
+            Field::Shells => Key::FieldShells,
+            Field::Description => Key::FieldDescription,
+            Field::Tags => Key::FieldTags,
+            Field::WorkingDirectory => Key::FieldWorkingDir,
+            Field::Environment => Key::FieldEnvironment,
+            Field::PathMode => Key::FieldPathMode,
+            Field::RestrictionMode => Key::FieldRestriction,
+            Field::RestrictionPaths => Key::FieldRestrictionPaths,
+        };
+        key.text(language)
     }
 
     pub fn is_advanced(self) -> bool {
@@ -302,7 +322,15 @@ impl AliasDraft {
     /// Builds a validated `AliasRecord`. `base` supplies the identity and
     /// immutable metadata (id, created_at, path origin, advanced mode).
     pub fn to_record(&self, base: &AliasRecord) -> Result<AliasRecord, DraftError> {
-        let record = self.build_record(base)?;
+        self.to_record_in(Language::En, base)
+    }
+
+    pub fn to_record_in(
+        &self,
+        language: Language,
+        base: &AliasRecord,
+    ) -> Result<AliasRecord, DraftError> {
+        let record = self.build_record_in(language, base)?;
         validate_alias(&record).map_err(DraftError::from)?;
         Ok(record)
     }
@@ -310,18 +338,22 @@ impl AliasDraft {
     /// Builds the record shape without whole-record validation, so the argv
     /// preview still shows argument boundaries while the user is typing a new
     /// alias name. Saving always goes through [`Self::to_record`].
-    fn build_record(&self, base: &AliasRecord) -> Result<AliasRecord, DraftError> {
+    fn build_record_in(
+        &self,
+        language: Language,
+        base: &AliasRecord,
+    ) -> Result<AliasRecord, DraftError> {
         for (key, _value) in &self.environment {
             if key.is_empty() {
                 return Err(DraftError::new(
                     Some(Field::Environment),
-                    "environment key must not be empty",
+                    tr!(language, Key::DraftEnvEmpty),
                 ));
             }
             if key.contains('=') {
                 return Err(DraftError::new(
                     Some(Field::Environment),
-                    "environment key must not contain '='",
+                    tr!(language, Key::DraftEnvContainsEquals),
                 ));
             }
         }
@@ -336,7 +368,7 @@ impl AliasDraft {
             (None, false) => {
                 return Err(DraftError::new(
                     Some(Field::RestrictionMode),
-                    "choose whitelist or blacklist for the restriction paths",
+                    tr!(language, Key::DraftChooseRestriction),
                 ))
             }
             (Some(mode), _) => Some(PathRestriction { mode, paths }),
@@ -366,9 +398,8 @@ impl AliasDraft {
         record.restriction = restriction;
         record.enabled = self.enabled;
         normalize_restriction(&mut record.restriction);
-        record.record_checksum = record_checksum(&record).map_err(|error| {
-            DraftError::new(None, format!("could not build record checksum: {error}"))
-        })?;
+        record.record_checksum = record_checksum(&record)
+            .map_err(|error| DraftError::new(None, tr!(language, Key::DraftChecksum, error)))?;
         Ok(record)
     }
 
@@ -376,7 +407,15 @@ impl AliasDraft {
     /// so the `{{args}}` insertion point is visible. This is the same expansion
     /// the generated wrappers use; nothing is split or re-joined.
     pub fn argv_preview(&self, base: &AliasRecord) -> Result<Vec<String>, DraftError> {
-        let record = self.build_record(base)?;
+        self.argv_preview_in(Language::En, base)
+    }
+
+    pub fn argv_preview_in(
+        &self,
+        language: Language,
+        base: &AliasRecord,
+    ) -> Result<Vec<String>, DraftError> {
+        let record = self.build_record_in(language, base)?;
         render_argv(&record, &["<arg1>".to_string(), "<arg2>".to_string()])
             .map_err(|error| DraftError::new(field_for_error(&error), error.to_string()))
     }
@@ -486,10 +525,14 @@ impl Editor {
     }
 
     pub fn title(&self) -> String {
+        self.title_in(Language::En)
+    }
+
+    pub fn title_in(&self, language: Language) -> String {
         if self.is_new {
-            "New alias".to_string()
+            tr!(language, Key::EditorTitleNew).to_string()
         } else {
-            format!("Edit {}", self.base.name)
+            tr!(language, Key::EditorTitleEdit, self.base.name)
         }
     }
 
@@ -504,14 +547,26 @@ impl Editor {
     }
 
     pub fn env_display(&self) -> Vec<String> {
+        self.env_display_in(Language::En)
+    }
+
+    pub fn env_display_in(&self, language: Language) -> Vec<String> {
         self.draft
             .environment
             .iter()
             .map(|(key, value)| {
                 format!(
                     "{}={}",
-                    if key.is_empty() { "(empty key)" } else { key },
-                    crate::text::mask_value(value)
+                    if key.is_empty() {
+                        Key::EmptyKey.text(language)
+                    } else {
+                        key
+                    },
+                    if value.is_empty() {
+                        Key::EmptyEntry.text(language)
+                    } else {
+                        "***"
+                    }
                 )
             })
             .collect()
@@ -519,6 +574,10 @@ impl Editor {
 
     pub fn validate_now(&self) -> Result<AliasRecord, DraftError> {
         self.draft.to_record(&self.base)
+    }
+
+    pub fn validate_now_in(&self, language: Language) -> Result<AliasRecord, DraftError> {
+        self.draft.to_record_in(language, &self.base)
     }
 
     fn commit_text(&mut self) {
@@ -1317,5 +1376,63 @@ mod tests {
         let mut release = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
         release.kind = crossterm::event::KeyEventKind::Release;
         assert!(!is_actionable(&release));
+    }
+
+    #[test]
+    fn localized_labels_semantics_and_draft_errors_follow_language() {
+        assert_eq!(Field::Name.label_in(Language::Zh), "名称");
+        assert_eq!(Field::TargetType.label(), "Target type");
+        assert_eq!(Field::TargetType.label_in(Language::Zh), "目标类型");
+        assert_eq!(ShellChoiceState::Enabled.label_in(Language::Zh), "[已启用]");
+        assert_eq!(ShellChoiceState::Enabled.label(), "[enabled]");
+        assert_eq!(
+            target_type_label_in(Language::Zh, &TargetType::PythonScript),
+            "Python 脚本"
+        );
+        assert_eq!(
+            target_type_label(&TargetType::PythonScript),
+            "python_script"
+        );
+        assert_eq!(
+            target_type_semantics_in(Language::Zh, &TargetType::Batch),
+            "通过批处理执行器运行；会拒绝 % ! & | ^ < >"
+        );
+
+        let base = AliasRecord::default();
+        let mut draft = AliasDraft::default();
+        draft.environment.push((String::new(), "v".into()));
+        let error = draft.to_record_in(Language::Zh, &base).unwrap_err();
+        assert_eq!(error.field, Some(Field::Environment));
+        assert!(
+            error.message.contains("环境变量键不能为空"),
+            "{}",
+            error.message
+        );
+        let english = draft.to_record(&base).unwrap_err();
+        assert!(
+            english
+                .message
+                .contains("environment key must not be empty"),
+            "{}",
+            english.message
+        );
+
+        let restriction = AliasDraft {
+            name: "tool".into(),
+            executable: "tool".into(),
+            restriction_paths: vec!["/tmp".into()],
+            ..Default::default()
+        };
+        let error = restriction.to_record_in(Language::Zh, &base).unwrap_err();
+        assert_eq!(error.field, Some(Field::RestrictionMode));
+        assert!(
+            error.message.contains("请为限制路径选择白名单或黑名单"),
+            "{}",
+            error.message
+        );
+
+        let editor = Editor::new(None);
+        assert_eq!(editor.title_in(Language::Zh), "新建别名");
+        assert_eq!(editor.title(), "New alias");
     }
 }
