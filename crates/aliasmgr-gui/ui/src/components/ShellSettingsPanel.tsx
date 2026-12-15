@@ -73,6 +73,7 @@ export function ShellSettingsPanel({
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setLoaderOutcome(null);
     try {
       setStatuses(normalizeShellStatuses(await tauriInvoke("shell_status")));
     } catch (reason) {
@@ -114,6 +115,9 @@ export function ShellSettingsPanel({
     setEditing(null);
     setPlan(null);
     setOutcome(null);
+    setLoaderPlan(null);
+    setLoaderError(null);
+    setLoaderOutcome(null);
   };
 
   const disable = async (shell: string) => {
@@ -143,6 +147,7 @@ export function ShellSettingsPanel({
     setNotice(null);
     setPlan(null);
     setOutcome(null);
+    setLoaderOutcome(null);
     try {
       setPlan(normalizeShellSetupPlan(
         await tauriInvoke("shell_setup_plan", shellSetupArgs(shell, override)),
@@ -179,6 +184,7 @@ export function ShellSettingsPanel({
     setBusy(`apply-${shell}`);
     setError(null);
     setNotice(null);
+    setLoaderOutcome(null);
     try {
       const result = normalizeShellSetupOutcome(
         await tauriInvoke("shell_setup_apply", shellSetupArgs(shell, overrides[shell])),
@@ -200,6 +206,8 @@ export function ShellSettingsPanel({
     setError(null);
     setNotice(null);
     setLoaderError(null);
+    setLoaderOutcome(null);
+    setLoaderPlan(null);
     try {
       const next = normalizeLoaderActionPlan(
         await tauriInvoke("shell_loader_plan", shellLoaderActionArgs(shell, action)),
@@ -221,19 +229,24 @@ export function ShellSettingsPanel({
     setBusy(`loader-apply-${shell}`);
     setLoaderError(null);
     setError(null);
+    setLoaderOutcome(null);
     try {
       const result = normalizeLoaderActionOutcome(
         await tauriInvoke("shell_loader_apply", shellLoaderActionArgs(shell, action)),
       );
-      setLoaderOutcome(result);
       setLoaderPlan(null);
-      // Refresh live loader status without discarding path editor drafts.
+      // Refresh live loader status without discarding path editor drafts; load
+      // clears stale outcomes, so set the fresh result afterwards.
       await load();
+      setLoaderOutcome(result);
       onChanged?.();
     } catch (reason) {
       setLoaderError(t("shellSetup.loaderAction.applyFailed", {
         error: loaderActionErrorMessage(reason, language),
       }));
+      // The loader block may already have been written/removed before saving
+      // shells.enabled failed; refresh statuses while keeping the dialog error.
+      await load();
     } finally {
       setBusy(null);
     }

@@ -281,20 +281,24 @@ first-run and repair, with these additions:
 - Loader action ordering matches the CLI: install/repair writes the marked
   block first and enables the shell only after success; remove deletes only the
   marked block (other profile content, backups, the database, generated files
-  and target files stay) and disables the shell only after success. A failure
-  leaves `shells.enabled` unchanged, reports the error in the result view and
-  keeps the failure visible; success reports the block change, intent change,
-  backup path when one was created and the reload command for install/repair,
-  refreshes rows/plans and returns to Settings on the next key. Repeating an
-  action is idempotent.
+  and target files stay) and disables the shell only after success (recording
+  `shells.seen` when the shell is detected, like `shell disable`). A failure
+  leaves `shells.enabled` unchanged and the profile error visible; if the
+  profile write/removal succeeded but saving config failed, the block change is
+  already applied while intent stays unchanged. The result view reports the
+  block change, intent change, backup path when one was created and (for TUI
+  install/repair) the reload command, refreshes rows/plans and returns to
+  Settings on the next key. Repeating an action is idempotent.
 - WSL launcher rows, unpaired/duplicated markers, unreadable profiles, missing
   profile targets and invalid profile overrides are refused before any modal
   opens, with a localized explanation (run `aliasmgr doctor` inside the WSL
   distribution, fix markers/profile path, or configure a profile override).
   Shared profiles are allowed with the caveat that one loader block can source
-  only one generated file. Path-editor drafts are not clobbered by a loader
-  action; pending manual overrides for the selected shell are planned against
-  the persisted config that apply actually uses.
+  only one generated file (same-file detection resolves path spellings,
+  symlinks and Windows ASCII case). `i`/`u` always plan against the current
+  shared config with a fresh detection pass, matching what apply will use, so a
+  stale cached row never produces a misleading preview; path-editor drafts are
+  not clobbered by a loader action.
 - Loader status and target path are shown per shell. Applying is idempotent and
   does not rewrite a matching block.
 - The panel re-reads the shared config whenever it rescans or builds a preview,

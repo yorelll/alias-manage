@@ -698,13 +698,15 @@ impl LoaderBlockChange {
 }
 
 /// Backup/retention impact of a loader operation. Profile writes keep a
-/// timestamped copy under `<profile parent>/backups/rc` (rotated to `keep`),
-/// matching `common::write_profile_content_with_keep`.
+/// timestamped copy under `<profile parent>/backups/rc` (rotated to the
+/// effective retention limit), matching `common::write_profile_content_with_keep`.
+/// A freshly created backup is always protected, so the effective limit is
+/// `backups.rc_keep.max(1)` even when `rc_keep` is configured as 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoaderBackupPreview {
     /// Directory where a backup is written when the profile is rewritten.
     pub directory: Option<PathBuf>,
-    /// `backups.rc_keep`: maximum retained profile backups.
+    /// Effective maximum retained profile backups: `backups.rc_keep.max(1)`.
     pub keep: usize,
     /// True only when an existing profile will actually be rewritten; a new
     /// profile, an unchanged block or a read-only plan never creates a backup.
@@ -726,8 +728,9 @@ pub struct LoaderActionBlocker {
 ///
 /// Invariants shown to the user: the alias database, generated files and the
 /// user's target executables/files are never modified or deleted by a loader
-/// action; only the marked block in the resolved profile/RC target and the
-/// `shells.enabled` intent are changed.
+/// action; only the marked block in the resolved profile/RC target, the
+/// `shells.enabled` intent and (when uninstall disables a detected shell) the
+/// `shells.seen` dismissal snapshot change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoaderActionPlan {
     pub kind: ShellKind,
@@ -778,6 +781,62 @@ fn backup_directory_for(target: &Path) -> PathBuf {
         .join("rc")
 }
 
+/// Effective profile-backup retention: `write_profile_content_with_keep`
+/// always protects the freshly created backup, so `rc_keep = 0` still leaves
+/// one `.bak` file behind.
+fn effective_backup_keep(rc_keep: usize) -> usize {
+    rc_keep.max(1)
+}
+
+/// Normalizes one path for same-target comparison by resolving symlinks and
+/// existing parents (so a not-yet-created profile under a symlinked directory
+/// matches), stripping Windows verbatim prefixes, and falling back to a
+/// component-normalized path when canonicalization fails.
+fn resolved_path_for_compare(path: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(path)
+        .ok()
+        .or_else(|| {
+            let parent = path.parent()?;
+            let name = path.file_name()?;
+            Some(std::fs::canonicalize(parent).ok()?.join(name))
+        })
+        .unwrap_or_else(|| {
+            let mut normalized = PathBuf::new();
+            for component in path.components() {
+                normalized.push(component.as_os_str());
+            }
+            normalized
+        });
+    if cfg!(windows) {
+        let text = resolved.to_string_lossy();
+        let stripped = if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+            format!("\\\\{rest}")
+        } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
+            rest.to_string()
+        } else {
+            text.into_owned()
+        };
+        PathBuf::from(stripped)
+    } else {
+        resolved
+    }
+}
+
+/// True when two configured profile/RC paths refer to the same file. Windows
+/// comparison is ASCII case-insensitive; Unix comparison stays case-sensitive
+/// and resolves symlinks.
+fn same_loader_target(left: &Path, right: &Path) -> bool {
+    let left = resolved_path_for_compare(left);
+    let right = resolved_path_for_compare(right);
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .replace('\\', "/")
+            .eq_ignore_ascii_case(&right.to_string_lossy().replace('\\', "/"))
+    } else {
+        left == right
+    }
+}
+
 /// Plans one loader install/repair/remove operation without writing anything.
 /// The caller must obtain explicit confirmation for the returned plan before
 /// calling [`apply_loader_action`].
@@ -814,7 +873,7 @@ pub fn plan_loader_action_with_installation(
             .filter(|other| *other != kind)
             .filter(|other| {
                 integration::loader_target(config, paths, other.as_str())
-                    .map(|candidate| candidate.path == *path)
+                    .map(|candidate| same_loader_target(&candidate.path, path))
                     .unwrap_or(false)
             })
             .cloned()
@@ -893,7 +952,7 @@ pub fn plan_loader_action_with_installation(
     );
     let backup = LoaderBackupPreview {
         directory: target.as_ref().map(|path| backup_directory_for(path)),
-        keep: config.backups.rc_keep,
+        keep: effective_backup_keep(config.backups.rc_keep),
         will_create: blocked.is_none() && block_changes_profile && profile_exists,
     };
     let block = if action == LoaderAction::InstallRepair {
@@ -947,9 +1006,12 @@ pub struct LoaderActionOutcome {
 /// Ordering matches the CLI: install writes the loader first and enables only
 /// after it succeeds; uninstall removes the loader first and disables only
 /// after it succeeds. A failure therefore leaves `shells.enabled` unchanged.
-/// Both actions are idempotent, only touch the marked block (plus
-/// `shells.enabled`), and never modify the alias database, generated files or
-/// user target files.
+/// If the profile write/removal succeeds but saving the configuration then
+/// fails, the profile change is already applied while intent stays unchanged;
+/// callers should re-read shell status after any error. Both actions are
+/// idempotent and only touch the marked block, `shells.enabled` and (when
+/// uninstall disables a detected shell) the `shells.seen` dismissal snapshot;
+/// they never modify the alias database, generated files or user target files.
 pub fn apply_loader_action(
     paths: &AppPaths,
     kind: &ShellKind,
@@ -1028,6 +1090,30 @@ mod tests {
         let path = root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
         fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
         path
+    }
+
+    /// Restores a process-wide OS variable when dropped. Only used in tests
+    /// holding `crate::ENV_LOCK`, so parallel tests never observe the change.
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &Path) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
     }
 
     fn save_config(paths: &AppPaths, config: &AppConfig) {
@@ -1231,23 +1317,24 @@ mod tests {
         if !cfg!(windows) {
             return;
         }
+        let _env_lock = crate::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = temp_root("apply-wsl");
         let paths = AppPaths { root: root.clone() };
         let mut config = AppConfig::default();
         config.shells.bash_rc_path = Some(root.join("bashrc"));
-        let wsl = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-            .join("System32")
-            .join("bash.exe");
-        if !wsl.is_file() {
-            let _ = fs::remove_dir_all(root);
-            return;
-        }
+        // Build a fake SystemRoot so this test is exercised on every Windows
+        // host, whether or not a real WSL launcher is installed.
+        let system_root = root.join("SystemRoot");
+        fs::create_dir_all(system_root.join("System32")).unwrap();
+        let wsl = system_root.join("System32").join("bash.exe");
+        fs::write(&wsl, b"fake wsl launcher\n").unwrap();
+        let _env = EnvGuard::set("SystemRoot", &system_root);
         config.shells.executables.insert("bash".into(), wsl);
         config.save(&paths).unwrap();
         let plan = plan_shell_setup(&config, &paths, &ShellKind::Bash, None, None).unwrap();
-        assert!(plan.wsl);
+        assert!(plan.wsl, "fake System32 launcher must be detected as WSL");
         assert_eq!(plan.action, SetupAction::WslManual);
         assert!(matches!(
             apply_shell_setup(&paths, &ShellKind::Bash, &ShellSetupOptions::syncing()),
@@ -1255,6 +1342,7 @@ mod tests {
         ));
         assert!(paths.load_config().unwrap().shells.enabled.is_empty());
         assert!(!root.join("bashrc").exists());
+        drop(_env);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -2346,17 +2434,17 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn wsl_bash_refuses_both_actions_and_native_override_is_allowed() {
+        let _env_lock = crate::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = temp_root("loader-wsl");
         let profile = root.join("bashrc");
-        let launcher = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-            .join("System32")
-            .join("bash.exe");
-        if !launcher.is_file() {
-            let _ = fs::remove_dir_all(root);
-            return;
-        }
+        // Fake SystemRoot/System32/bash.exe so the test is always exercised.
+        let system_root = root.join("SystemRoot");
+        fs::create_dir_all(system_root.join("System32")).unwrap();
+        let launcher = system_root.join("System32").join("bash.exe");
+        fs::write(&launcher, b"fake wsl launcher\n").unwrap();
+        let _env = EnvGuard::set("SystemRoot", &system_root);
         let (paths, config) = configure_shell(&root, &ShellKind::Bash, &profile, Some(launcher));
         for action in [LoaderAction::InstallRepair, LoaderAction::Uninstall] {
             let plan = plan_loader_action(&config, &paths, &ShellKind::Bash, action).unwrap();
@@ -2410,6 +2498,7 @@ mod tests {
             apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
         assert!(outcome.loader_installed);
         assert!(profile.exists());
+        drop(_env);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -2551,6 +2640,189 @@ mod tests {
             .enabled
             .contains(&"bash".to_string()));
         assert!(profile.is_dir());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shared_profile_detection_resolves_path_spellings_symlinks_and_case() {
+        let root = temp_root("loader-shared-paths");
+        let paths = AppPaths { root: root.clone() };
+        let real_dir = root.join("real");
+        fs::create_dir_all(&real_dir).unwrap();
+        let shared_file = real_dir.join("shared.rc");
+        fs::write(&shared_file, "user content\n").unwrap();
+        let bash_exe = fake_executable(&root);
+        let zsh_exe = root.join(if cfg!(windows) { "zsh.exe" } else { "zsh" });
+        fs::write(&zsh_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        let mut config = AppConfig::default();
+        config.shells.bash_rc_path = Some(shared_file.clone());
+        config.shells.zsh_rc_path = Some(real_dir.join(".").join("shared.rc"));
+        config
+            .shells
+            .executables
+            .insert("bash".into(), bash_exe.clone());
+        config
+            .shells
+            .executables
+            .insert("zsh".into(), zsh_exe.clone());
+        config.save(&paths).unwrap();
+
+        // A `.` component resolves to the same existing file.
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.shared_with, vec![ShellKind::Zsh]);
+        assert!(plan.can_apply());
+
+        // Missing profile with a redundant `.` component falls back to a
+        // component-normalized comparison.
+        let mut missing_config = config.clone();
+        missing_config.shells.bash_rc_path = Some(root.join("missing-dir").join("profile.rc"));
+        missing_config.shells.zsh_rc_path =
+            Some(root.join("missing-dir").join(".").join("profile.rc"));
+        let plan = plan_loader_action(
+            &missing_config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert_eq!(plan.shared_with, vec![ShellKind::Zsh]);
+
+        #[cfg(unix)]
+        {
+            // A missing profile through a symlinked parent resolves to the
+            // real directory (canonicalized parent + file name).
+            let link = root.join("real-link");
+            std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+            let mut symlink_config = config.clone();
+            symlink_config.shells.bash_rc_path = Some(real_dir.join("missing.rc"));
+            symlink_config.shells.zsh_rc_path = Some(link.join("missing.rc"));
+            let plan = plan_loader_action(
+                &symlink_config,
+                &paths,
+                &ShellKind::Bash,
+                LoaderAction::InstallRepair,
+            )
+            .unwrap();
+            assert_eq!(plan.shared_with, vec![ShellKind::Zsh]);
+
+            // An existing profile reached through a file symlink matches too.
+            let file_link = root.join("shared-link.rc");
+            std::os::unix::fs::symlink(&shared_file, &file_link).unwrap();
+            let mut file_config = config.clone();
+            file_config.shells.bash_rc_path = Some(shared_file.clone());
+            file_config.shells.zsh_rc_path = Some(file_link);
+            let plan = plan_loader_action(
+                &file_config,
+                &paths,
+                &ShellKind::Bash,
+                LoaderAction::InstallRepair,
+            )
+            .unwrap();
+            assert_eq!(plan.shared_with, vec![ShellKind::Zsh]);
+        }
+
+        #[cfg(windows)]
+        {
+            // Windows path comparison is ASCII case-insensitive for existing
+            // and not-yet-created profiles.
+            let mut case_config = config.clone();
+            case_config.shells.bash_rc_path = Some(real_dir.join("shared.rc"));
+            case_config.shells.zsh_rc_path = Some(root.join("REAL").join("SHARED.RC"));
+            let plan = plan_loader_action(
+                &case_config,
+                &paths,
+                &ShellKind::Bash,
+                LoaderAction::InstallRepair,
+            )
+            .unwrap();
+            assert_eq!(plan.shared_with, vec![ShellKind::Zsh]);
+
+            case_config.shells.bash_rc_path = Some(root.join("NoSuchDir").join("Profile.RC"));
+            case_config.shells.zsh_rc_path = Some(root.join("nosuchdir").join("profile.rc"));
+            let plan = plan_loader_action(
+                &case_config,
+                &paths,
+                &ShellKind::Bash,
+                LoaderAction::InstallRepair,
+            )
+            .unwrap();
+            assert_eq!(plan.shared_with, vec![ShellKind::Zsh]);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            // Linux paths are case-sensitive: distinct files differ only by
+            // case and must not be reported as shared.
+            let upper = root.join("CaseDir");
+            let lower = root.join("casedir");
+            fs::create_dir_all(&upper).unwrap();
+            fs::create_dir_all(&lower).unwrap();
+            let mut case_config = config.clone();
+            case_config.shells.bash_rc_path = Some(upper.join("profile.rc"));
+            case_config.shells.zsh_rc_path = Some(lower.join("profile.rc"));
+            let plan = plan_loader_action(
+                &case_config,
+                &paths,
+                &ShellKind::Bash,
+                LoaderAction::InstallRepair,
+            )
+            .unwrap();
+            assert!(plan.shared_with.is_empty());
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_preview_uses_effective_keep_and_uninstall_records_seen() {
+        let root = temp_root("loader-rc-keep-zero");
+        let profile = root.join("bashrc");
+        let executable = fake_executable(&root);
+        let (paths, mut config) =
+            configure_shell(&root, &ShellKind::Bash, &profile, Some(executable.clone()));
+        config.backups.rc_keep = 0;
+        config.shells.enabled = vec!["bash".into()];
+        config.save(&paths).unwrap();
+        fs::write(&profile, "user content\n").unwrap();
+
+        let config = paths.load_config().unwrap();
+        let plan = plan_loader_action(
+            &config,
+            &paths,
+            &ShellKind::Bash,
+            LoaderAction::InstallRepair,
+        )
+        .unwrap();
+        assert!(plan.backup.will_create);
+        assert_eq!(
+            plan.backup.keep, 1,
+            "a fresh backup is always protected even when rc_keep is 0"
+        );
+        let outcome =
+            apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert!(outcome.backup_created);
+        let backup_dir = root.join("backups").join("rc");
+        assert_eq!(fs::read_dir(&backup_dir).unwrap().count(), 1);
+
+        // Further rewrites still retain exactly one protected backup.
+        apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall).unwrap();
+        apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::InstallRepair).unwrap();
+        assert_eq!(fs::read_dir(&backup_dir).unwrap().count(), 1);
+
+        // Uninstall disabling a detected shell records shells.seen, matching
+        // CLI shell disable/uninstall.
+        apply_loader_action(&paths, &ShellKind::Bash, LoaderAction::Uninstall).unwrap();
+        let saved = paths.load_config().unwrap();
+        assert!(!saved.shells.enabled.contains(&"bash".to_string()));
+        assert_eq!(
+            saved.shells.seen.get("bash").map(String::as_str),
+            Some(executable.to_string_lossy().as_ref())
+        );
         let _ = fs::remove_dir_all(root);
     }
 }

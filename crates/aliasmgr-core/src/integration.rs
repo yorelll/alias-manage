@@ -443,30 +443,118 @@ pub fn inspect_loader(paths: &AppPaths, shell: &str) -> Result<LoaderInspection,
     Ok(inspect_loader_with_config(&config, paths, shell))
 }
 
-/// True when a paired managed block references a generated file for `shell`
-/// under a different root/location than `expected_generated`. Comparison
-/// normalizes separators, PowerShell quote doubling and ASCII case (Windows
-/// paths are case-insensitive) but never treats an arbitrary hand-edited
-/// block as "another config root".
+/// True when a paired managed block's explicit generated-file variable points
+/// at `<some-root>/generated/<file>` for this shell and differs from
+/// `expected_generated`. The quoted path is unescaped with the rendering
+/// shell's own quoting rules (POSIX `'\''` or PowerShell `''`); comparison is
+/// ASCII case-insensitive only on Windows and stays case-sensitive on Unix.
+/// Arbitrary hand-edited blocks without that exact variable shape are never
+/// classified as "another config root".
 fn references_other_root(block: &str, expected_generated: &Path) -> bool {
-    let normalize = |value: &str| {
-        value
-            .replace("\r\n", "\n")
-            .replace('\\', "/")
-            .to_ascii_lowercase()
+    let Some(referenced) = referenced_generated_path(block) else {
+        return false;
     };
-    let expected = normalize(&expected_generated.to_string_lossy());
-    let actual = normalize(&block.replace("''", "'"));
-    if actual.contains(&expected) {
+    if !referenced.is_absolute() || paths_equivalent(&referenced, expected_generated) {
         return false;
     }
-    let Some(file_name) = expected_generated
-        .file_name()
-        .and_then(|name| name.to_str())
-    else {
-        return false;
+    let same_file_name = match (referenced.file_name(), expected_generated.file_name()) {
+        (Some(left), Some(right)) if cfg!(windows) => left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy()),
+        (Some(left), Some(right)) => left == right,
+        _ => false,
     };
-    actual.contains(&format!("generated/{}", file_name.to_ascii_lowercase()))
+    if !same_file_name {
+        return false;
+    }
+    referenced
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .is_some_and(|name| {
+            if cfg!(windows) {
+                name.to_string_lossy().eq_ignore_ascii_case("generated")
+            } else {
+                name == "generated"
+            }
+        })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoaderQuoteStyle {
+    Posix,
+    PowerShell,
+}
+
+/// Extracts the path literal from the managed block's
+/// `__aliasmgr_generated_file` / `$__aliasmgr_generated_file` assignment.
+fn referenced_generated_path(block: &str) -> Option<PathBuf> {
+    for line in block.lines() {
+        let trimmed = line.trim();
+        let (raw, style) = if let Some(rest) = trimmed.strip_prefix("__aliasmgr_generated_file=") {
+            (rest, LoaderQuoteStyle::Posix)
+        } else if let Some(rest) = trimmed.strip_prefix("$__aliasmgr_generated_file") {
+            let rest = rest.trim_start();
+            let Some(rest) = rest.strip_prefix('=') else {
+                continue;
+            };
+            (rest, LoaderQuoteStyle::PowerShell)
+        } else {
+            continue;
+        };
+        let value = parse_single_quoted(raw.trim_start(), style)?;
+        return (!value.is_empty()).then(|| PathBuf::from(value));
+    }
+    None
+}
+
+/// Decodes one single-quoted literal using the renderer's escaping rules.
+fn parse_single_quoted(value: &str, style: LoaderQuoteStyle) -> Option<String> {
+    let mut chars = value.strip_prefix('\'')?.chars().peekable();
+    let mut out = String::new();
+    while let Some(character) = chars.next() {
+        if character != '\'' {
+            out.push(character);
+            continue;
+        }
+        match style {
+            LoaderQuoteStyle::PowerShell => {
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    out.push('\'');
+                } else {
+                    return Some(out);
+                }
+            }
+            LoaderQuoteStyle::Posix => {
+                // quote_posix encodes a literal quote as closing `'`, `\''`, reopen.
+                let mut lookahead = chars.clone();
+                if lookahead.next() == Some('\\')
+                    && lookahead.next() == Some('\'')
+                    && lookahead.next() == Some('\'')
+                {
+                    chars.next();
+                    chars.next();
+                    chars.next();
+                    out.push('\'');
+                } else {
+                    return Some(out);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Compares two paths as generated-file references. Only Windows file names
+/// are case-insensitive; Unix roots differing in case stay distinct.
+fn paths_equivalent(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .replace('\\', "/")
+            .eq_ignore_ascii_case(&right.to_string_lossy().replace('\\', "/"))
+    } else {
+        left.components().eq(right.components())
+    }
 }
 
 /// Reports whether the expected loader block is installed for `shell` without
@@ -1246,6 +1334,114 @@ mod tests {
             LoaderBlockState::Error { ref code, .. } if code == "loader_config"
         ));
         assert!(error.target.is_none());
+
+        let _ = fs::remove_dir_all(other_root);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn inspect_loader_other_root_handles_quotes_case_and_hand_edited_blocks() {
+        // Root containing a single quote: POSIX renders `'\''`, PowerShell `''`.
+        let root = temp_root("other's-root");
+        let other_root = temp_root("other's-other-root");
+        let paths = AppPaths { root: root.clone() };
+        let other_paths = AppPaths {
+            root: other_root.clone(),
+        };
+        let profile = root.join("bashrc");
+        let mut config = AppConfig::default();
+        config.shells.bash_rc_path = Some(profile.clone());
+        config.save(&paths).unwrap();
+        let expected_generated = paths.generated_path("bash");
+        let expected_block = common::render_loader(&expected_generated);
+        assert!(
+            expected_block.contains("'\\''"),
+            "test path must exercise POSIX quote escaping: {expected_block}"
+        );
+
+        // Relocated expected block with a quote in the path is Stale, not
+        // mislabeled as another config root.
+        fs::write(&profile, format!("before\n{expected_block}after\n")).unwrap();
+        let relocated = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(
+            relocated.state,
+            LoaderBlockState::Stale,
+            "relocated quote-path block must stay stale"
+        );
+
+        // The same block rendered for another root is OtherConfigRoot.
+        let other_block = common::render_loader(&other_paths.generated_path("bash"));
+        fs::write(&profile, &other_block).unwrap();
+        let other = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(other.state, LoaderBlockState::OtherConfigRoot);
+
+        // PowerShell quote doubling is decoded as well.
+        let ps_profile = root.join("ps-profile.ps1");
+        let mut ps_config = config.clone();
+        ps_config.shells.powershell7_profile_path = Some(ps_profile.clone());
+        ps_config.save(&paths).unwrap();
+        let ps_other_block =
+            common::render_powershell_loader(&other_paths.generated_path("powershell7"));
+        assert!(
+            ps_other_block.contains("''"),
+            "test path must exercise PowerShell quote doubling: {ps_other_block}"
+        );
+        fs::write(&ps_profile, &ps_other_block).unwrap();
+        let ps_other = inspect_loader_with_config(&ps_config, &paths, "powershell7");
+        assert_eq!(ps_other.state, LoaderBlockState::OtherConfigRoot);
+
+        // Relocated expected PowerShell block with a quote stays Stale.
+        let ps_expected = common::render_powershell_loader(&paths.generated_path("powershell7"));
+        fs::write(&ps_profile, format!("before\n{ps_expected}after\n")).unwrap();
+        let ps_relocated = inspect_loader_with_config(&ps_config, &paths, "powershell7");
+        assert_eq!(ps_relocated.state, LoaderBlockState::Stale);
+
+        // Arbitrary hand-edited blocks that merely mention the generated file
+        // name (or use a relative path) are Stale, never OtherConfigRoot.
+        let mentioned = format!(
+            "{}\n# see generated/bash.sh\n{}\n",
+            common::START_MARKER,
+            common::END_MARKER
+        );
+        fs::write(&profile, mentioned).unwrap();
+        let mentioned_state = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(mentioned_state.state, LoaderBlockState::Stale);
+
+        let relative = format!(
+            "{}\n__aliasmgr_generated_file='relative/generated/bash.sh'\n{}\n",
+            common::START_MARKER,
+            common::END_MARKER
+        );
+        fs::write(&profile, relative).unwrap();
+        let relative_state = inspect_loader_with_config(&config, &paths, "bash");
+        assert_eq!(relative_state.state, LoaderBlockState::Stale);
+
+        // Case sensitivity follows the platform: a case-different root is
+        // OtherConfigRoot on Unix, while Windows folds ASCII case and reports
+        // the differing block as Stale instead.
+        let expected_str = expected_generated.to_string_lossy().into_owned();
+        let case_altered: String = expected_str
+            .char_indices()
+            .map(|(index, character)| {
+                if index > 0 && character.is_ascii_alphabetic() {
+                    if character.is_ascii_lowercase() {
+                        character.to_ascii_uppercase()
+                    } else {
+                        character.to_ascii_lowercase()
+                    }
+                } else {
+                    character
+                }
+            })
+            .collect();
+        assert_ne!(case_altered, expected_str);
+        let case_block = common::render_loader(Path::new(&case_altered));
+        fs::write(&profile, case_block).unwrap();
+        let case_state = inspect_loader_with_config(&config, &paths, "bash");
+        #[cfg(windows)]
+        assert_eq!(case_state.state, LoaderBlockState::Stale);
+        #[cfg(not(windows))]
+        assert_eq!(case_state.state, LoaderBlockState::OtherConfigRoot);
 
         let _ = fs::remove_dir_all(other_root);
         let _ = fs::remove_dir_all(root);

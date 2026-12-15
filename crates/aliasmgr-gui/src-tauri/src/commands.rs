@@ -795,8 +795,14 @@ pub fn shell_loader_plan(shell: String, action: String) -> Result<LoaderActionPl
 
 /// Tauri command: confirmed per-shell loader action. Mirrors the CLI ordering
 /// (`shell install` enables after a successful loader write; `shell uninstall`
-/// removes the loader then disables). Only the marked block and enabled intent
-/// change; the database, generated files and user targets are untouched.
+/// removes the loader then disables). Only the marked block, `shells.enabled`
+/// and (when uninstall disables a detected shell) `shells.seen` change; the
+/// database, generated files and user targets are untouched.
+///
+/// If the profile write/removal succeeds but saving `shells.enabled` fails,
+/// this returns a stable error while the profile change remains applied; the
+/// frontend keeps the dialog error and refreshes `shell_status` so that partial
+/// state stays visible.
 #[tauri::command(async)]
 pub fn shell_loader_apply(shell: String, action: String) -> Result<LoaderActionOutcomeDto, String> {
     let kind = shell_from_str(&shell)?;
@@ -1795,6 +1801,38 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.root);
             let _ = std::fs::remove_dir_all(&self.home);
         }
+    }
+
+    /// Restores a process-wide OS variable on drop. Tests hold `ENV_LOCK`, so
+    /// no parallel test observes the temporary value.
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &Path) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    fn fake_wsl_launcher(system_root: &Path) -> PathBuf {
+        let system32 = system_root.join("System32");
+        std::fs::create_dir_all(&system32).unwrap();
+        let launcher = system32.join("bash.exe");
+        std::fs::write(&launcher, b"fake wsl launcher\n").unwrap();
+        launcher
     }
 
     fn export_content(aliases: &[AliasRecord]) -> String {
@@ -3827,20 +3865,17 @@ mod tests {
         let paths = AppPaths {
             root: temp.root.clone(),
         };
-        let launcher = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-            .join("System32")
-            .join("bash.exe");
-        if !launcher.is_file() {
-            return;
-        }
+        // A fake SystemRoot makes this test run even when the host has no
+        // real System32\bash.exe.
+        let system_root = temp.root.join("FakeSystemRoot");
+        let launcher = fake_wsl_launcher(&system_root);
+        let _env = EnvGuard::set("SystemRoot", &system_root);
         let mut config = shell_config(&temp.root);
         config.shells.executables.insert("bash".into(), launcher);
         save_shell_config(&paths, &config);
 
         let plan = shell_setup_plan("bash".into(), None, None).unwrap();
-        assert!(plan.wsl);
+        assert!(plan.wsl, "fake System32 launcher must be detected as WSL");
         assert!(plan.detected);
         assert_eq!(plan.action, "wsl_manual");
         assert!(!temp.root.join("bashrc").exists());
@@ -4762,33 +4797,29 @@ mod tests {
 
         #[cfg(windows)]
         {
-            let launcher = std::env::var_os("SystemRoot")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-                .join("System32")
-                .join("bash.exe");
-            if launcher.is_file() {
-                let mut config = shell_config(&temp.root);
-                config.shells.executables.insert("bash".into(), launcher);
-                save_shell_config(&paths, &config);
-                for action in ["install_repair", "uninstall"] {
-                    let plan = shell_loader_plan("bash".into(), action.into()).unwrap();
-                    assert!(plan.wsl, "{action}");
-                    assert_eq!(
-                        plan.blocked.as_ref().map(|blocker| blocker.code.as_str()),
-                        Some("wsl_manual"),
-                        "{action}"
-                    );
-                    assert_eq!(plan.block_change, "none");
-                    assert_eq!(plan.enabled_change, None);
-                    assert_eq!(
-                        shell_loader_apply("bash".into(), action.into()).unwrap_err(),
-                        "loader_not_ready"
-                    );
-                }
-                assert!(!temp.root.join("bashrc").exists());
-                assert!(enabled_state(&paths).is_empty());
+            let system_root = temp.root.join("FakeSystemRoot");
+            let launcher = fake_wsl_launcher(&system_root);
+            let _env = EnvGuard::set("SystemRoot", &system_root);
+            let mut config = shell_config(&temp.root);
+            config.shells.executables.insert("bash".into(), launcher);
+            save_shell_config(&paths, &config);
+            for action in ["install_repair", "uninstall"] {
+                let plan = shell_loader_plan("bash".into(), action.into()).unwrap();
+                assert!(plan.wsl, "{action}");
+                assert_eq!(
+                    plan.blocked.as_ref().map(|blocker| blocker.code.as_str()),
+                    Some("wsl_manual"),
+                    "{action}"
+                );
+                assert_eq!(plan.block_change, "none");
+                assert_eq!(plan.enabled_change, None);
+                assert_eq!(
+                    shell_loader_apply("bash".into(), action.into()).unwrap_err(),
+                    "loader_not_ready"
+                );
             }
+            assert!(!temp.root.join("bashrc").exists());
+            assert!(enabled_state(&paths).is_empty());
         }
     }
 }

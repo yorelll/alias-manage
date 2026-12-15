@@ -748,6 +748,42 @@ test("settings shell panel reuses status, per-shell toggles and clear-override s
   assert.equal(panel.includes("[field]: CLEAR_OVERRIDE"), false, "the sentinel must not drive the visible field");
   assert.match(panel, /value=\{override\.executable \?\? ""\}/);
   assert.equal(/eval\(|new Function|child_process/.test(panel), false);
+
+  // Stale loader outcomes are cleared by every competing refresh/action.
+  const outcomeClears = (panel.match(/setLoaderOutcome\(null\)/g) ?? []).length;
+  assert.ok(outcomeClears >= 6, `expected loader outcome resets on load/replaceStatuses/preview/apply/open/confirm, got ${outcomeClears}`);
+  const loadStart = panel.indexOf("const load = useCallback");
+  const loadBody = panel.slice(loadStart, panel.indexOf("// Adopt only", loadStart));
+  assert.match(loadBody, /setLoaderOutcome\(null\)/, "load/rescan must clear a stale loader outcome");
+  for (const [name, next] of [
+    ["replaceStatuses", "const disable ="],
+    ["preview", "const startEditing ="],
+    ["apply", "const openLoaderPlan ="],
+    ["openLoaderPlan", "const confirmLoaderAction ="],
+  ] as const) {
+    const start = panel.indexOf(`const ${name} =`);
+    assert.ok(start >= 0, `missing ${name}`);
+    const body = panel.slice(start, panel.indexOf(next, start));
+    assert.match(body, /setLoaderOutcome\(null\)/, `${name} must clear a stale loader outcome`);
+  }
+  // Confirm refreshes status before showing the fresh result, and an apply
+  // error keeps the dialog error while refreshing shell_status for partial
+  // loader changes.
+  const confirmStart = panel.indexOf("const confirmLoaderAction =");
+  const confirm = panel.slice(confirmStart, panel.indexOf("const cancelLoaderAction", confirmStart));
+  assert.match(confirm, /setLoaderOutcome\(null\)/);
+  assert.ok(
+    confirm.indexOf("await load()") < confirm.indexOf("setLoaderOutcome(result)"),
+    "fresh loader outcome must be set after the status refresh",
+  );
+  const catchStart = confirm.indexOf("} catch (reason)");
+  assert.ok(catchStart >= 0, "confirmLoaderAction must catch apply errors");
+  const catchBody = confirm.slice(catchStart);
+  assert.ok(
+    catchBody.indexOf("setLoaderError(") < catchBody.indexOf("await load()"),
+    "apply error keeps the dialog error and then refreshes statuses",
+  );
+  assert.match(catchBody, /await load\(\)/, "apply error path must refresh shell status");
 });
 
 test("loader impact dialog requires explicit confirmation and shows blockers, backup and data boundary", async () => {

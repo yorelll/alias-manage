@@ -17,7 +17,7 @@ SQLite 是唯一事实来源，各 Shell 的生成脚本是可重建的派生文
 - 统一终端 UI（`aliasmgr tui`）：列表/搜索/标签过滤/排序、创建/编辑/重命名/启用/禁用/删除、结构化参数编辑、生成预览、后台同步、Doctor、导入/导出与共享 `config.toml` 编辑；Bash/Zsh/PowerShell 5.1/PowerShell 7 共用一个 TUI
 - 保存即完成：`add`/`update`/`remove`/`rename`/`enable`/`disable` 成功后自动同步受影响的 Shell；`--no-sync` 关闭单次自动同步，`runtime.auto_sync = false` 全局关闭
 - 首次 Shell 集成：交互式 `aliasmgr doctor`、TUI 首次启动与 GUI 首次启动都检测四个 Shell、勾选启用、预览并安装 loader、执行同步并显示 reload 命令；TUI 后续启动只检查已启用 Shell 的失效并与一次性新 Shell 提示，正常时保持静默；非 TTY `doctor` 保留文本/JSON 输出
-- 每 Shell 高级 loader 操作（GUI/TUI 设置面板）：安装/修复或移除单个 Shell 的受管 loader 块；先展示核心影响预览（目标 profile/RC、当前 loader 状态、将写入/替换/移除的标记块、启用/禁用意图、备份与保留数、共享 profile 提示、WSL 限制），确认后才应用；`shell install`/`uninstall` 语义与 CLI 一致（先写/移除 loader，成功后才启用/禁用）；只改标记块与 `shells.enabled`，不修改数据库、生成文件或用户目标文件，移除时保留备份
+- 每 Shell 高级 loader 操作（GUI/TUI 设置面板）：安装/修复或移除单个 Shell 的受管 loader 块；先展示核心影响预览（目标 profile/RC、当前 loader 状态、将写入/替换/移除的标记块、启用/禁用意图、备份与保留数、共享 profile 提示、WSL 限制），确认后才应用；`shell install`/`uninstall` 语义与 CLI 一致（先写/移除 loader，成功后才启用/禁用）；只改标记块、`shells.enabled` 以及移除并禁用已检测到的 Shell 时写入的 `shells.seen`，不修改数据库、生成文件或用户目标文件，移除时保留备份（`rc_keep=0` 时新鲜备份仍保留 1 份）
 - 共享语言模式（默认 `en`，可切换 `zh`）：`aliasmgr language` 读取，`aliasmgr language en|zh` 原子写入共享 `config.toml` 的 `runtime.language`；CLI 的 `--help`/子命令帮助/参数说明（含默认值与可选值说明）与用户消息、CLI 生成错误随当前模式本地化，解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR`；TUI 提供完整 zh/en 语言包（`L` 或设置页切换并立即写回共享配置），GUI 沿用自身 zh/en 语言包并在获得焦点/可见性变化时重读共享模式（不覆盖未保存的设置草稿）；三者共用同一模式，语言包可各自实现
 - Tauri 2 GUI（预发布）
 
@@ -59,7 +59,7 @@ aliasmgr reload --print --shell bash
 aliasmgr tui
 ```
 
-首次使用先运行 `aliasmgr doctor`：它列出全部四个受支持 Shell（即使未检测到），由用户确认后启用并安装 loader。TUI 与 GUI 首次启动也提供同样的 Shell 集成面板（可跳过，不阻塞进入主界面）；没有单独的 `setup` 命令。非交互环境可用 `aliasmgr shell install <shell>` 一次性启用并安装（`shell enable/disable` 只写启用意图，`shell uninstall` 移除 loader 并禁用）。GUI/TUI 设置页的 Shell 面板还提供逐 Shell 的**安装/修复 loader** 与**移除 loader** 高级操作：先显示影响预览与确认框，确认后才应用；WSL launcher 会被拒绝并提示在发行版内运行 `doctor`，共享 profile 会提示一个加载块只能加载一个生成文件；移除 loader 只删除带标记的块，保留 profile 其他内容、数据库、生成文件与备份，不删除任何用户目标文件。未启用的 Shell 或 loader 无效时，`add`/`update` 会在写库前拒绝并提示运行 `doctor`；TUI 与 GUI 同样严格拦截并保留草稿，不提供 `--allow-missing-loader`。`--allow-missing-loader` 仅属于 CLI，可显式保存并警告（该 Shell 暂不生效）。
+首次使用先运行 `aliasmgr doctor`：它列出全部四个受支持 Shell（即使未检测到），由用户确认后启用并安装 loader。TUI 与 GUI 首次启动也提供同样的 Shell 集成面板（可跳过，不阻塞进入主界面）；没有单独的 `setup` 命令。非交互环境可用 `aliasmgr shell install <shell>` 一次性启用并安装（`shell enable/disable` 只写启用意图，`shell uninstall` 移除 loader 并禁用）。GUI/TUI 设置页的 Shell 面板还提供逐 Shell 的**安装/修复 loader** 与**移除 loader** 高级操作：先显示影响预览与确认框，确认后才应用；WSL launcher 会被拒绝并提示在发行版内运行 `doctor`，共享 profile 会提示一个加载块只能加载一个生成文件；移除 loader 只删除带标记的块，保留 profile 其他内容、数据库、生成文件与备份，不删除任何用户目标文件；禁用时与 CLI 一样会在检测到可执行文件时写入 `shells.seen`，避免启动提示立即重复出现。未启用的 Shell 或 loader 无效时，`add`/`update` 会在写库前拒绝并提示运行 `doctor`；TUI 与 GUI 同样严格拦截并保留草稿，不提供 `--allow-missing-loader`。`--allow-missing-loader` 仅属于 CLI，可显式保存并警告（该 Shell 暂不生效）。
 
 配置根优先级：
 

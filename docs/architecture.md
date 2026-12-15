@@ -108,8 +108,13 @@ drift:
   preview: resolved target, current block state, shared-profile list, predicted
   block change, enabled-intent change, backup directory/keep and blocker) and
   `apply_loader_action` (confirmed; loader first, then `set_shell_enabled`,
-  matching CLI ordering; idempotent; only the marked block and
-  `shells.enabled` change). `integration::inspect_loader_with_config` supplies
+  matching CLI ordering; idempotent; only the marked block, `shells.enabled`
+  and — when uninstall disables a detected shell — `shells.seen` change; a
+  profile change that succeeds before a config-save failure remains applied
+  with intent unchanged and is surfaced by a status refresh in the front
+  ends). Same-target detection resolves path spellings, symlinks and Windows
+  ASCII case; backup retention reports `backups.rc_keep.max(1)` because a fresh
+  backup is always protected. `integration::inspect_loader_with_config` supplies
   the rich read-only `LoaderBlockState` classification (missing/valid/stale/
   other config root/unreadable/unsafe/unavailable/error) and the current
   managed block using the existing marker/path code; no marker or path logic is

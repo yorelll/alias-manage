@@ -291,9 +291,12 @@ GUI commands, visual acceptance, and installer workflows are outside this pre-GU
   existing instruction, and unsaved path-editor drafts are not cleared. Per-shell
   toggles re-read the shared configuration, so a shell enabled by another entry
   point is preserved. The same core `detect_shells`/`shell_setup`/`integration`
-  code backs the CLI and GUI; loader actions change only the marked block and
-  `shells.enabled` (never the database, generated files or targets) and do not
-  sync or reload automatically.
+  code backs the CLI and GUI; loader actions change only the marked block,
+  `shells.enabled` and (when uninstall disables a detected shell) `shells.seen`
+  — never the database, generated files or targets — and do not sync or reload
+  automatically. If applying the loader succeeded but saving `shells.enabled`
+  failed, the dialog keeps the error while refreshing `shell_status` so the
+  partial loader change stays visible.
 - GUI create/update is strict: a target shell that is not enabled, or whose
   loader is not valid, blocks the save with a clear message and an "Open shell
   setup" button, and the wizard draft is kept. There is no GUI equivalent of

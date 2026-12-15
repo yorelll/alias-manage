@@ -854,25 +854,14 @@ impl SetupApp {
     /// Settings panel: build a read-only impact preview for the current row.
     /// Nothing is written until the user confirms in `Mode::LoaderConfirm`.
     fn begin_loader_action(&mut self, action: LoaderAction) {
-        let Some(row) = self.current_row().cloned() else {
+        let Some(kind) = self.current_row().map(|row| row.kind.clone()) else {
             return;
         };
-        let kind = row.kind.clone();
         self.reload_config();
-        // Reuse the already-detected row unless an unsaved manual-path override
-        // is pending for this shell; in that case plan against the persisted
-        // config that apply will actually use (and never clobber the draft).
-        let result = if self.pending_overrides.contains_key(&kind) {
-            shell_setup::plan_loader_action(&self.config, &self.paths, &kind, action)
-        } else {
-            shell_setup::plan_loader_action_with_installation(
-                &self.config,
-                &self.paths,
-                &row,
-                action,
-            )
-        };
-        let plan = match result {
+        // Always plan against the current shared config with a fresh
+        // detection pass: the cached row may be stale after an external config
+        // change, and this is the persisted state apply will act on.
+        let plan = match shell_setup::plan_loader_action(&self.config, &self.paths, &kind, action) {
             Ok(plan) => plan,
             Err(error) => {
                 self.mode = Mode::List;
@@ -2697,6 +2686,30 @@ mod tests {
         bash_app(root, SetupOrigin::Settings)
     }
 
+    #[cfg(windows)]
+    struct SystemRootGuard {
+        previous: Option<std::ffi::OsString>,
+    }
+
+    #[cfg(windows)]
+    impl SystemRootGuard {
+        fn set(value: &Path) -> Self {
+            let previous = std::env::var_os("SystemRoot");
+            std::env::set_var("SystemRoot", value);
+            Self { previous }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for SystemRootGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("SystemRoot", value),
+                None => std::env::remove_var("SystemRoot"),
+            }
+        }
+    }
+
     #[test]
     fn settings_install_repair_previews_requires_confirmation_and_applies() {
         let root = ui_root("settings-loader-install");
@@ -2907,10 +2920,11 @@ mod tests {
     }
 
     #[test]
-    fn settings_loader_actions_refuse_wsl_and_unsafe_profiles_without_writing() {
+    fn settings_loader_actions_use_fresh_plan_refuse_wsl_and_unsafe_profiles_without_writing() {
         let root = ui_root("settings-loader-blocked");
         let mut app = settings_bash_app(&root);
-        // WSL row: both i and u refuse with the shared instruction.
+        // Cached WSL row is stale: the persisted config points at a native fake
+        // executable, so fresh planning must ignore the cached row.
         app.inject_rows_for_test(vec![ShellInstallation {
             kind: ShellKind::Bash,
             executable: Some(PathBuf::from(r"C:\Windows\System32\bash.exe")),
@@ -2919,13 +2933,40 @@ mod tests {
             version: None,
             wsl: true,
         }]);
-        for key in ['i', 'u'] {
-            app.mode = Mode::List;
-            app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
-            assert!(matches!(app.mode, Mode::List), "key {key}");
-            assert!(app.status.contains("WSL"), "{}", app.status);
-            assert!(!root.join("bashrc").exists());
-            assert!(app.paths.load_config().unwrap().shells.enabled.is_empty());
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        let Mode::LoaderConfirm { plan, .. } = &app.mode else {
+            panic!(
+                "fresh plan should use persisted native config, got {:?}: {}",
+                app.mode, app.status
+            );
+        };
+        assert!(!plan.wsl);
+        assert!(plan.blocked.is_none());
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::List));
+        assert!(!root.join("bashrc").exists());
+
+        // WSL refusal is exercised with a fake SystemRoot so it can never
+        // silently skip on a host without System32\bash.exe.
+        #[cfg(windows)]
+        {
+            let system_root = root.join("FakeSystemRoot");
+            std::fs::create_dir_all(system_root.join("System32")).unwrap();
+            let launcher = system_root.join("System32").join("bash.exe");
+            std::fs::write(&launcher, b"fake wsl launcher\n").unwrap();
+            let env = SystemRootGuard::set(&system_root);
+            let mut config = app.paths.load_config().unwrap();
+            config.shells.executables.insert("bash".into(), launcher);
+            config.save(&app.paths).unwrap();
+            for key in ['i', 'u'] {
+                app.mode = Mode::List;
+                app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+                assert!(matches!(app.mode, Mode::List), "key {key}");
+                assert!(app.status.contains("WSL"), "{}", app.status);
+                assert!(!root.join("bashrc").exists());
+                assert!(app.paths.load_config().unwrap().shells.enabled.is_empty());
+            }
+            drop(env);
         }
 
         // Unsafe markers: both actions refuse before opening a modal.
