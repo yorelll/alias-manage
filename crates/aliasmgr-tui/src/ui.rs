@@ -6155,6 +6155,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(zh_root);
     }
 
+    /// Joins a rendered frame into flush text that survives word/CJK wrapping
+    /// across pane rows: border glyphs are dropped, wrapped rows are joined
+    /// with a space for Latin text and directly at CJK/CJK-punctuation
+    /// boundaries, and whitespace is collapsed. Long temp paths differ between
+    /// platforms, so prose assertions must never depend on where a row wraps.
+    fn normalized_screen(rendered: &str) -> String {
+        fn is_cjk(ch: char) -> bool {
+            matches!(ch as u32, 0x3000..=0x303f | 0x4e00..=0x9fff | 0xff00..=0xffef)
+        }
+        let mut out = String::new();
+        for line in rendered.lines() {
+            let content: String = line
+                .trim()
+                .chars()
+                .filter(|ch| {
+                    !matches!(
+                        ch,
+                        '│' | '|'
+                            | '╭'
+                            | '╮'
+                            | '╰'
+                            | '╯'
+                            | '─'
+                            | '┌'
+                            | '┐'
+                            | '└'
+                            | '┘'
+                            | '═'
+                            | '║'
+                            | '╔'
+                            | '╗'
+                            | '╚'
+                            | '╝'
+                            | '+'
+                    )
+                })
+                .collect();
+            let piece = content.split_whitespace().collect::<Vec<_>>().join(" ");
+            if piece.is_empty() || piece.chars().all(|ch| ch == '-') {
+                continue;
+            }
+            if out.is_empty() {
+                out.push_str(&piece);
+                continue;
+            }
+            let last = out.chars().last().unwrap_or(' ');
+            let first = piece.chars().next().unwrap_or(' ');
+            if is_cjk(last) || is_cjk(first) {
+                out.push_str(&piece);
+            } else {
+                out.push(' ');
+                out.push_str(&piece);
+            }
+        }
+        out
+    }
+
     fn press_key(app: &mut App, code: crossterm::event::KeyCode) {
         app.handle_key(crossterm::event::KeyEvent::new(
             code,
@@ -6181,6 +6238,7 @@ mod tests {
         // bar visible; the full plan (all candidates with isolated HOME paths)
         // is verified in a taller frame and via the scrollable body.
         let wide40 = render_string(&mut app, 120, 40);
+        let wide40_text = normalized_screen(&wide40);
         for token in [
             "Uninstall — choose mode",
             "[x] Retain (default)",
@@ -6192,12 +6250,13 @@ mod tests {
             "focus: uninstall",
         ] {
             assert!(
-                wide40.contains(token),
+                wide40_text.contains(token),
                 "missing `{token}` in 120x40:
 {wide40}"
             );
         }
         let en = render_string(&mut app, 120, 60);
+        let en_text = normalized_screen(&en);
         for token in [
             "Uninstall — choose mode",
             "Mode: ",
@@ -6217,53 +6276,63 @@ mod tests {
             "Esc cancel",
             "focus: uninstall",
         ] {
-            assert!(en.contains(token), "missing `{token}` in:\n{en}");
+            assert!(en_text.contains(token), "missing `{token}` in:\n{en}");
         }
-        assert!(en.contains(&profile.display().to_string()), "{en}");
+        assert!(en_text.contains("bashrc"), "{en}");
 
         // 80x24 stays readable and keeps the essential key bar visible.
         let narrow = render_string(&mut app, 80, 24);
-        assert!(narrow.contains("Uninstall — choose mode"), "{narrow}");
-        assert!(narrow.contains("r retain"), "{narrow}");
-        assert!(narrow.contains("p purge"), "{narrow}");
-        assert!(narrow.contains("Esc cancel"), "{narrow}");
+        let narrow_text = normalized_screen(&narrow);
+        assert!(narrow_text.contains("Uninstall — choose mode"), "{narrow}");
+        assert!(narrow_text.contains("r retain"), "{narrow}");
+        assert!(narrow_text.contains("p purge"), "{narrow}");
+        assert!(narrow_text.contains("Esc cancel"), "{narrow}");
 
         // Purge preview lists the exact deletions and still protects targets.
         press_key(&mut app, crossterm::event::KeyCode::Char('p'));
         let purge = render_string(&mut app, 120, 60);
-        assert!(purge.contains("[ ] Retain (default)"), "{purge}");
-        assert!(purge.contains("[x] Purge"), "{purge}");
-        assert!(purge.contains("Files deleted by purge ("), "{purge}");
-        assert!(purge.contains("aliases.db"), "{purge}");
-        assert!(purge.contains("operation.journal"), "{purge}");
+        let purge_text = normalized_screen(&purge);
+        assert!(purge_text.contains("[ ] Retain (default)"), "{purge}");
+        assert!(purge_text.contains("[x] Purge"), "{purge}");
+        assert!(purge_text.contains("Files deleted by purge ("), "{purge}");
+        assert!(purge_text.contains("aliases.db"), "{purge}");
+        assert!(purge_text.contains("operation.journal"), "{purge}");
         assert!(
-            purge.contains("Referenced target files are never deleted"),
+            purge_text.contains("Referenced target files are never deleted"),
             "{purge}"
         );
 
         press_key(&mut app, crossterm::event::KeyCode::Enter);
         let confirm = render_string(&mut app, 120, 60);
-        assert!(confirm.contains("Uninstall — confirm"), "{confirm}");
+        let confirm_text = normalized_screen(&confirm);
+        assert!(confirm_text.contains("Uninstall — confirm"), "{confirm}");
         assert!(
-            confirm.contains("Press y to review the final purge confirmation"),
+            confirm_text.contains("Press y to review the final purge confirmation"),
             "{confirm}"
         );
-        assert!(confirm.contains("y continue to purge (!)"), "{confirm}");
+        assert!(
+            confirm_text.contains("y continue to purge (!)"),
+            "{confirm}"
+        );
         press_key(&mut app, crossterm::event::KeyCode::Char('y'));
         let final_confirm = render_string(&mut app, 120, 60);
+        let final_confirm_text = normalized_screen(&final_confirm);
         assert!(
-            final_confirm.contains("Uninstall — final purge confirmation"),
+            final_confirm_text.contains("Uninstall — final purge confirmation"),
             "{final_confirm}"
         );
         assert!(
-            final_confirm.contains("Final confirmation (!): purge permanently deletes"),
+            final_confirm_text.contains("Final confirmation (!): purge permanently deletes"),
             "{final_confirm}"
         );
         assert!(
-            final_confirm.contains("y confirm purge (!)"),
+            final_confirm_text.contains("y confirm purge (!)"),
             "{final_confirm}"
         );
-        assert!(final_confirm.contains("n/Esc cancel"), "{final_confirm}");
+        assert!(
+            final_confirm_text.contains("n/Esc cancel"),
+            "{final_confirm}"
+        );
 
         // ASCII + NO_COLOR keeps all meaning through text and `+ - |` borders.
         app.theme = Theme::ascii_only();
@@ -6274,7 +6343,10 @@ mod tests {
         for unicode in ["╭", "╮", "╰", "╯", "│", "─", "┌", "┐", "└", "┘"] {
             assert!(!ascii.contains(unicode), "unicode {unicode}: {ascii}");
         }
-        assert!(ascii.contains("confirm purge (!)"), "{ascii}");
+        assert!(
+            normalized_screen(&ascii).contains("confirm purge (!)"),
+            "{ascii}"
+        );
 
         // Blocked profiles render the reason and refuse to advance.
         app.theme = Theme::color();
@@ -6287,18 +6359,25 @@ mod tests {
         std::fs::write(&profile, &malformed).unwrap();
         press_key(&mut app, crossterm::event::KeyCode::Char('U'));
         let blocked = render_string(&mut app, 120, 60);
+        let blocked_text = normalized_screen(&blocked);
         assert!(
-            blocked.contains("Blocked — resolve these before uninstalling"),
+            blocked_text.contains("Blocked — resolve these before uninstalling"),
             "{blocked}"
         );
         assert!(
-            blocked.contains("unpaired, duplicated or out-of-order"),
+            blocked_text.contains("unpaired, duplicated or out-of-order markers; fix them by hand"),
             "{blocked}"
         );
-        assert!(blocked.contains("blocked: malformed markers"), "{blocked}");
+        assert!(
+            blocked_text.contains("blocked: malformed markers"),
+            "{blocked}"
+        );
         press_key(&mut app, crossterm::event::KeyCode::Enter);
         let refused = render_string(&mut app, 120, 60);
-        assert!(refused.contains("Uninstall is blocked"), "{refused}");
+        assert!(
+            normalized_screen(&refused).contains("Uninstall is blocked"),
+            "{refused}"
+        );
         assert!(matches!(
             &app.screen,
             Screen::Uninstall(state) if state.phase == crate::uninstall_ui::UninstallPhase::Choose
@@ -6326,6 +6405,7 @@ mod tests {
         result_state.on_result(report);
         app.screen = Screen::Uninstall(Box::new(result_state));
         let result = render_string(&mut app, 120, 60);
+        let result_text = normalized_screen(&result);
         for token in [
             "Uninstall — result",
             "Uninstall completed with 1 error(s).",
@@ -6337,23 +6417,28 @@ mod tests {
             "returning to Browse creates a fresh empty database",
             "Enter/Esc = back to Browse, q = quit",
         ] {
-            assert!(result.contains(token), "missing `{token}` in:\n{result}");
+            assert!(
+                result_text.contains(token),
+                "missing `{token}` in:\n{result}"
+            );
         }
         if let Screen::Uninstall(state) = &mut app.screen {
             state.on_leave_error("reopen failed: aliases.db is a directory".into());
         }
         let retried = render_string(&mut app, 120, 60);
+        let retried_text = normalized_screen(&retried);
         assert!(
-            retried.contains("! reopen failed: aliases.db is a directory"),
+            retried_text.contains("! reopen failed: aliases.db is a directory"),
             "{retried}"
         );
-        assert!(retried.contains("Uninstall — result"), "{retried}");
+        assert!(retried_text.contains("Uninstall — result"), "{retried}");
 
         // Chinese pack localizes the screen, warnings, hints and key bar.
         let (zh_root, mut zh_app) = test_app_zh("uninstall-render-zh");
         std::fs::write(zh_root.join("generated/bash.sh"), "generated\n").unwrap();
         press_key(&mut zh_app, crossterm::event::KeyCode::Char('U'));
         let zh = render_string(&mut zh_app, 120, 60);
+        let zh_text = normalized_screen(&zh);
         for token in [
             "卸载 — 选择模式",
             "模式：",
@@ -6370,14 +6455,107 @@ mod tests {
             "Enter 预览",
             "Esc 取消",
         ] {
-            assert!(zh.contains(token), "zh missing `{token}` in:\n{zh}");
+            assert!(zh_text.contains(token), "zh missing `{token}` in:\n{zh}");
         }
         let zh_narrow = render_string(&mut zh_app, 80, 24);
-        assert!(zh_narrow.contains("r 保留"), "{zh_narrow}");
-        assert!(zh_narrow.contains("Esc 取消"), "{zh_narrow}");
+        let zh_narrow_text = normalized_screen(&zh_narrow);
+        assert!(zh_narrow_text.contains("r 保留"), "{zh_narrow}");
+        assert!(zh_narrow_text.contains("Esc 取消"), "{zh_narrow}");
         drop(app);
         drop(zh_app);
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn uninstall_render_handles_long_wrapped_paths_and_prose_en_zh() {
+        let _home = crate::test_support::HomeGuard::new("uninstall-long-wrap");
+        let base = std::env::temp_dir().join(format!(
+            "aliasmgr-tui-uninstall-long-wrap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        let long_segment = format!("long-directory-root-{}", "abcdefghij".repeat(10));
+        let root = base.join(long_segment);
+        std::fs::create_dir_all(root.join("generated")).unwrap();
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut config = aliasmgr_core::config::AppConfig::default();
+        config.shells.bash_rc_path = Some(root.join("bashrc"));
+        config.shells.zsh_rc_path = Some(root.join("zshrc"));
+        config.shells.powershell5_profile_path = Some(root.join("ps5.ps1"));
+        config.shells.powershell7_profile_path = Some(root.join("ps7.ps1"));
+        config.save(&paths).unwrap();
+        let profile = root.join("bashrc");
+        std::fs::write(
+            &profile,
+            format!(
+                "before\n{}\nuser middle\n{}\nafter\n",
+                aliasmgr_core::shells::common::END_MARKER,
+                aliasmgr_core::shells::common::START_MARKER
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
+
+        let mut app = App::new(root.clone()).unwrap();
+        app.theme = Theme::color();
+        press_key(&mut app, crossterm::event::KeyCode::Char('U'));
+        let narrow = render_string(&mut app, 80, 24);
+        // A ~120-char root directory cannot fit in an 80-column pane row, so
+        // this proves the wrapped-row path is exercised on every platform.
+        assert!(
+            !narrow.contains(&profile.display().to_string()),
+            "long profile path unexpectedly fit on one row:\n{narrow}"
+        );
+        let narrow_text = normalized_screen(&narrow);
+        for token in [
+            "Blocked — resolve these before uninstalling",
+            "unpaired, duplicated or out-of-order markers; fix them by hand",
+            "blocked: malformed markers",
+        ] {
+            assert!(
+                narrow_text.contains(token),
+                "80x24 missing `{token}` after wrap normalization:\n{narrow}"
+            );
+        }
+        let wide = render_string(&mut app, 120, 40);
+        let wide_text = normalized_screen(&wide);
+        for token in [
+            "Blocked — resolve these before uninstalling",
+            "unpaired, duplicated or out-of-order markers; fix them by hand",
+            "blocked: malformed markers",
+        ] {
+            assert!(
+                wide_text.contains(token),
+                "120x40 missing `{token}` after wrap normalization:\n{wide}"
+            );
+        }
+        drop(app);
+
+        // Chinese CJK wrapping must reconstruct the prose without inserting
+        // spaces between wrapped CJK characters.
+        let mut zh_config = paths.load_config().unwrap();
+        zh_config.runtime.language = "zh".into();
+        zh_config.save(&paths).unwrap();
+        let mut zh_app = App::new(root.clone()).unwrap();
+        zh_app.theme = Theme::color();
+        press_key(&mut zh_app, crossterm::event::KeyCode::Char('U'));
+        let zh = render_string(&mut zh_app, 80, 24);
+        let zh_text = normalized_screen(&zh);
+        for token in [
+            "已阻止 — 请先解决以下问题再卸载：",
+            "标记不成对、重复或顺序错误；请先手动修复",
+            "已阻止：标记格式错误",
+        ] {
+            assert!(
+                zh_text.contains(token),
+                "zh 80x24 missing `{token}` after wrap normalization:\n{zh}"
+            );
+        }
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(base);
     }
 }
