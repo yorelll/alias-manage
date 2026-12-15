@@ -2377,7 +2377,13 @@ fn footer_groups(app: &App) -> Vec<Group> {
                     hint(language, "PgUp/PgDn", Key::KeyPage),
                 ],
             ),
-            key_group(95, vec![hint(language, "r", Key::KeyRetryFailed)]),
+            key_group(
+                95,
+                vec![
+                    hint(language, "r", Key::KeyRetryFailed),
+                    hint(language, "s", Key::KeySyncRetry),
+                ],
+            ),
             key_group(
                 90,
                 vec![
@@ -2395,6 +2401,7 @@ fn footer_groups(app: &App) -> Vec<Group> {
                     hint(language, "Home/End", Key::KeyEnds),
                 ],
             ),
+            key_group(95, vec![hint(language, "s", Key::KeySyncRetry)]),
             key_group(
                 90,
                 vec![
@@ -4173,6 +4180,8 @@ mod tests {
         assert!(rendered.contains("reload: source"));
         assert!(rendered.contains("NOT executed automatically"));
         assert!(rendered.contains("[ok]"));
+        assert!(rendered.contains("r retry failed"), "{rendered}");
+        assert!(rendered.contains("s sync/retry"), "{rendered}");
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -5992,6 +6001,7 @@ mod tests {
             "[skip] beta: skipped (already enabled)",
             "Bulk enable: updated 0, skipped 2, failed 0",
             "j/k scroll",
+            "s sync/retry",
             "Esc back",
         ] {
             assert!(rendered.contains(token), "missing {token}: {rendered}");
@@ -6118,6 +6128,7 @@ mod tests {
             "[warn] four: 未找到",
             "[error] five: 错误：disk full",
             "滚动",
+            "s 同步/重试",
             "返回",
         ] {
             assert!(rendered.contains(token), "zh missing {token}: {rendered}");

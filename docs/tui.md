@@ -148,8 +148,12 @@ allowed and does not roll back items that already succeeded. Stale revisions
 and records deleted in another front end are reported as conflicts/not found
 with old values preserved. After a bulk write, one background auto-sync runs
 for the affected shells of successfully changed items when `runtime.auto_sync`
-is enabled (subject to the same busy-job refusal as single writes); the result
-screen and status report whether sync started, was off, or was busy. Single-
+is enabled (subject to the same busy-job refusal as single writes); on the Bulk
+results screen the result line and status report whether sync started, was off,
+finished with failures, or errored, and `s` runs a sync/retry whenever that
+line tells the user to press `s`. The Sync results screen also accepts `s`
+(retries only failed shells when the report has failures, otherwise starts a
+sync); `r` remains the explicit retry-failed shortcut. Single-
 item Browse keys remain unchanged outside multi-select mode, and the footer
 switches to the selection context while it is active. The CLI and GUI do not
 yet expose bulk commands/UI; the shared core APIs are ready for them.
@@ -182,7 +186,7 @@ second submit.
 | `j` / `k`, `PageUp` / `PageDown`, `Home` / `End` | scroll |
 | `Tab` / `[` `]` | switch preview shell |
 | `f` | preview mode: per-alias definition / whole shell file |
-| `s` | sync (Doctor) |
+| `s` | sync (Doctor); retry failed shells / sync (Sync results, Bulk results) |
 | `r` | rescan (Doctor); retry only failed shells (Sync results) |
 | `Esc` | back to the browser |
 | `q` | quit |

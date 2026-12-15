@@ -1153,7 +1153,7 @@ impl App {
             Screen::Doctor(_) => self.handle_doctor_key(key),
             Screen::Help(_) => self.handle_scroll_key(key),
             Screen::SyncReport(_) => self.handle_sync_report_key(key),
-            Screen::BulkResult(_) => self.handle_scroll_key(key),
+            Screen::BulkResult(_) => self.handle_bulk_result_key(key),
             Screen::Import(_) => self.handle_import_key(key),
             Screen::Export(_) => self.handle_export_key(key),
             Screen::Settings(_) => self.handle_settings_key(key),
@@ -2188,11 +2188,13 @@ impl App {
         let mut back = false;
         let mut quit = false;
         let mut retry = false;
+        let mut sync = false;
         match &mut self.screen {
             Screen::SyncReport(state) => {
                 let max = state.run.results.len() * 4 + 6;
                 match key.code {
                     KeyCode::Char('r') | KeyCode::Char('R') => retry = true,
+                    KeyCode::Char('s') => sync = true,
                     _ => match scroll_event(&key, &mut state.scroll, max) {
                         ScrollAction::Back => back = true,
                         ScrollAction::Quit => quit = true,
@@ -2208,6 +2210,57 @@ impl App {
             self.request_quit();
         } else if retry {
             self.start_retry_failed();
+        } else if sync {
+            self.sync_or_retry_from_report();
+        }
+        self.dirty = true;
+    }
+
+    /// `s` on a sync report retries only failed shells when any are present
+    /// (matching the "press s to retry" guidance) and otherwise starts a full
+    /// sync. `r` remains the explicit retry-failed shortcut.
+    fn sync_or_retry_from_report(&mut self) {
+        let has_failed = match &self.screen {
+            Screen::SyncReport(state) => state
+                .run
+                .results
+                .iter()
+                .any(|result| result.status == ShellStatus::Failed),
+            _ => false,
+        };
+        if has_failed {
+            self.start_retry_failed();
+        } else {
+            self.start_sync();
+        }
+    }
+
+    /// Bulk results keep scroll navigation, add `s` to run a sync/retry when
+    /// the result line tells the user to press `s`, and Esc/q leave the screen.
+    fn handle_bulk_result_key(&mut self, key: KeyEvent) {
+        let mut back = false;
+        let mut quit = false;
+        let mut sync = false;
+        match &mut self.screen {
+            Screen::BulkResult(state) => {
+                let max = state.results.len() + 8;
+                match key.code {
+                    KeyCode::Char('s') => sync = true,
+                    _ => match scroll_event(&key, &mut state.scroll, max) {
+                        ScrollAction::Back => back = true,
+                        ScrollAction::Quit => quit = true,
+                        ScrollAction::None => {}
+                    },
+                }
+            }
+            _ => return,
+        }
+        if back {
+            self.screen = Screen::Browse;
+        } else if quit {
+            self.request_quit();
+        } else if sync {
+            self.start_sync();
         }
         self.dirty = true;
     }
@@ -2226,14 +2279,6 @@ impl App {
             }
             Screen::SyncReport(state) => {
                 let max = state.run.results.len() * 4 + 6;
-                match scroll_event(&key, &mut state.scroll, max) {
-                    ScrollAction::Back => back = true,
-                    ScrollAction::Quit => quit = true,
-                    ScrollAction::None => {}
-                }
-            }
-            Screen::BulkResult(state) => {
-                let max = state.results.len() + 8;
                 match scroll_event(&key, &mut state.scroll, max) {
                     ScrollAction::Back => back = true,
                     ScrollAction::Quit => quit = true,
@@ -3214,6 +3259,9 @@ impl App {
             JobResult::Sync(Err(error)) => {
                 if let Some(reason) = auto_reason {
                     let reason = i18n::reason_label(self.lang, &reason);
+                    if let Screen::BulkResult(state) = &mut self.screen {
+                        state.sync = tr!(self.lang, Key::BulkSyncError, &error);
+                    }
                     self.set_status(
                         StatusKind::Error,
                         tr!(self.lang, Key::AutoSyncFailedAfterCommit, reason, error),
@@ -7058,6 +7106,304 @@ mod tests {
         assert_eq!(stored.revision, external.revision);
         assert_eq!(stored.tags, vec!["git", "work", "ops"]);
         assert!(app.status.text.contains("failed 1"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bulk_actions_include_marks_hidden_by_filter() {
+        let root = temp_root("bulk-hidden-marks");
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        let alpha = seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &[],
+            true,
+            target.clone(),
+            0,
+        );
+        let beta = seed_full(&app, "beta", vec![ShellKind::Bash], &[], true, target, 1);
+        app.reload();
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(marked_names(&app), vec!["alpha", "beta"]);
+
+        // The filter hides beta from the list, but the mark is retained and
+        // bulk enable/disable must still act on both marked records.
+        app.filter.input = TextInput::new("alpha");
+        app.recompute_visible();
+        assert_eq!(visible_names(&app), vec!["alpha"]);
+        assert_eq!(marked_names(&app), vec!["alpha", "beta"]);
+
+        app.handle_key(key(KeyCode::Char('u')));
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta"]
+        );
+        assert!(results
+            .iter()
+            .all(|result| result.outcome == BulkOutcome::Updated));
+        assert!(!app.database.get_alias(alpha.id).unwrap().unwrap().enabled);
+        assert!(!app.database.get_alias(beta.id).unwrap().unwrap().enabled);
+        assert!(app.status.text.contains("updated 2, skipped 0, failed 0"));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // Tag add with a hidden mark updates both records too.
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(visible_names(&app), vec!["alpha", "beta"]);
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('a')));
+        app.filter.input = TextInput::new("alpha");
+        app.recompute_visible();
+        assert_eq!(visible_names(&app), vec!["alpha"]);
+        app.handle_key(key(KeyCode::Char('t')));
+        type_chars(&mut app, "hidden");
+        app.handle_key(key(KeyCode::Enter));
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].name, "alpha");
+        assert_eq!(results[1].name, "beta");
+        assert!(results
+            .iter()
+            .all(|result| result.outcome == BulkOutcome::Updated));
+        assert_eq!(
+            app.database.get_alias(alpha.id).unwrap().unwrap().tags,
+            vec!["hidden"]
+        );
+        assert_eq!(
+            app.database.get_alias(beta.id).unwrap().unwrap().tags,
+            vec!["hidden"]
+        );
+        app.handle_key(key(KeyCode::Esc));
+
+        // Delete confirmation and execution include the hidden mark as well.
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(visible_names(&app), vec!["alpha", "beta"]);
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char('a')));
+        app.filter.input = TextInput::new("alpha");
+        app.recompute_visible();
+        assert_eq!(visible_names(&app), vec!["alpha"]);
+        app.handle_key(key(KeyCode::Char('d')));
+        let Some(Modal::ConfirmBulkDelete { aliases }) = &app.modal else {
+            panic!("bulk delete confirm");
+        };
+        assert_eq!(
+            aliases
+                .iter()
+                .map(|alias| alias.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta"]
+        );
+        app.handle_key(key(KeyCode::Char('y')));
+        let results = bulk_results(&app).to_vec();
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta"]
+        );
+        assert!(results
+            .iter()
+            .all(|result| result.outcome == BulkOutcome::Updated));
+        assert!(app.database.get_alias(alpha.id).unwrap().is_none());
+        assert!(app.database.get_alias(beta.id).unwrap().is_none());
+        let mut retired = app
+            .database
+            .managed_name_set(&ShellKind::Bash)
+            .unwrap()
+            .retired;
+        retired.sort();
+        assert_eq!(retired, vec!["alpha", "beta"]);
+        assert!(app.status.text.contains("updated 2, skipped 0, failed 0"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bulk_result_s_starts_sync_and_auto_sync_failures_update_state() {
+        // End-to-end: auto-sync off leaves a "press s to sync" instruction,
+        // and `s` on the BulkResult screen actually starts a sync job.
+        let root = temp_root("bulk-result-s-off");
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        seed_full(
+            &app,
+            "alpha",
+            vec![ShellKind::Bash],
+            &[],
+            false,
+            target.clone(),
+            0,
+        );
+        app.reload();
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('e')));
+        let Screen::BulkResult(state) = &app.screen else {
+            panic!("bulk result");
+        };
+        assert_eq!(state.sync, "auto-sync is off; press s to sync");
+        assert!(app
+            .status
+            .text
+            .contains("auto-sync is off; press s to sync"));
+        assert!(!app.jobs.is_busy());
+        app.handle_key(key(KeyCode::Char('s')));
+        assert!(
+            matches!(app.jobs.running(), Some(JobKind::Sync)),
+            "s on BulkResult must start a sync job, got {:?}",
+            app.jobs.running()
+        );
+        assert!(app.status.text.contains("syncing in the background"));
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert!(!app.jobs.is_busy());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Partial auto-sync failure updates the BulkResult sync line and `s`
+        // starts a sync job instead of being a dead key.
+        let root = temp_root("bulk-result-s-failed");
+        let mut app = App::new(root.clone()).unwrap();
+        app.screen = Screen::BulkResult(BulkResultState {
+            operation: BulkOperation::Enable,
+            results: vec![BulkItemResult {
+                id: Uuid::new_v4(),
+                name: "alpha".into(),
+                outcome: BulkOutcome::Updated,
+                shells: vec![ShellKind::Bash],
+            }],
+            sync: "auto-syncing 1 shell(s) in the background; the database is already committed"
+                .into(),
+            scroll: 0,
+        });
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::AutoSync {
+                shells: vec![ShellKind::Bash],
+                reason: "bulk_enable".into(),
+            },
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 2,
+                results: vec![sync_outcome(
+                    &root,
+                    ShellKind::Bash,
+                    ShellStatus::Failed,
+                    true,
+                )],
+            })),
+        });
+        app.poll_jobs();
+        let Screen::BulkResult(state) = &app.screen else {
+            panic!("bulk result kept");
+        };
+        assert_eq!(
+            state.sync,
+            "auto-sync finished with failures; press s to retry"
+        );
+        assert!(app.status.text.contains("press s to retry"));
+        assert!(!app.jobs.is_busy());
+        app.handle_key(key(KeyCode::Char('s')));
+        assert!(matches!(app.jobs.running(), Some(JobKind::Sync)));
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert!(!app.jobs.is_busy());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // An orchestration error also updates the result line and `s` works.
+        let root = temp_root("bulk-result-s-error");
+        let mut app = App::new(root.clone()).unwrap();
+        app.screen = Screen::BulkResult(BulkResultState {
+            operation: BulkOperation::Delete,
+            results: vec![BulkItemResult {
+                id: Uuid::new_v4(),
+                name: "alpha".into(),
+                outcome: BulkOutcome::Updated,
+                shells: vec![ShellKind::Bash],
+            }],
+            sync: "auto-syncing 1 shell(s) in the background; the database is already committed"
+                .into(),
+            scroll: 0,
+        });
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::AutoSync {
+                shells: vec![ShellKind::Bash],
+                reason: "bulk_delete".into(),
+            },
+            result: JobResult::Sync(Err("lock busy".into())),
+        });
+        app.poll_jobs();
+        let Screen::BulkResult(state) = &app.screen else {
+            panic!("bulk result kept");
+        };
+        assert_eq!(state.sync, "auto-sync failed: lock busy; press s to retry");
+        assert!(app.status.text.contains("press s to retry"));
+        app.handle_key(key(KeyCode::Char('s')));
+        assert!(matches!(app.jobs.running(), Some(JobKind::Sync)));
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert!(!app.jobs.is_busy());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sync_report_s_retries_failed_shells_or_starts_a_full_sync() {
+        let root = temp_root("sync-report-s");
+        let mut app = App::new(root.clone()).unwrap();
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 3,
+                results: vec![
+                    sync_outcome(&root, ShellKind::Bash, ShellStatus::Failed, true),
+                    sync_outcome(&root, ShellKind::Zsh, ShellStatus::Ok, true),
+                ],
+            },
+            scroll: 0,
+            retry: false,
+            auto: Some("save".into()),
+        });
+        app.handle_key(key(KeyCode::Char('s')));
+        assert!(
+            matches!(
+                app.jobs.running(),
+                Some(JobKind::SyncRetry(shells)) if shells == &vec![ShellKind::Bash]
+            ),
+            "s on a report with failures retries only failed shells, got {:?}",
+            app.jobs.running()
+        );
+        assert!(app.status.text.contains("retrying 1 failed shell"));
+        wait_for_jobs(&mut app);
+        assert!(!app.jobs.is_busy());
+
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 4,
+                results: vec![sync_outcome(&root, ShellKind::Bash, ShellStatus::Ok, true)],
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.handle_key(key(KeyCode::Char('s')));
+        assert!(
+            matches!(app.jobs.running(), Some(JobKind::Sync)),
+            "s on an all-ok report starts a full sync, got {:?}",
+            app.jobs.running()
+        );
+        assert!(app.status.text.contains("syncing in the background"));
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert!(!app.jobs.is_busy());
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
