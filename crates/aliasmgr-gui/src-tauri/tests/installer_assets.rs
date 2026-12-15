@@ -59,7 +59,11 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     let prompt = hook
         .find("MessageBox MB_YESNO")
         .expect("missing choice dialog");
-    let yes_label = hook.find("IDYES aliasmgr_keep_data");
+    let prompt_line_end = hook[prompt..]
+        .find('\n')
+        .map(|offset| prompt + offset)
+        .unwrap_or(hook.len());
+    let prompt_line = &hook[prompt..prompt_line_end];
     let purge_option = hook
         .find("/ALIASMGR_PURGE=")
         .expect("hook must support /ALIASMGR_PURGE=1");
@@ -77,10 +81,31 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     );
     assert!(option_purge_set < prompt);
     assert!(prompt < prompted_purge_set);
+    assert!(prompt_line.contains("IDNO aliasmgr_purge_data"));
+    assert!(prompt_line.contains("IDCANCEL aliasmgr_keep_data"));
     assert!(
-        yes_label.is_some(),
-        "dialog must label default Yes as keep data"
+        !prompt_line.contains("IDYES"),
+        "Yes must fall through to the retain default instead of a label"
     );
+    let purge_label = hook
+        .find("aliasmgr_purge_data:")
+        .expect("explicit No -> purge label required");
+    let keep_label = hook
+        .find("aliasmgr_keep_data:")
+        .expect("explicit cancel -> keep label required");
+    assert!(purge_label > prompt);
+    assert!(keep_label > prompt);
+    let after_purge = purge_label
+        + hook[purge_label..]
+            .find("StrCpy $AliasMgrCleanupMode \"purge\"")
+            .expect("No label must select purge");
+    let after_keep = keep_label
+        + hook[keep_label..]
+            .find("StrCpy $AliasMgrCleanupMode \"retain\"")
+            .expect("cancel label must select retain");
+    assert!(purge_label < after_purge);
+    assert!(keep_label < after_keep);
+    assert!(hook[prompt_line_end..].contains("Goto aliasmgr_choose_done"));
     assert!(hook.contains("MB_DEFBUTTON1"));
     assert!(hook.contains("MB_ICONQUESTION"));
     for phrase in [
@@ -94,24 +119,52 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
         assert!(hook.contains(phrase), "dialog must explain: {phrase}");
     }
 
-    // Silent/passive/update paths never prompt or clean silently by surprise.
+    // Silent/passive/update paths never prompt or clean silently by surprise,
+    // and /P and /UPDATE are parsed from $CMDLINE instead of relying on
+    // Tauri template-private variables.
     assert!(hook.contains("${If} ${Silent}"));
-    assert!(hook.contains("$PassiveMode = 1"));
-    assert!(hook.contains("${If} $UpdateMode = 1"));
+    assert!(hook.contains("${GetOptions} $CMDLINE \"/P\""));
+    assert!(hook.contains("${GetOptions} $CMDLINE \"/UPDATE\""));
+    assert!(hook.contains("$AliasMgrIsPassive == \"1\""));
+    assert!(hook.contains("$AliasMgrIsUpdate == \"1\""));
+    assert!(hook.contains("StrCpy $AliasMgrIsPassive \"0\""));
+    assert!(hook.contains("StrCpy $AliasMgrIsUpdate \"0\""));
+    assert!(!hook.contains("$PassiveMode"));
+    assert!(!hook.contains("$UpdateMode"));
     assert!(hook.contains("skipped during update"));
     assert!(hook.contains("${ElseIf} $AliasMgrInteractive == \"1\""));
     assert!(hook.contains("StrCpy $AliasMgrInteractive \"0\""));
+
+    // The running-app check runs before the prompt or any helper call so a
+    // cancelled app-running prompt or failed silent kill leaves the app, its
+    // loader blocks and data untouched.
+    let check_guard = hook
+        .find("!ifmacrodef CheckIfAppIsRunning")
+        .expect("running-app check must be guarded by macrodef");
+    let check_call = hook
+        .find("!insertmacro CheckIfAppIsRunning \"$INSTDIR\\${MAINBINARYNAME}.exe\" \"${PRODUCTNAME}\"")
+        .expect("hook must run Tauri's CheckIfAppIsRunning with template arguments");
+    assert!(check_guard < check_call);
+    assert!(
+        check_call < prompt,
+        "app check must precede the data prompt"
+    );
+    assert!(check_call < option_purge_set);
 
     // Helper invocation happens from PREUNINSTALL (before Tauri deletes files)
     // and uses the exact non-interactive CLI contract with --yes.
     let retain_call = "\"$INSTDIR\\${MAINBINARYNAME}.exe\" --uninstall --retain --yes --log-temp";
     let purge_call =
         "\"$INSTDIR\\${MAINBINARYNAME}.exe\" --uninstall --purge-aliases --yes --log-temp";
+    let retain_call_pos = hook.find(retain_call).unwrap();
+    let purge_call_pos = hook.find(purge_call).unwrap();
     assert!(hook.contains("nsExec::ExecToLog"));
     assert!(hook.contains(retain_call));
     assert!(hook.contains(purge_call));
     assert!(hook.contains("Pop $AliasMgrCleanupExit"));
-    assert!(hook.find(retain_call).unwrap() > default_retain);
+    assert!(retain_call_pos > default_retain);
+    assert!(check_call < retain_call_pos);
+    assert!(check_call < purge_call_pos);
 
     // Missing helper: visible interactive warning with residual locations,
     // DetailPrint only when silent/passive, never reported as cleaned.

@@ -194,9 +194,11 @@ drift:
   `integration::loader_candidates_with_home` instead of mutating process
   environment variables. `tauri.conf.json` wires
   `bundle.windows.nsis.installerHooks = "installer-hooks.nsh"` (NSIS
-  `NSIS_HOOK_PREUNINSTALL`: interactive Yes/No with default retain, silent/
-  passive default retain, `/ALIASMGR_PURGE=1`, `/UPDATE` skip, missing/failure
-  warnings with residual locations, `nsExec::ExecToLog`) and
+  `NSIS_HOOK_PREUNINSTALL`: Tauri `CheckIfAppIsRunning` before any prompt or
+  cleanup, interactive Yes/No with default retain and explicit No/cancel
+  branches, `/P`/`/UPDATE` parsed from `$CMDLINE`, silent/passive default
+  retain, `/ALIASMGR_PURGE=1`, `/UPDATE` skip, missing/failure warnings with
+  residual locations, `nsExec::ExecToLog`) and
   `bundle.windows.wix.fragmentPaths = ["uninstall.wxs"]` +
   `componentGroupRefs = ["AliasMgrUninstallActions"]` (WiX fragment with
   secure property `ALIASMGR_PURGE`, four immediate `FileKey="Path"` custom

@@ -14,8 +14,13 @@
 ;   section, so nothing is cleaned.
 ; - Silent (`/S`) and passive (`/P`) uninstallers never prompt and default to
 ;   retain. `/ALIASMGR_PURGE=1` explicitly selects purge (also skips the
-;   prompt in interactive mode).
+;   prompt in interactive mode). `/P` and `/UPDATE` are parsed from `$CMDLINE`
+;   rather than relying on internal Tauri template variables.
 ; - `/UPDATE` skips cleanup so updater-driven updates do not remove loaders.
+; - Tauri's running-app check runs before any prompt or cleanup, so cancelling
+;   that prompt (or a failed silent kill) leaves both the app and all loader
+;   blocks/alias data untouched. The template's later check observes no running
+;   process after this one.
 ; - Missing helper or non-zero helper exit shows a warning with residual
 ;   locations in interactive mode (DetailPrint only when silent/passive) and
 ;   the uninstall continues. No user paths or environment values are logged.
@@ -25,23 +30,53 @@
 
 Var AliasMgrCleanupMode
 Var AliasMgrPurgeOption
+Var AliasMgrCmdOption
 Var AliasMgrCleanupExit
 Var AliasMgrInteractive
+Var AliasMgrIsPassive
+Var AliasMgrIsUpdate
 
 !macro NSIS_HOOK_PREUNINSTALL
   StrCpy $AliasMgrCleanupMode "retain"
   StrCpy $AliasMgrCleanupExit "0"
+
+  ; Parse /P and /UPDATE from the command line directly. These are the same
+  ; switches Tauri's template accepts, without depending on its private
+  ; passive/update variables.
+  StrCpy $AliasMgrIsPassive "0"
+  ClearErrors
+  StrCpy $AliasMgrCmdOption ""
+  ${GetOptions} $CMDLINE "/P" $AliasMgrCmdOption
+  ${IfNot} ${Errors}
+    StrCpy $AliasMgrIsPassive "1"
+  ${EndIf}
+
+  StrCpy $AliasMgrIsUpdate "0"
+  ClearErrors
+  StrCpy $AliasMgrCmdOption ""
+  ${GetOptions} $CMDLINE "/UPDATE" $AliasMgrCmdOption
+  ${IfNot} ${Errors}
+    StrCpy $AliasMgrIsUpdate "1"
+  ${EndIf}
+
   StrCpy $AliasMgrInteractive "1"
   ${If} ${Silent}
-  ${OrIf} $PassiveMode = 1
+  ${OrIf} $AliasMgrIsPassive == "1"
     StrCpy $AliasMgrInteractive "0"
   ${EndIf}
 
   ; Updater-driven uninstall: skip cleanup entirely.
-  ${If} $UpdateMode = 1
+  ${If} $AliasMgrIsUpdate == "1"
     DetailPrint "Alias Manager: uninstall cleanup skipped during update."
     Goto aliasmgr_cleanup_done
   ${EndIf}
+
+  ; Refuse to clean while the app is still running: Tauri's own check may
+  ; prompt to kill it or abort on failure/cancel, so running it before the
+  ; retain/purge dialog guarantees a cancelled prompt leaves data untouched.
+  !ifmacrodef CheckIfAppIsRunning
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !endif
 
   ClearErrors
   StrCpy $AliasMgrPurgeOption ""
@@ -50,7 +85,10 @@ Var AliasMgrInteractive
   ${AndIf} $AliasMgrPurgeOption == "1"
     StrCpy $AliasMgrCleanupMode "purge"
   ${ElseIf} $AliasMgrInteractive == "1"
-    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON1|MB_TOPMOST "Choose how to handle your Alias Manager data.$\r$\n$\r$\nYes - Keep data (recommended, default)$\r$\nRemoves Alias Manager loader blocks from your shell profiles and KEEPS generated files, aliases.db, operation.journal, config.toml and backups. Existing shell aliases keep working.$\r$\n$\r$\nNo - Delete alias data (purge)$\r$\nAlso deletes generated definition files, aliases.db and operation.journal. Backups, config.toml and all referenced target files are kept.$\r$\n$\r$\nThe Alias Manager application files are uninstalled either way." IDYES aliasmgr_keep_data
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON1|MB_TOPMOST "Choose how to handle your Alias Manager data.$\r$\n$\r$\nYes - Keep data (recommended, default)$\r$\nRemoves Alias Manager loader blocks from your shell profiles and KEEPS generated files, aliases.db, operation.journal, config.toml and backups. Existing shell aliases keep working.$\r$\n$\r$\nNo - Delete alias data (purge)$\r$\nAlso deletes generated definition files, aliases.db and operation.journal. Backups, config.toml and all referenced target files are kept.$\r$\n$\r$\nThe Alias Manager application files are uninstalled either way." IDNO aliasmgr_purge_data IDCANCEL aliasmgr_keep_data
+    ; IDYES (default) and any unexpected return keep data.
+    Goto aliasmgr_choose_done
+  aliasmgr_purge_data:
     StrCpy $AliasMgrCleanupMode "purge"
     Goto aliasmgr_choose_done
   aliasmgr_keep_data:

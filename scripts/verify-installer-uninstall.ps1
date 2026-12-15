@@ -153,16 +153,22 @@ try {
 
     $ok = $true
     $ok = (Assert-True "H-001" ($hook -match '!macro NSIS_HOOK_PREUNINSTALL') "NSIS_HOOK_PREUNINSTALL macro missing") -and $ok
-    $ok = (Assert-True "H-002" (($hook -match 'IDYES aliasmgr_keep_data') -and ($hook -match 'MB_DEFBUTTON1') -and ($hook -match 'MB_YESNO')) "NSIS prompt must default to retain and offer yes/no") -and $ok
+    $ok = (Assert-True "H-002" (($hook -match 'IDNO aliasmgr_purge_data') -and ($hook -match 'IDCANCEL aliasmgr_keep_data') -and ($hook -match 'MB_DEFBUTTON1') -and ($hook -match 'MB_YESNO') -and ($hook -notmatch 'IDYES aliasmgr_')) "NSIS prompt must default to retain with explicit No/cancel branches") -and $ok
     $ok = (Assert-True "H-003" (($hook -match '--uninstall --retain --yes --log-temp') -and ($hook -match '--uninstall --purge-aliases --yes --log-temp')) "NSIS hook must call helper with exact retain/purge flags") -and $ok
     $ok = (Assert-True "H-004" (($hook -match 'nsExec::ExecToLog') -and ($hook -match 'Pop \$AliasMgrCleanupExit')) "NSIS hook must invoke helper and capture exit code") -and $ok
     $ok = (Assert-True "H-005" (($hook -match 'IfNot\} \$\{FileExists\}') -and ($hook -match 'cleanup helper missing') -and ($hook -match '%LOCALAPPDATA%\\alias-manager') -and ($hook -match 'aliases.db, generated\\, operation.journal')) "NSIS missing-helper fallback must warn with residual locations") -and $ok
     $ok = (Assert-True "H-006" (($hook -match 'did not finish \(exit code \$AliasMgrCleanupExit\)') -and ($hook -match 'application files will still be removed') -and ($hook -match '%TEMP%\\aliasmgr-uninstall\.log')) "NSIS helper failure must warn with exit code and residuals") -and $ok
-    $ok = (Assert-True "H-007" (($hook -match '\$\{Silent\}') -and ($hook -match '\$PassiveMode = 1') -and ($hook -match '\$UpdateMode = 1') -and ($hook -match 'skipped during update')) "NSIS silent/passive/update must not prompt or clean silently") -and $ok
+    $ok = (Assert-True "H-007" (($hook -match '\$\{Silent\}') -and ($hook -match '\$\{GetOptions\} \$CMDLINE "/P"') -and ($hook -match '\$\{GetOptions\} \$CMDLINE "/UPDATE"') -and ($hook -match '\$AliasMgrIsPassive == "1"') -and ($hook -match '\$AliasMgrIsUpdate == "1"') -and ($hook -match 'skipped during update') -and ($hook -notmatch '\$PassiveMode') -and ($hook -notmatch '\$UpdateMode')) "NSIS silent/passive/update must parse CMDLINE and not prompt/clean silently") -and $ok
     $ok = (Assert-True "H-008" (($hook -match '/ALIASMGR_PURGE=') -and ($hook -notmatch '!macro NSIS_HOOK_POSTUNINSTALL')) "NSIS explicit purge switch or extra hooks must be absent/in place") -and $ok
     $ok = (Assert-True "H-009" (($hook -notmatch 'USERPROFILE') -and ($hook -notmatch 'TOKEN') -and ($hook -notmatch 'PASSWORD') -and ($hook -notmatch 'SECRET')) "NSIS hook must not log secrets/environment dumps") -and $ok
     $ok = (Assert-True "H-010" (($config -match '"installerHooks":\s*"installer-hooks\.nsh"') -and ($config -match '"fragmentPaths":\s*\[\s*"uninstall\.wxs"\s*\]') -and ($config -match '"componentGroupRefs":\s*\[\s*"AliasMgrUninstallActions"\s*\]')) "tauri.conf.json must wire NSIS hook and WiX fragment") -and $ok
-    if ($ok) { Add-Result "HOOK-NSIS" "PASS" "NSIS hook prompt/default/helper/fallback/failure/silent/update contracts static-checked" }
+    $checkGuard = $hook.IndexOf('!ifmacrodef CheckIfAppIsRunning')
+    $checkCall = $hook.IndexOf('!insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"')
+    $promptIdx = $hook.IndexOf('MessageBox MB_YESNO')
+    $retainIdx = $hook.IndexOf('--uninstall --retain --yes --log-temp')
+    $purgeIdx = $hook.IndexOf('--uninstall --purge-aliases --yes --log-temp')
+    $ok = (Assert-True "H-012" (($checkGuard -ge 0) -and ($checkCall -gt $checkGuard) -and ($checkCall -lt $promptIdx) -and ($checkCall -lt $retainIdx) -and ($checkCall -lt $purgeIdx)) "NSIS running-app check must precede the data prompt and helper calls") -and $ok
+    if ($ok) { Add-Result "HOOK-NSIS" "PASS" "NSIS hook prompt/default/helper/fallback/failure/silent/update/running-app orders static-checked" }
 
     $m = $true
     $m = (Assert-True "M-001" (($wix -match 'Property Id="ALIASMGR_PURGE" Secure="yes"') -and ($wix -notmatch 'ALIASMGR_PURGE" Secure="yes" Value=')) "MSI must default to retain with explicit ALIASMGR_PURGE property") -and $m
@@ -179,7 +185,13 @@ Unicode true
 !include MUI2.nsh
 !include FileFunc.nsh
 !define MAINBINARYNAME "aliasmgr-gui"
+!define PRODUCTNAME "Alias Manager"
 !include "$HookPath"
+; Defined AFTER the hook include, like Tauri's process.nsh include order:
+; the hook's !ifmacrodef must evaluate at macro insertion time.
+!macro CheckIfAppIsRunning executablePath productName
+  !define ALIASMGR_TEST_APP_CHECK_CALLED
+!macroend
 Name "HookSyntax"
 OutFile "$TempRoot\hook-syntax.exe"
 InstallDir "`$LOCALAPPDATA\HookSyntax"
@@ -188,14 +200,22 @@ SectionEnd
 Section Uninstall
   !insertmacro NSIS_HOOK_PREUNINSTALL
 SectionEnd
+!ifndef ALIASMGR_TEST_APP_CHECK_CALLED
+  !error "NSIS_HOOK_PREUNINSTALL did not invoke CheckIfAppIsRunning"
+!endif
 "@
         Write-Utf8NoBom $harness $harnessContent
         $mkOut = & $MakensisPath /V2 $harness 2>&1
         $mkCode = $LASTEXITCODE
-        if ($mkCode -eq 0) {
-            Add-Result "H-011" "PASS" "NSIS hook compiled by makensis (not executed)"
+        $mkText = ($mkOut | Out-String)
+        if ($mkCode -eq 0 -and ($mkText -notmatch 'warning 6000')) {
+            Add-Result "H-011" "PASS" "NSIS hook compiled by makensis with no warning 6000; macrodef/running-app insertion verified (not executed)"
         } else {
-            Add-Result "H-011" "FAIL" ("makensis exit " + $mkCode)
+            if ($mkText -match 'warning 6000') {
+                Add-Result "H-011" "FAIL" "makensis emitted warning 6000 (undeclared/unused template variable)"
+            } else {
+                Add-Result "H-011" "FAIL" ("makensis exit " + $mkCode)
+            }
             Write-Host ($mkOut | Select-Object -Last 10)
         }
     } else {

@@ -121,18 +121,25 @@ aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
   explicit `--user-profile`. It also refuses environment-derived relative
   config roots. This prevents an elevated or service-context uninstaller from
   silently cleaning the wrong account or a cwd-relative directory.
-- Per-user NSIS installs (`installMode` is not overridden; Tauri's default is
-  `currentUser`) run the uninstaller as the installing user, so the helper sees
-  that user's `%LOCALAPPDATA%`/`%USERPROFILE%`. Per-machine installs and MSI
-  uninstalls elevated through UAC consent keep the invoking user's
-  environment; the helper cleans that account's config root and profiles.
-  When a machine-wide uninstall is executed as SYSTEM (for example some
-  enterprise deployment tools) the helper refuses instead of guessing, and the
-  installer warns with residual locations. To clean another account's data
-  explicitly, run the helper from that account or pass absolute
-  `--config-dir` and `--user-profile` values for that account; it never
-  modifies targets, config, backups or other users' files outside the selected
-  root/home.
+- The helper never elevates or switches accounts; it cleans the account whose
+  token/environment runs it. Per-user NSIS installs (`installMode` is not
+  overridden; Tauri's default is `currentUser`) run the uninstaller as the
+  installing user, so the helper sees that user's
+  `%LOCALAPPDATA%`/`%USERPROFILE%`. For per-machine installs and MSI:
+  same-user UAC consent (the user approving their own elevation) keeps that
+  user's environment, so that user's config root and profiles are targeted.
+  If the UAC prompt is satisfied by entering a different administrator's
+  credentials (credential switch), the elevated uninstaller/helper runs as
+  that administrator account: it cleans the administrator's config root and
+  profiles (if any) and exits 0, while the original user's loader blocks and
+  data remain untouched. To clean an original user's data in that situation,
+  run the uninstaller/helper from that user's own session, or pass absolute
+  `--config-dir` and `--user-profile` values for that user while running with
+  access to their files. When a machine-wide uninstall is executed as SYSTEM
+  (for example some enterprise deployment tools) the helper refuses instead
+  of guessing, and the installer warns with residual locations. The helper
+  never modifies targets, config, backups or other users' files outside the
+  selected root/home.
 
 ## NSIS `setup.exe` integration
 
@@ -143,18 +150,25 @@ implements `NSIS_HOOK_PREUNINSTALL`, which Tauri inserts at the top of
 
 - **Interactive uninstall**: Tauri's standard confirmation page runs first.
   Cancelling there never reaches `Section Uninstall`, so no loader or data
-  cleanup happens. After confirmation the hook shows a Yes/No dialog with
-  **Yes (default button) = Keep data / retain** and **No = Delete alias data /
-  purge**, explaining that retain removes loader blocks but keeps generated
-  files/database/journal/config/backups, while purge also deletes the whitelist
-  and keeps backups, config and referenced targets. There is no separate
-  cancel button in this second dialog; the uninstall is already confirmed.
-  The dialog copy is English because the bundle does not override Tauri's
-  NSIS language list.
-- **Silent/passive**: `/S` and `/P` never prompt and default to retain.
-  `/ALIASMGR_PURGE=1` explicitly selects purge (it also skips the prompt in an
-  interactive uninstall). `/UPDATE` skips cleanup so updater-driven updates do
-  not remove loaders.
+  cleanup happens. Before the data prompt or any helper call, the hook invokes
+  Tauri's `CheckIfAppIsRunning` macro (guarded by `!ifmacrodef`, with the same
+  executable/product arguments as Tauri's template). If the user cancels the
+  running-app prompt or a silent kill fails, the uninstaller aborts before any
+  cleanup: the app remains installed with its loader blocks and alias data
+  untouched. After the app is confirmed not running, the hook shows a Yes/No
+  dialog with **Yes (default button) = Keep data / retain** and **No = Delete
+  alias data / purge** (Cancel/close maps to retain), explaining that retain
+  removes loader blocks but keeps generated files/database/journal/config/
+  backups, while purge also deletes the whitelist and keeps backups, config
+  and referenced targets. There is no separate cancel-uninstall button in
+  this second dialog; the uninstall is already confirmed. The dialog copy is
+  English because the bundle does not override Tauri's NSIS language list.
+- **Silent/passive**: `/S`, `/P` and `/UPDATE` are parsed from `$CMDLINE`
+  directly (the hook does not depend on Tauri's private template variables).
+  `/S` and `/P` never prompt and default to retain. `/ALIASMGR_PURGE=1`
+  explicitly selects purge (it also skips the prompt in an interactive
+  uninstall). `/UPDATE` skips cleanup so updater-driven updates do not remove
+  loaders.
 - **Invocation**: `nsExec::ExecToLog` runs
   `"$INSTDIR\<main binary>.exe" --uninstall --retain --yes --log-temp` or
   `--purge-aliases --yes`; helper output goes to the NSIS details log and has
@@ -195,10 +209,17 @@ defines:
 - Interactive UI levels (`UILevel >= 4`) add `--notify-on-failure`; silent and
   basic UI levels omit it so automated uninstalls never block on a message box.
   All invocations pass `--log-temp`.
-- Immediate actions in the client execute sequence run as the invoking user
-  with that user's environment (original profile/config root), not as the MSI
-  service's SYSTEM account. If the uninstall is run as SYSTEM the helper
-  refuses with exit 12; because `Return="ignore"` the uninstall still removes
+- Immediate actions in the client execute sequence run with the token and
+  environment of the account executing the MSI client, not as the MSI
+  service's SYSTEM account. Same-user UAC consent keeps that user's
+  environment (that user's config root/profiles are targeted). If the UAC
+  prompt is satisfied with a different administrator's credentials, the
+  client—and therefore the helper—runs as that administrator account: it
+  cleans the administrator's config root/profiles (exiting 0) while the
+  original standard user's loader blocks and data remain untouched; run the
+  uninstall from the original user's session or use the CLI/GUI/TUI uninstall
+  there to clean them. If the uninstall is run as SYSTEM the helper refuses
+  with exit 12; because `Return="ignore"` the uninstall still removes
   application files. Interactive runs show the helper's residual warning;
   silent/basic runs leave the failure recorded in the MSI log and
   `%TEMP%\aliasmgr-uninstall.log` only.
@@ -209,9 +230,10 @@ dialog into its maintenance dialog sequence is not supported by the Tauri
 config surface. MSI therefore never prompts for retain/purge: retain is the
 default and purge requires the explicit property/command line above. The NSIS
 `setup.exe` is the interactive path. Tauri's MSI template is per-machine
-(`InstallScope="perMachine"`), while cleanup still targets the invoking user's
-config root/profiles; other accounts' data is not touched and must be cleaned
-from those accounts.
+(`InstallScope="perMachine"`), while cleanup targets the account whose
+token/environment runs the helper (the invoking user under same-user UAC, or
+the administrator account if different credentials were entered); other
+accounts' data is not touched and must be cleaned from those accounts.
 
 ## Package-manager boundary (deb/AppImage)
 
