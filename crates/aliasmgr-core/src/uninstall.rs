@@ -988,10 +988,10 @@ mod tests {
         let bad_path = {
             use std::ffi::OsString;
             use std::os::unix::ffi::OsStringExt as _;
-            PathBuf::from(OsString::from_vec(b"bad profile".to_vec()))
+            PathBuf::from(OsString::from_vec(b"bad\0profile".to_vec()))
         };
         #[cfg(not(unix))]
-        let bad_path = PathBuf::from("bad profile");
+        let bad_path = PathBuf::from("bad\0profile");
         config.shells.bash_rc_path = Some(bad_path.clone());
 
         let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Purge);
