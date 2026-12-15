@@ -336,6 +336,8 @@
 
 ## 10. Round 2：Phase 5 扩展（A3 → B3 → C3）
 
+> R2.2 状态：已完成（`0a2ab47` + `0a2a65f` + `b31a2c1`；B3i NO FINDINGS；C3i PASS：Windows 28/28、Linux 24/24、CLI/GUI 测试通过）。
+
 > R2.2 范围调整：R2.0 已覆盖首次安装/enable/doctor；R2.2 只做 **每 Shell loader 安装/修复/移除的高级操作 + 影响预览与确认**（GUI/TUI 设置面板），复用 `integration`；批量操作归 R2.3。
 
 - [ ] **更完整标签过滤与排序**：标签列表/多选（AND/OR 语义与 CLI 一致）、按标签/更新时间/创建时间/启用状态排序、descending。
