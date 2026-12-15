@@ -285,9 +285,22 @@ fn existing_generated_files(root: &Path) -> Vec<PathBuf> {
 /// configured overrides, platform defaults and legacy config-root fallbacks are
 /// all visited, matching loader installation.
 pub fn plan_uninstall(paths: &AppPaths, config: &AppConfig, mode: UninstallMode) -> UninstallPlan {
+    plan_uninstall_with_home(paths, config, mode, None)
+}
+
+/// Like [`plan_uninstall`], but resolves platform-default RC/profile candidates
+/// under `home` when provided instead of the process environment. Installer
+/// helpers pass the original user's profile here so an elevated or system
+/// uninstaller never targets the wrong user's shell profiles.
+pub fn plan_uninstall_with_home(
+    paths: &AppPaths,
+    config: &AppConfig,
+    mode: UninstallMode,
+    home: Option<&Path>,
+) -> UninstallPlan {
     let mut loaders: Vec<UninstallLoaderTarget> = Vec::new();
     for shell in SHELLS {
-        for candidate in integration::loader_candidates(config, paths, shell) {
+        for candidate in integration::loader_candidates_with_home(config, paths, shell, home) {
             if let Some(existing) = loaders
                 .iter_mut()
                 .find(|entry| integration::same_loader_target(&entry.target, &candidate.path))
@@ -412,10 +425,20 @@ pub fn plan_uninstall(paths: &AppPaths, config: &AppConfig, mode: UninstallMode)
 /// cleanup, and is surfaced as a warning while defaults plus configured-root
 /// fallbacks are planned.
 pub fn plan_uninstall_for(paths: &AppPaths, mode: UninstallMode) -> UninstallPlan {
+    plan_uninstall_for_with_home(paths, mode, None)
+}
+
+/// Same as [`plan_uninstall_for`] with an explicit home override for
+/// platform-default profile resolution (see [`plan_uninstall_with_home`]).
+pub fn plan_uninstall_for_with_home(
+    paths: &AppPaths,
+    mode: UninstallMode,
+    home: Option<&Path>,
+) -> UninstallPlan {
     match paths.load_config() {
-        Ok(config) => plan_uninstall(paths, &config, mode),
+        Ok(config) => plan_uninstall_with_home(paths, &config, mode, home),
         Err(error) => {
-            let mut plan = plan_uninstall(paths, &AppConfig::default(), mode);
+            let mut plan = plan_uninstall_with_home(paths, &AppConfig::default(), mode, home);
             plan.warnings.push(issue(
                 "config_invalid",
                 None,
@@ -457,7 +480,19 @@ pub fn apply_uninstall(
     config: &AppConfig,
     mode: UninstallMode,
 ) -> Result<UninstallReport, AliasError> {
-    let plan = plan_uninstall(paths, config, mode);
+    apply_uninstall_with_home(paths, config, mode, None)
+}
+
+/// Confirmed uninstall using an in-memory configuration and an explicit home
+/// override for platform-default profile resolution. Semantics are identical
+/// to [`apply_uninstall`].
+pub fn apply_uninstall_with_home(
+    paths: &AppPaths,
+    config: &AppConfig,
+    mode: UninstallMode,
+    home: Option<&Path>,
+) -> Result<UninstallReport, AliasError> {
+    let plan = plan_uninstall_with_home(paths, config, mode, home);
     if let Some(blocker) = plan.blockers.first() {
         return Err(blocker_error(blocker));
     }
@@ -548,8 +583,18 @@ pub fn apply_uninstall_for(
     paths: &AppPaths,
     mode: UninstallMode,
 ) -> Result<UninstallReport, AliasError> {
+    apply_uninstall_for_with_home(paths, mode, None)
+}
+
+/// Same as [`apply_uninstall_for`] with an explicit home override for
+/// platform-default profile resolution.
+pub fn apply_uninstall_for_with_home(
+    paths: &AppPaths,
+    mode: UninstallMode,
+    home: Option<&Path>,
+) -> Result<UninstallReport, AliasError> {
     let config = paths.load_config().unwrap_or_default();
-    apply_uninstall(paths, &config, mode)
+    apply_uninstall_with_home(paths, &config, mode, home)
 }
 
 pub fn guard_missing_generated(path: &Path) -> bool {
@@ -1224,6 +1269,175 @@ mod tests {
         assert!(content.contains("after"));
         // The invalid config file is retained (never deleted by uninstall).
         assert!(root.join("config.toml").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn write_profile_creating_parents(path: &Path, extra_before: &str, extra_after: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        write_managed_profile(path, extra_before, extra_after);
+    }
+
+    #[test]
+    fn explicit_home_override_targets_only_that_home_and_ignores_environment() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env_home = HomeGuard::new("override-env");
+        let root = temp_root("override");
+        let target = seed_managed_files(&root);
+        let other_home = root.join("other-home");
+        fs::create_dir_all(&other_home).unwrap();
+        let config = isolated_config(&root);
+        config.save(&paths(&root)).unwrap();
+
+        // Plant managed blocks in both the explicit user home and the process
+        // environment home. Only the explicit home may be touched.
+        let explicit_bash = other_home.join(".bashrc");
+        let explicit_zsh = other_home.join(".zshrc");
+        write_profile_creating_parents(&explicit_bash, "explicit before\n", "explicit after\n");
+        write_profile_creating_parents(&explicit_zsh, "explicit zsh\n", "");
+        let env_bash = env_home.root.join(".bashrc");
+        let env_zsh = env_home.root.join(".zshrc");
+        write_profile_creating_parents(&env_bash, "env before\n", "");
+        write_profile_creating_parents(&env_zsh, "env zsh\n", "");
+
+        let mut expected_explicit = vec![explicit_bash.clone(), explicit_zsh.clone()];
+        for shell in ["powershell5", "powershell7"] {
+            if let Some(path) =
+                integration::default_powershell_profile_path_with_home(shell, Some(&other_home))
+            {
+                write_profile_creating_parents(&path, "explicit ps\n", "");
+                expected_explicit.push(path);
+            }
+            if let Some(path) =
+                integration::default_powershell_profile_path_with_home(shell, Some(&env_home.root))
+            {
+                write_profile_creating_parents(&path, "env ps\n", "");
+            }
+        }
+        let env_before = fs::read_to_string(&env_bash).unwrap();
+        let env_zsh_before = fs::read_to_string(&env_zsh).unwrap();
+        let env_ps_paths: Vec<PathBuf> = ["powershell5", "powershell7"]
+            .into_iter()
+            .filter_map(|shell| {
+                integration::default_powershell_profile_path_with_home(shell, Some(&env_home.root))
+            })
+            .collect();
+        let env_ps_before: Vec<String> = env_ps_paths
+            .iter()
+            .map(|path| fs::read_to_string(path).unwrap())
+            .collect();
+
+        let plan = plan_uninstall_with_home(
+            &paths(&root),
+            &config,
+            UninstallMode::Retain,
+            Some(&other_home),
+        );
+        assert!(plan.can_apply());
+        for path in &expected_explicit {
+            let entry = plan
+                .loaders
+                .iter()
+                .find(|loader| loader.target == *path)
+                .unwrap_or_else(|| panic!("explicit profile not planned: {}", path.display()));
+            assert_eq!(entry.state, UninstallBlockState::Present);
+            assert!(entry.will_remove_block);
+        }
+        for path in [&env_bash, &env_zsh].into_iter().chain(env_ps_paths.iter()) {
+            assert!(
+                plan.loaders.iter().all(|loader| loader.target != *path),
+                "environment-home profile leaked into plan: {}",
+                path.display()
+            );
+        }
+
+        let report = apply_uninstall_with_home(
+            &paths(&root),
+            &config,
+            UninstallMode::Retain,
+            Some(&other_home),
+        )
+        .unwrap();
+        assert!(report.is_success());
+        for path in &expected_explicit {
+            let content = fs::read_to_string(path).unwrap();
+            assert!(
+                !content.contains(START_MARKER) && !content.contains(END_MARKER),
+                "explicit profile not cleaned: {}",
+                path.display()
+            );
+        }
+        // Environment-home profiles are byte-for-byte untouched and no
+        // backups were written beside them.
+        assert_eq!(fs::read_to_string(&env_bash).unwrap(), env_before);
+        assert_eq!(fs::read_to_string(&env_zsh).unwrap(), env_zsh_before);
+        for (path, before) in env_ps_paths.iter().zip(env_ps_before.iter()) {
+            assert_eq!(&fs::read_to_string(path).unwrap(), before);
+            assert!(!integration::profile_backup_dir(path).exists());
+        }
+        assert!(!env_home.root.join("backups/rc").exists());
+        assert!(other_home.join("backups/rc").exists());
+        // Data was retained in both modes, targets untouched.
+        for relative in PURGE_FILES {
+            assert!(root.join(relative).exists(), "{relative} must be retained");
+        }
+        assert!(target.exists());
+        assert!(root.join("config.toml").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicit_home_override_plan_for_and_purge_handle_invalid_config() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let env_home = HomeGuard::new("override-invalid-env");
+        let root = temp_root("override-invalid");
+        let target = seed_managed_files(&root);
+        let other_home = root.join("other-home");
+        fs::create_dir_all(&other_home).unwrap();
+        let explicit_bash = other_home.join(".bashrc");
+        write_profile_creating_parents(&explicit_bash, "before\n", "after\n");
+        let env_bash = env_home.root.join(".bashrc");
+        write_profile_creating_parents(&env_bash, "env before\n", "");
+        let env_before = fs::read_to_string(&env_bash).unwrap();
+        // Also plant the legacy config-root fallback loader.
+        let fallback = root.join(".bashrc");
+        write_managed_profile(&fallback, "fallback\n", "");
+        fs::write(root.join("config.toml"), "not = [valid toml\n").unwrap();
+
+        let plan =
+            plan_uninstall_for_with_home(&paths(&root), UninstallMode::Purge, Some(&other_home));
+        assert!(plan.can_apply());
+        assert!(plan
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "config_invalid"));
+        assert!(plan
+            .loaders
+            .iter()
+            .any(|loader| loader.target == explicit_bash && loader.will_remove_block));
+        assert!(plan
+            .loaders
+            .iter()
+            .any(|loader| loader.target == fallback && loader.will_remove_block));
+        assert!(plan.loaders.iter().all(|loader| loader.target != env_bash));
+
+        let report =
+            apply_uninstall_for_with_home(&paths(&root), UninstallMode::Purge, Some(&other_home))
+                .unwrap();
+        assert!(report.is_success());
+        assert!(!root.join("aliases.db").exists());
+        assert!(!root.join("generated/bash.sh").exists());
+        assert!(!root.join("operation.journal").exists());
+        assert!(root.join("config.toml").exists());
+        assert!(target.exists());
+        assert!(root.join("backups/rc/rc-old.bak").exists());
+        assert_eq!(
+            fs::read_to_string(&explicit_bash).unwrap(),
+            "before\nafter\n"
+        );
+        assert_eq!(fs::read_to_string(&fallback).unwrap(), "fallback\n");
+        assert_eq!(fs::read_to_string(&env_bash).unwrap(), env_before);
         let _ = fs::remove_dir_all(root);
     }
 

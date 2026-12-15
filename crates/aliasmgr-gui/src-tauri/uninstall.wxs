@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Alias Manager MSI uninstall custom actions (WiX 3 fragment).
+
+  Wired through tauri.conf.json:
+    bundle.windows.wix.fragmentPaths: ["uninstall.wxs"]
+    bundle.windows.wix.componentGroupRefs: ["AliasMgrUninstallActions"]
+
+  The empty ComponentGroup is referenced from the default MSI template's
+  feature only so the WiX linker includes this fragment's Property,
+  CustomAction and InstallExecuteSequence rows (unreferenced fragments are
+  dropped by light.exe).
+
+  Policy:
+  - Default is retain (remove loader blocks, keep alias data).
+  - `msiexec /x <msi> ALIASMGR_PURGE=1` selects purge. Public properties on
+    the msiexec command line must be uppercase; the property is Secure so it
+    is visible in the execute sequence.
+  - Tauri's default WiX UI (WixUI_InstallDir) has no authored uninstall
+    choice page and Tauri exposes no first-class WiX UI/custom-action hook,
+    so MSI uninstalls do not prompt: retain is the silent default and purge
+    requires the explicit property. The NSIS setup.exe asks interactively.
+  - Actions are immediate custom actions in the client execute sequence
+    before RemoveFiles, so they run as the invoking user with the original
+    user's environment (per-user profile/config root) rather than as SYSTEM.
+    They are skipped during major upgrades (UPGRADINGPRODUCTCODE) and on
+    installs/repairs (REMOVE must be ALL).
+  - `UILevel >= 4` (interactive wizard / reduced UI) adds the helper's
+    notify-on-failure flag so it shows a native warning with residual
+    locations if cleanup fails; silent/basic UI avoids modal dialogs and
+    still writes %TEMP%\aliasmgr-uninstall.log and the MSI log.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <Property Id="ALIASMGR_PURGE" Secure="yes" />
+
+    <CustomAction
+      Id="AliasMgrUninstallRetain"
+      FileKey="Path"
+      ExeCommand="--uninstall --retain --yes --log-temp"
+      Execute="immediate"
+      Impersonate="yes"
+      Return="ignore" />
+    <CustomAction
+      Id="AliasMgrUninstallPurge"
+      FileKey="Path"
+      ExeCommand="--uninstall --purge-aliases --yes --log-temp"
+      Execute="immediate"
+      Impersonate="yes"
+      Return="ignore" />
+    <CustomAction
+      Id="AliasMgrUninstallRetainUi"
+      FileKey="Path"
+      ExeCommand="--uninstall --retain --yes --log-temp --notify-on-failure"
+      Execute="immediate"
+      Impersonate="yes"
+      Return="ignore" />
+    <CustomAction
+      Id="AliasMgrUninstallPurgeUi"
+      FileKey="Path"
+      ExeCommand="--uninstall --purge-aliases --yes --log-temp --notify-on-failure"
+      Execute="immediate"
+      Impersonate="yes"
+      Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="AliasMgrUninstallRetain" Before="RemoveFiles"><![CDATA[(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE AND NOT (ALIASMGR_PURGE = "1") AND UILevel < 4]]></Custom>
+      <Custom Action="AliasMgrUninstallRetainUi" Before="RemoveFiles"><![CDATA[(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE AND NOT (ALIASMGR_PURGE = "1") AND UILevel >= 4]]></Custom>
+      <Custom Action="AliasMgrUninstallPurge" Before="RemoveFiles"><![CDATA[(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE AND (ALIASMGR_PURGE = "1") AND UILevel < 4]]></Custom>
+      <Custom Action="AliasMgrUninstallPurgeUi" Before="RemoveFiles"><![CDATA[(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE AND (ALIASMGR_PURGE = "1") AND UILevel >= 4]]></Custom>
+    </InstallExecuteSequence>
+
+    <!-- Inclusion anchor only; Tauri adds a ComponentGroupRef for this id. -->
+    <ComponentGroup Id="AliasMgrUninstallActions" />
+  </Fragment>
+</Wix>

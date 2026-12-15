@@ -489,15 +489,16 @@
 
 > 目标：包管理器卸载时不再只删除应用文件，而是由安装器调用同一套核心卸载逻辑；默认 **retain（保留数据）**，用户可选择 **purge（清除数据）**。
 > 优先级：最低，排在 R2.4 之后；不影响 TUI 日常功能。
+> 状态：实现已完成并通过自动测试/静态契约/NSIS hook 编译校验/NSIS 与 MSI 本地构建与 MSI 反编译检查（无头 helper、NSIS 交互提示、MSI 属性保留/清除）；NSIS/MSI 真机/VM 端到端验收为 MANUAL-PENDING，详见 `docs/uninstall.md`。
 
 ### 14.1 现有边界（必须先读）
 
-- `docs/uninstall.md` 明确：当前包管理器 `postrm`/MSI 钩子**未实现**；包管理器卸载只删应用，不动 loader/DB/generated。
+- R2.5 之前：包管理器 `postrm`/MSI 钩子**未实现**，包管理器卸载只删应用，不动 loader/DB/generated。Linux `deb`/`AppImage` 的 `postrm` 仍保持此边界；Windows NSIS/MSI 现已由 R2.5 注入卸载钩子（见 `docs/uninstall.md`）。
 - CLI/GUI 的 `aliasmgr uninstall` 是唯一事实来源：
   - 默认 retain：移除 loader 标记块，保留 `aliases.db`/`generated`/journal/备份/config；
   - `--purge-aliases --yes`：额外删除 `generated/*`、`aliases.db`、`operation.journal`；
   - 从不删除用户目标 EXE/BAT/CMD/PY/PS1/SH/JAR；备份/config 保留。
-- Windows 打包由 Tauri 生成 MSI（WiX）与 NSIS `setup.exe`；当前 `prerelease.yml` 只收集 artifact，未注入卸载钩子。
+- Windows 打包由 Tauri 生成 MSI（WiX）与 NSIS `setup.exe`；R2.5 通过 `bundle.windows.nsis.installerHooks`（`installer-hooks.nsh` 的 `NSIS_HOOK_PREUNINSTALL`）和 WiX fragment（`uninstall.wxs` + `componentGroupRefs`）注入卸载钩子；`prerelease.yml` 仍只收集 artifact，不在 CI 中运行安装器。
 
 ### 14.2 统一卸载入口（先做）
 

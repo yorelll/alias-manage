@@ -2,8 +2,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod headless_uninstall;
 
 fn main() {
+    // The installed GUI binary doubles as the non-interactive installer
+    // uninstall helper. Dispatch before Tauri starts so no window or WebView is
+    // created; every invocation without a leading `--uninstall` keeps the
+    // normal GUI behavior.
+    if headless_uninstall::is_uninstall_invocation(std::env::args_os().skip(1)) {
+        std::process::exit(headless_uninstall::main_from_env());
+    }
+
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             commands::startup_status,

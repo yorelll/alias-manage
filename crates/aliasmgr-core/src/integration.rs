@@ -38,8 +38,22 @@ pub struct LoaderOutcome {
 
 /// Default PowerShell profile path used when no override is configured.
 pub fn default_powershell_profile_path(shell: &str) -> Option<PathBuf> {
+    default_powershell_profile_path_with_home(shell, None)
+}
+
+/// Like [`default_powershell_profile_path`], but resolves the platform default
+/// profile under `home` when provided instead of reading the process
+/// environment. Installer helpers use this to target the original user's home
+/// without changing process-wide environment variables.
+pub fn default_powershell_profile_path_with_home(
+    shell: &str,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
     if cfg!(windows) {
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
+        let home = match home {
+            Some(home) => home.to_path_buf(),
+            None => std::env::var_os("USERPROFILE").map(PathBuf::from)?,
+        };
         let folder = match shell {
             "powershell5" => "WindowsPowerShell",
             "powershell7" => "PowerShell",
@@ -51,27 +65,43 @@ pub fn default_powershell_profile_path(shell: &str) -> Option<PathBuf> {
                 .join("Microsoft.PowerShell_profile.ps1"),
         )
     } else {
+        let home = match home {
+            Some(home) => home.to_path_buf(),
+            None => std::env::var_os("HOME").map(PathBuf::from)?,
+        };
         match shell {
             // Windows PowerShell 5.1 does not exist outside Windows.
             "powershell5" => None,
-            "powershell7" => std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".config").join("powershell").join("profile.ps1")),
+            "powershell7" => Some(home.join(".config").join("powershell").join("profile.ps1")),
             _ => None,
         }
     }
+}
+
+fn default_home(home: Option<&Path>) -> Option<PathBuf> {
+    home.map(Path::to_path_buf).or_else(crate::config::home_dir)
+}
+
+/// Default Bash RC path with an optional explicit home override.
+pub fn default_bash_rc_path_with_home(home: Option<&Path>) -> Option<PathBuf> {
+    default_home(home).map(|home| home.join(".bashrc"))
 }
 
 /// Default Bash RC path. This is the user's real home (`$HOME/.bashrc`, or
 /// `%USERPROFILE%\.bashrc` on Windows), not the config root, so a first-run
 /// integration is actually loaded by a new shell.
 pub fn default_bash_rc_path() -> Option<PathBuf> {
-    crate::config::home_dir().map(|home| home.join(".bashrc"))
+    default_bash_rc_path_with_home(None)
+}
+
+/// Default Zsh RC path with an optional explicit home override.
+pub fn default_zsh_rc_path_with_home(home: Option<&Path>) -> Option<PathBuf> {
+    default_home(home).map(|home| home.join(".zshrc"))
 }
 
 /// Default Zsh RC path (`$HOME/.zshrc`).
 pub fn default_zsh_rc_path() -> Option<PathBuf> {
-    crate::config::home_dir().map(|home| home.join(".zshrc"))
+    default_zsh_rc_path_with_home(None)
 }
 
 fn configured_profile_path(
@@ -169,6 +199,18 @@ pub fn all_loader_targets(config: &AppConfig, paths: &AppPaths) -> Vec<(String, 
 /// All profile paths a shell may have written to: the configured override when
 /// present plus the built-in fallback. Unsupported shells yield an empty list.
 pub fn loader_candidates(config: &AppConfig, paths: &AppPaths, shell: &str) -> Vec<LoaderTarget> {
+    loader_candidates_with_home(config, paths, shell, None)
+}
+
+/// Like [`loader_candidates`], but resolves platform-default profile and RC
+/// paths under `home` when provided instead of reading the process
+/// environment. Configured overrides and config-root fallbacks are unchanged.
+pub fn loader_candidates_with_home(
+    config: &AppConfig,
+    paths: &AppPaths,
+    shell: &str,
+    home: Option<&Path>,
+) -> Vec<LoaderTarget> {
     let name = shell.to_ascii_lowercase();
     let mut candidates: Vec<LoaderTarget> = Vec::new();
     let mut push = |path: Option<PathBuf>, powershell: bool| {
@@ -181,23 +223,29 @@ pub fn loader_candidates(config: &AppConfig, paths: &AppPaths, shell: &str) -> V
     match name.as_str() {
         "bash" => {
             push(config.shells.bash_rc_path.clone(), false);
-            push(default_bash_rc_path(), false);
+            push(default_bash_rc_path_with_home(home), false);
             // Older releases wrote the fallback loader inside the config root.
             // It is no longer a default target, but uninstall must still find it.
             push(Some(paths.root.join(".bashrc")), false);
         }
         "zsh" => {
             push(config.shells.zsh_rc_path.clone(), false);
-            push(default_zsh_rc_path(), false);
+            push(default_zsh_rc_path_with_home(home), false);
             push(Some(paths.root.join(".zshrc")), false);
         }
         "powershell5" => {
             push(config.shells.powershell5_profile_path.clone(), true);
-            push(default_powershell_profile_path("powershell5"), true);
+            push(
+                default_powershell_profile_path_with_home("powershell5", home),
+                true,
+            );
         }
         "powershell7" => {
             push(config.shells.powershell7_profile_path.clone(), true);
-            push(default_powershell_profile_path("powershell7"), true);
+            push(
+                default_powershell_profile_path_with_home("powershell7", home),
+                true,
+            );
         }
         _ => {}
     }

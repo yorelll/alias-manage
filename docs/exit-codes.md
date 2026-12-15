@@ -37,4 +37,4 @@ Current `AliasError` mappings in `crates/aliasmgr-cli/src/exit_code.rs`:
 
 Code 2 is produced by clap before `AliasError` handling. Code 11 has no `AliasError` variant and remains reserved. Meanings are stable after publication.
 
-The exit-code table describes the CLI contract, not GUI or installer behavior. `aliasmgr tui` maps startup and runtime errors through the same `AliasError` table; its successful exit is code 0. The TUI never changes the exit code of another command.
+The exit-code table describes the CLI contract, not GUI or installer behavior. `aliasmgr tui` maps startup and runtime errors through the same `AliasError` table; its successful exit is code 0. The TUI never changes the exit code of another command. The Windows installer helper (`aliasmgr-gui.exe --uninstall`, called by the NSIS/MSI hooks) reuses this table for core errors and adds `2` for invalid helper arguments and `12` for refused SYSTEM/other-user profile context or an environment-derived relative config root; purge without `--yes` exits `14`. See `docs/uninstall.md`.

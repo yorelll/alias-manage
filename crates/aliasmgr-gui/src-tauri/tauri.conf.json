@@ -29,6 +29,15 @@
       "icons/128x128@2x.png",
       "icons/icon.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": ["uninstall.wxs"],
+        "componentGroupRefs": ["AliasMgrUninstallActions"]
+      }
+    }
   }
 }

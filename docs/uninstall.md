@@ -3,7 +3,8 @@
 `aliasmgr uninstall` removes Alias Manager's marked loader blocks and optionally
 its managed data. The CLI, GUI and TUI all use the same shared core plan/apply
 (`aliasmgr_core::uninstall::{plan_uninstall, apply_uninstall}` and their
-`_for` variants); no front end duplicates marker, path, backup or purge logic.
+`_for`/`_with_home` variants); no front end duplicates marker, path, backup or
+purge logic.
 
 ## Modes and impact preview
 
@@ -71,25 +72,190 @@ its managed data. The CLI, GUI and TUI all use the same shared core plan/apply
   quitting from the result leaves the root purged. Reload/restart is never
   automatic.
 
-## Package-manager boundary
+## Headless installer helper (installed GUI binary)
 
-Package-manager `postrm`/uninstall hooks are non-interactive and must not guess
-whether aliases or generated files should be retained. They should direct the
-user to run `aliasmgr uninstall` first; no GUI prompt is guaranteed from a
-package hook. The CLI contract for a future installer is
-`aliasmgr uninstall --retain --yes` / `aliasmgr uninstall --purge-aliases
---yes` (plus `--config-dir` for the original user's root).
+The Windows Tauri bundles contain only the GUI executable; no `externalBin`
+CLI sidecar is configured. The installed GUI binary therefore doubles as the
+installer helper: a leading `--uninstall` argument is handled before Tauri
+starts (no window, WebView or event loop is created) and runs the same shared
+core plan/apply. Every other invocation keeps the normal GUI behavior.
 
-Installer integration (NSIS `setup.exe` / MSI custom actions) is **not
-implemented** yet: this is the R2.5 boundary. Package-manager uninstall still
-removes only application files and does not call the core uninstall logic.
+```text
+aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
+                 [--config-dir <PATH>] [--user-profile <PATH>]
+                 [--log <PATH> | --log-temp] [--notify-on-failure]
+```
+
+- Default mode is retain; `--purge` is accepted as an alias for
+  `--purge-aliases`. `--retain` and purge conflict at parse time (exit 2).
+  Purge without `--yes` exits 14 and changes nothing (the helper never prompts).
+- `--config-dir` overrides `ALIASMGR_CONFIG_DIR` and the platform default
+  (`%LOCALAPPDATA%\alias-manager`). `--user-profile` selects the home directory
+  used for platform-default Bash/Zsh/PowerShell profile candidates through the
+  shared `_with_home` core API, without modifying process-wide environment
+  variables; absolute profile overrides in `config.toml` still win, and the
+  legacy config-root RC fallback is still visited. Without these flags the
+  helper uses the process environment, i.e. the account running it.
+- `--log <PATH>` / `--log-temp` write the same machine-readable summary lines
+  to a file (the second form uses `%TEMP%\aliasmgr-uninstall.log`). The summary
+  contains only mode, status, stable codes and counts - never profile paths,
+  target paths, user content, environment values or tokens. Example:
+  `event=result mode=retain status=ok loader_blocks_removed=1 profile_backups=1
+  files_removed=0 files_retained=6 backups_retained=2 config_retained=true
+  targets_untouched=true`.
+- `--notify-on-failure` shows a native Windows warning with residual locations
+  when cleanup fails; it is only passed by the MSI fragment when the installer
+  UI level is interactive.
+- Exit codes: `0` success (including nothing to clean), `2` invalid arguments
+  (including relative `--config-dir`/`--user-profile`), `6` blocked by
+  unsafe/unpaired loader markers, `12` refused environment (SYSTEM profile
+  context or an environment-derived relative config root), `13` cleanup failed
+  or a profile was unreadable, `14` purge without `--yes`. Other core errors
+  keep CLI-style codes (`1` configuration, `4` not found, `7` permission
+  denied, `12` unsupported environment).
+
+### Account targeting and safety
+
+- The helper refuses (exit 12) when the effective home or config root has a
+  `systemprofile` path component, or when running as `SYSTEM` without an
+  explicit `--user-profile`. It also refuses environment-derived relative
+  config roots. This prevents an elevated or service-context uninstaller from
+  silently cleaning the wrong account or a cwd-relative directory.
+- Per-user NSIS installs (`installMode` is not overridden; Tauri's default is
+  `currentUser`) run the uninstaller as the installing user, so the helper sees
+  that user's `%LOCALAPPDATA%`/`%USERPROFILE%`. Per-machine installs and MSI
+  uninstalls elevated through UAC consent keep the invoking user's
+  environment; the helper cleans that account's config root and profiles.
+  When a machine-wide uninstall is executed as SYSTEM (for example some
+  enterprise deployment tools) the helper refuses instead of guessing, and the
+  installer warns with residual locations. To clean another account's data
+  explicitly, run the helper from that account or pass absolute
+  `--config-dir` and `--user-profile` values for that account; it never
+  modifies targets, config, backups or other users' files outside the selected
+  root/home.
+
+## NSIS `setup.exe` integration
+
+Tauri 2 supports NSIS installer hooks through
+`bundle.windows.nsis.installerHooks`; `crates/aliasmgr-gui/src-tauri/installer-hooks.nsh`
+implements `NSIS_HOOK_PREUNINSTALL`, which Tauri inserts at the top of
+`Section Uninstall` before it deletes the application binary and resources.
+
+- **Interactive uninstall**: Tauri's standard confirmation page runs first.
+  Cancelling there never reaches `Section Uninstall`, so no loader or data
+  cleanup happens. After confirmation the hook shows a Yes/No dialog with
+  **Yes (default button) = Keep data / retain** and **No = Delete alias data /
+  purge**, explaining that retain removes loader blocks but keeps generated
+  files/database/journal/config/backups, while purge also deletes the whitelist
+  and keeps backups, config and referenced targets. There is no separate
+  cancel button in this second dialog; the uninstall is already confirmed.
+  The dialog copy is English because the bundle does not override Tauri's
+  NSIS language list.
+- **Silent/passive**: `/S` and `/P` never prompt and default to retain.
+  `/ALIASMGR_PURGE=1` explicitly selects purge (it also skips the prompt in an
+  interactive uninstall). `/UPDATE` skips cleanup so updater-driven updates do
+  not remove loaders.
+- **Invocation**: `nsExec::ExecToLog` runs
+  `"$INSTDIR\<main binary>.exe" --uninstall --retain --yes --log-temp` or
+  `--purge-aliases --yes`; helper output goes to the NSIS details log and has
+  no secrets. The exit code is checked.
+- **Missing helper / failure**: if the installed binary is missing, or the
+  helper exits non-zero (for example exit 6 for malformed markers, 13 for an
+  unreadable profile or write failure, 12 for SYSTEM context), the hook logs
+  the exit code and, in interactive mode, shows a warning listing residual
+  locations (`%LOCALAPPDATA%\alias-manager`, `aliases.db`, `generated\`,
+  `operation.journal`, shell profiles, and the kept `config.toml`/`backups\`/
+  target files). It never claims cleanup succeeded; the uninstaller continues
+  removing application files. Silent/passive installs use `DetailPrint` only
+  and do not show modal dialogs.
+- **Upgrade caveat**: Tauri's interactive NSIS upgrade/uninstall-before-install
+  flow launches the old uninstaller without `/UPDATE`, so the old hook's
+  retain/purge dialog can appear during an upgrade or reinstall. Choosing the
+  default Retain keeps data and removes the loader block; re-run Shell setup
+  (`aliasmgr doctor` or the GUI/TUI Shell panel) after the upgrade to restore
+  the loader. Updater-driven `/UPDATE` runs skip the hook.
+
+## MSI (WiX) integration
+
+Tauri's WiX config has no first-class custom-action or installer-UI hook; it
+supports `wix.fragmentPaths` and `wix.componentGroupRefs`.
+`crates/aliasmgr-gui/src-tauri/uninstall.wxs` is included that way (an empty
+`ComponentGroup` with id `AliasMgrUninstallActions` is referenced from Tauri's
+feature so `light.exe` does not drop the otherwise unreferenced fragment). It
+defines:
+
+- Public secure property `ALIASMGR_PURGE` with no default value. **Retain is
+  the default**; purge is selected with
+  `msiexec /x <path-to-AliasManager.msi> ALIASMGR_PURGE=1`.
+- Four immediate custom actions (`FileKey="Path"`, `Impersonate="yes"`,
+  `Return="ignore"`) scheduled `Before="RemoveFiles"` with conditions
+  `(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE`. Retain actions run when
+  `ALIASMGR_PURGE` is not `1`; purge actions run when it is `1`. They are
+  skipped during major upgrades and on install/repair.
+- Interactive UI levels (`UILevel >= 4`) add `--notify-on-failure`; silent and
+  basic UI levels omit it so automated uninstalls never block on a message box.
+  All invocations pass `--log-temp`.
+- Immediate actions in the client execute sequence run as the invoking user
+  with that user's environment (original profile/config root), not as the MSI
+  service's SYSTEM account. If the uninstall is run as SYSTEM the helper
+  refuses with exit 12; because `Return="ignore"` the uninstall still removes
+  application files. Interactive runs show the helper's residual warning;
+  silent/basic runs leave the failure recorded in the MSI log and
+  `%TEMP%\aliasmgr-uninstall.log` only.
+
+**Limitations (intentional, do not prompt on MSI):** Tauri's default WiX UI
+(`WixUI_InstallDir`) has no uninstall choice page, and inserting a custom
+dialog into its maintenance dialog sequence is not supported by the Tauri
+config surface. MSI therefore never prompts for retain/purge: retain is the
+default and purge requires the explicit property/command line above. The NSIS
+`setup.exe` is the interactive path. Tauri's MSI template is per-machine
+(`InstallScope="perMachine"`), while cleanup still targets the invoking user's
+config root/profiles; other accounts' data is not touched and must be cleaned
+from those accounts.
+
+## Package-manager boundary (deb/AppImage)
+
+Linux package-manager `postrm`/uninstall hooks remain non-interactive and do
+not guess whether aliases or generated files should be retained. They should
+direct the user to run `aliasmgr uninstall` (or the GUI/TUI uninstall flow)
+first; no GUI prompt is guaranteed from a package hook. The CLI contract for
+such a hook is `aliasmgr uninstall --retain --yes` /
+`aliasmgr uninstall --purge-aliases --yes` (plus `--config-dir` for the
+original user's root). Linux bundles do not include Windows installer hooks.
 
 ## Verification boundary
 
 Automated tests verify plan purity (no writes), retain vs purge, configured/
 default/fallback loader candidates, malformed and unreadable profile blockers,
-backups/config/targets kept, whitelist-only purge, idempotence, failure
-reports, shared profiles, CLI flags/exit codes, GUI DTO/render contracts and
-the TUI flow/render. Manual machine acceptance is still required for a user's
-real profile, symlinked RC/Profile files, package-manager hooks, and Windows
-installer behavior.
+explicit-home override isolation, backups/config/targets kept, whitelist-only
+purge, idempotence, failure reports, shared profiles, CLI flags/exit codes,
+GUI DTO/render contracts and the TUI flow/render. Installer-specific automated
+coverage:
+
+- `crates/aliasmgr-gui/src-tauri/src/headless_uninstall.rs` unit tests (argument
+  parsing, exit codes, retain/purge/blocker/runtime/log/no-secret/system-profile
+  guard) and `tests/headless_uninstall_cli.rs` spawning the real GUI binary
+  against temporary config roots/homes, including child-environment discovery.
+- `tests/installer_assets.rs` static contract tests pinning the NSIS hook and
+  WiX fragment wiring/invariants.
+- `scripts/verify-installer-uninstall.ps1` (PowerShell 5.1 and 7) exercising the
+  built helper against isolated temp roots/homes plus static hook checks and an
+  optional `makensis` compile-only syntax check.
+- Local build verification (Windows 11, 2026-12-16; tauri-cli 2.13.1 with
+  tauri 2.12.5, NSIS 3.13, WiX 3.14.1): `cargo tauri build --bundles nsis,msi`
+  produced both installers; the generated NSIS script includes
+  `installer-hooks.nsh` and inserts `NSIS_HOOK_PREUNINSTALL` before the main
+  binary is deleted, and `makensis` compiled it successfully. Decompiling the
+  built MSI (`dark.exe`) confirmed the secure `ALIASMGR_PURGE` property, all
+  four custom actions chained before `RemoveFiles`, and the
+  `REMOVE`/`UPGRADINGPRODUCTCODE`/`UILevel` conditions. Installers were never
+  executed on the developer machine; build outputs stay under untracked
+  `target/`.
+
+Manual VM acceptance is still required before claiming an installer artifact
+end-to-end verified: run the built NSIS `setup.exe` uninstall (retain default,
+purge, cancel on the confirmation page, missing/broken helper, malformed
+profile, upgrade) and MSI uninstall (per-machine default retain, purge via
+`ALIASMGR_PURGE=1`, elevated/same-user and SYSTEM contexts, failure warning),
+then confirm loader removal, DB/generated/journal/backup/config/target states
+and that a new Shell starts cleanly.

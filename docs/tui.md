@@ -295,8 +295,9 @@ preview`, `Esc cancel`; `y confirm uninstall (!)` / `y continue to purge (!)` /
 `y confirm purge (!)`, `n/Esc cancel`, `j/k scroll`; a busy note while
 running; result keys). The screen is localized in both `en` and `zh`, uses the
 same ASCII/`NO_COLOR` text markers as the rest of the TUI, and is tested at
-80x24 and 120x40. Installer/package-manager hooks remain out of scope here
-(R2.5); see `docs/uninstall.md`.
+80x24 and 120x40. Windows NSIS/MSI installer hooks (R2.5) call the same core
+uninstall through the installed GUI binary's headless `--uninstall` helper;
+they are outside the TUI; see `docs/uninstall.md`.
 
 ## Settings
 
@@ -634,7 +635,7 @@ remedy, and the finding disappears after it.
 
 ## Not implemented in the TUI (Phase 5 remainder)
 
-- Package-manager / installer uninstall hooks (MSI / setup.exe; R2.5).
+- Linux package-manager `postrm` integration (`deb`/`AppImage`; non-interactive guidance only; Windows NSIS/MSI hooks are implemented, see `docs/uninstall.md`).
 - Mouse and clipboard integration (deliberately out of scope).
 - Search-field selection beyond "all fields" (name/target/description/tags/
   shells/target type); tag filtering and sorting are available.

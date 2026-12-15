@@ -15,6 +15,7 @@ SQLite 是唯一事实来源，各 Shell 的生成脚本是可重建的派生文
 - 统一跨 Shell 导入/导出：同一份 JSON/TOML 文件（带 `format_version` 信封）可在 Bash、Zsh、PowerShell 5.1 和 PowerShell 7 之间迁移；敏感环境变量过滤，预览与确认分离
 - 保留/清除式卸载；从不删除用户引用的目标文件
 - 共享保留/清除式卸载（CLI/GUI/TUI）：先基于 core `uninstall` 生成只读计划（loader 目标与 present/missing/shared/unsafe/unreadable 状态、purge 白名单、保留的备份与 config、明确“目标文件永不删除”、警告与阻塞原因），确认后应用；purge 在 TUI 中还需要第二次显式确认；畸形/不可读 profile 直接阻止且不做部分破坏；目标 EXE/BAT/CMD/PY/PS1/SH/JAR、备份与 `config.toml` 永不删除；`aliasmgr uninstall --retain|--purge-aliases --yes` 显式提供非交互入口（CLI 默认仍为 retain，`--retain` 与 `--purge-aliases` 互斥）
+- Windows 安装器卸载集成（R2.5）：已安装 GUI 二进制提供无头 `--uninstall [--retain|--purge-aliases] [--yes] [--config-dir ...] [--user-profile ...] [--log ...]` helper（复用同一 core 卸载逻辑，不捆绑第二个 CLI sidecar；拒绝清理 SYSTEM/其他用户 `systemprofile` 上下文并将退出码/无敏感信息摘要写入安装器日志）。NSIS `setup.exe` 通过 `installerHooks` 的 `NSIS_HOOK_PREUNINSTALL` 在删除应用文件前交互提示（默认按钮 **保留数据**；选择清除时说明影响），静默/被动默认保留、`/ALIASMGR_PURGE=1` 显式清除、`/UPDATE` 跳过；helper 缺失或失败时显示退出码与残留位置并继续卸载。MSI 通过 WiX fragment 在 `RemoveFiles` 前以当前用户上下文执行：默认保留，`msiexec /x <msi> ALIASMGR_PURGE=1` 清除（Tauri WiX 无受支持自定义 UI 钩子，MSI 不弹选择框，详见 `docs/uninstall.md`）。`deb`/`AppImage` 的 `postrm` 仍仅提示先运行 `aliasmgr uninstall`；Windows 安装器真机/VM 端到端验收仍为待办
 - 统一终端 UI（`aliasmgr tui`）：列表/搜索/标签过滤/排序、创建/编辑/重命名/启用/禁用/删除、结构化参数编辑、生成预览、后台同步、Doctor、导入/导出与共享 `config.toml` 编辑；Bash/Zsh/PowerShell 5.1/PowerShell 7 共用一个 TUI
 - 保存即完成：`add`/`update`/`remove`/`rename`/`enable`/`disable` 成功后自动同步受影响的 Shell；`--no-sync` 关闭单次自动同步，`runtime.auto_sync = false` 全局关闭
 - 首次 Shell 集成：交互式 `aliasmgr doctor`、TUI 首次启动与 GUI 首次启动都检测四个 Shell、勾选启用、预览并安装 loader、执行同步并显示 reload 命令；TUI 后续启动只检查已启用 Shell 的失效并与一次性新 Shell 提示，正常时保持静默；非 TTY `doctor` 保留文本/JSON 输出
@@ -149,6 +150,8 @@ cargo build --release --manifest-path crates/aliasmgr-gui/src-tauri/Cargo.toml
 ```
 
 Windows 需要 WebView2 Runtime；Linux 需要 WebKitGTK 4.1 等原生依赖。GUI 的真实窗口、视觉与交互验收仍属预发布阶段，不在当前 CLI 发布门禁内。
+
+Windows 安装包构建（`cargo tauri build --bundles nsis,msi`）会通过 `crates/aliasmgr-gui/src-tauri/tauri.conf.json` 引入 `installer-hooks.nsh`（NSIS `installerHooks`）与 `uninstall.wxs`（WiX `fragmentPaths` + `componentGroupRefs`）。无头卸载 helper 与 hook 契约可用 `scripts/verify-installer-uninstall.ps1 -HelperPath <aliasmgr-gui.exe>`（PowerShell 5.1/7，隔离临时根目录，不运行安装器）验证；不得在开发机真实用户 profile 上运行安装器/卸载器。
 
 ## 命令
 

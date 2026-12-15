@@ -182,6 +182,27 @@ drift:
   can delete `aliases.db`/WAL cleanly; after retain it reopens the existing
   database, while after purge it keeps the placeholder on the result screen
   and creates a fresh empty database only when returning to Browse.
+- R2.5 installer integration reuses that same core plan/apply through the
+  installed GUI binary's headless `--uninstall` mode
+  (`crates/aliasmgr-gui/src-tauri/src/headless_uninstall.rs`, dispatched in
+  `main.rs` before Tauri starts; no CLI sidecar is bundled). The helper parses
+  `--uninstall [--retain|--purge-aliases] [--yes] [--config-dir PATH]
+  [--user-profile PATH] [--log PATH|--log-temp] [--notify-on-failure]`, emits
+  no-secret summary lines and stable exit codes (0/2/6/12/13/14), refuses
+  SYSTEM/other-user `systemprofile` contexts, and passes an explicit home into
+  `aliasmgr_core::uninstall::*_with_home` /
+  `integration::loader_candidates_with_home` instead of mutating process
+  environment variables. `tauri.conf.json` wires
+  `bundle.windows.nsis.installerHooks = "installer-hooks.nsh"` (NSIS
+  `NSIS_HOOK_PREUNINSTALL`: interactive Yes/No with default retain, silent/
+  passive default retain, `/ALIASMGR_PURGE=1`, `/UPDATE` skip, missing/failure
+  warnings with residual locations, `nsExec::ExecToLog`) and
+  `bundle.windows.wix.fragmentPaths = ["uninstall.wxs"]` +
+  `componentGroupRefs = ["AliasMgrUninstallActions"]` (WiX fragment with
+  secure property `ALIASMGR_PURGE`, four immediate `FileKey="Path"` custom
+  actions before `RemoveFiles`, uninstall-only/non-upgrade conditions,
+  `UILevel`-gated failure notification; no MSI UI prompt, default retain,
+  purge via `msiexec /x <msi> ALIASMGR_PURGE=1`). See `docs/uninstall.md`.
 - The interactive doctor previews every shell that will be applied and applies
   exactly that previewed set; a checked shell that still needs a path blocks
   the confirmation instead of being written un-previewed.
