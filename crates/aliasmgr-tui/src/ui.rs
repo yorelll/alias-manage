@@ -2055,7 +2055,11 @@ fn footer_groups(app: &App) -> Vec<Group> {
         Screen::Browse if app.filter.active => vec![key_group(
             100,
             vec![
-                hint(language, "type", Key::KeyTypeToSearch),
+                hint(
+                    language,
+                    Key::KeyTypeSearch.text(language),
+                    Key::KeyTypeToSearch,
+                ),
                 hint(language, "Up/Down", Key::KeyMove),
                 hint(language, "Enter", Key::KeyApply),
                 hint(language, "Esc", Key::KeyClear),
@@ -2225,7 +2229,11 @@ fn footer_groups(app: &App) -> Vec<Group> {
             ImportPhase::Input => vec![key_group(
                 100,
                 vec![
-                    hint(language, "type", Key::KeyAFilePath),
+                    hint(
+                        language,
+                        Key::KeyFilterInput.text(language),
+                        Key::KeyAFilePath,
+                    ),
                     hint(language, "Enter", Key::KeyEnterPreview),
                     hint(language, "Esc", Key::KeyCancel),
                 ],
@@ -2258,7 +2266,11 @@ fn footer_groups(app: &App) -> Vec<Group> {
             ExportPhase::Input => vec![key_group(
                 100,
                 vec![
-                    hint(language, "type", Key::KeyAFilePath),
+                    hint(
+                        language,
+                        Key::KeyFilterInput.text(language),
+                        Key::KeyAFilePath,
+                    ),
                     hint(language, "Enter", Key::KeyEnterExport),
                     hint(language, "Esc", Key::KeyCancel),
                 ],
@@ -5343,5 +5355,71 @@ mod tests {
         assert!(!zh.contains("CORE EN ACTION"), "{zh}");
         drop(app);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn filter_import_export_footers_use_localized_type_key_in_both_languages() {
+        // Chinese: the instruction "type ..." uses the localized key text
+        // ("输入"), never the hard-coded English key name.
+        let (root, mut app) = test_app_zh("type-key-zh");
+        seed(&app, "gs", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('/'));
+        let groups = footer_groups(&app);
+        assert_eq!(groups[0].hints[0].key, "输入");
+        assert_eq!(groups[0].hints[0].label, "搜索");
+        let filter_zh = render_string(&mut app, 80, 24);
+        assert!(filter_zh.contains("输入 搜索"), "{filter_zh}");
+        assert!(!filter_zh.contains("type "), "{filter_zh}");
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        press(&mut app, crossterm::event::KeyCode::Char('I'));
+        let import_groups = footer_groups(&app);
+        assert_eq!(import_groups[0].hints[0].key, "输入");
+        assert_eq!(import_groups[0].hints[0].label, "文件路径");
+        let import_zh = render_string(&mut app, 80, 24);
+        assert!(import_zh.contains("输入 文件路径"), "{import_zh}");
+        assert!(!import_zh.contains("type "), "{import_zh}");
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        press(&mut app, crossterm::event::KeyCode::Char('X'));
+        let export_groups = footer_groups(&app);
+        assert_eq!(export_groups[0].hints[0].key, "输入");
+        assert_eq!(export_groups[0].hints[0].label, "文件路径");
+        let export_zh = render_string(&mut app, 80, 24);
+        assert!(export_zh.contains("输入 文件路径"), "{export_zh}");
+        assert!(!export_zh.contains("type "), "{export_zh}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // English keeps the localized English key text ("type") with the same
+        // structure.
+        let (en_root, mut en_app) = test_app("type-key-en");
+        seed(&en_app, "gs", "tool");
+        en_app.reload();
+        press(&mut en_app, crossterm::event::KeyCode::Char('/'));
+        let groups = footer_groups(&en_app);
+        assert_eq!(groups[0].hints[0].key, "type");
+        assert_eq!(groups[0].hints[0].label, "to search");
+        let filter_en = render_string(&mut en_app, 80, 24);
+        assert!(filter_en.contains("type to search"), "{filter_en}");
+        press(&mut en_app, crossterm::event::KeyCode::Esc);
+
+        press(&mut en_app, crossterm::event::KeyCode::Char('I'));
+        let import_groups = footer_groups(&en_app);
+        assert_eq!(import_groups[0].hints[0].key, "type");
+        assert_eq!(import_groups[0].hints[0].label, "a file path");
+        let import_en = render_string(&mut en_app, 80, 24);
+        assert!(import_en.contains("type a file path"), "{import_en}");
+        press(&mut en_app, crossterm::event::KeyCode::Esc);
+
+        press(&mut en_app, crossterm::event::KeyCode::Char('X'));
+        let export_groups = footer_groups(&en_app);
+        assert_eq!(export_groups[0].hints[0].key, "type");
+        assert_eq!(export_groups[0].hints[0].label, "a file path");
+        let export_en = render_string(&mut en_app, 80, 24);
+        assert!(export_en.contains("type a file path"), "{export_en}");
+        drop(en_app);
+        let _ = std::fs::remove_dir_all(en_root);
     }
 }

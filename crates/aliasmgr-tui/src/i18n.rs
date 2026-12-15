@@ -424,7 +424,7 @@ text_keys! {
     KeySkipBack => ("skip/back", "跳过/返回"),
     KeyApply => ("apply", "应用"),
     KeyClear => ("clear", "清除"),
-    KeyTypeToSearch => ("to search", "输入以搜索"),
+    KeyTypeToSearch => ("to search", "搜索"),
     KeySearchSettings => ("settings", "设置"),
     KeyShellPanel => ("shell panel", "Shell 面板"),
     KeyOverwriteBack => ("back", "返回"),
