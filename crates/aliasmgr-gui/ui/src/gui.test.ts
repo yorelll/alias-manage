@@ -41,6 +41,7 @@ import {
   normalizeShells,
   normalizeShellValue,
   normalizeSyncRun,
+  normalizeUninstallPreview,
   orderedSeverities,
   overrideMetadataText,
   overrideSummary,
@@ -69,7 +70,10 @@ import {
   toggleShell,
   toStringList,
   uninstallErrorMessage,
+  uninstallIssueText,
+  uninstallLoaderStateLabel,
   uninstallOutcomeText,
+  uninstallRetainedDataFiles,
   uninstallRiskSummary,
   validateAliasDraft,
 } from "./lib.ts";
@@ -548,6 +552,61 @@ test("uninstall risk summaries distinguish retain and purge while protecting tar
   assert.ok(retainZh.kept.every((item) => /[一-鿿]/.test(item)));
 });
 
+test("uninstall preview normalization reports loader blocks, purge deletions, retained backups and blockers", () => {
+  const plan = normalizeUninstallPreview({
+    mode: "purge",
+    loaders: [
+      { shells: ["bash", "zsh"], target: "/home/u/.bashrc", state: "shared", willRemoveBlock: true, willBackup: true, backupDir: "/home/u/backups/rc" },
+      { shells: ["powershell7"], target: "/home/u/profile.ps1", state: "unsafe", willRemoveBlock: false, willBackup: false, backupDir: null },
+    ],
+    generatedFiles: ["/cfg/generated/bash.sh"],
+    database: "/cfg/aliases.db",
+    databaseExists: true,
+    journal: "/cfg/operation.journal",
+    journalExists: true,
+    purgeDeletions: ["/cfg/generated/bash.sh", "/cfg/aliases.db", "/cfg/operation.journal"],
+    retainedBackups: ["/cfg/backups/db"],
+    configFile: "/cfg/config.toml",
+    configExists: true,
+    configRetained: true,
+    backupKeep: 10,
+    targetFilesNeverDeleted: true,
+    warnings: [{ code: "loader_shared_path", shell: "bash, zsh", path: "/home/u/.bashrc", detail: "shared" }],
+    blockers: [{ code: "loader_unsafe", shell: "powershell7", path: "/home/u/profile.ps1", detail: "bad markers" }],
+    canApply: false,
+  });
+  assert.equal(plan.mode, "purge");
+  assert.equal(plan.loaders.length, 2);
+  assert.equal(plan.loaders[0].willBackup, true);
+  assert.equal(plan.purgeDeletions.length, 3);
+  assert.deepEqual(plan.retainedBackups, ["/cfg/backups/db"]);
+  assert.equal(plan.targetFilesNeverDeleted, true);
+  assert.equal(plan.canApply, false);
+  assert.equal(plan.blockers[0].code, "loader_unsafe");
+  assert.equal(plan.warnings[0].code, "loader_shared_path");
+
+  const fallback = normalizeUninstallPreview(null);
+  assert.equal(fallback.mode, "retain");
+  assert.deepEqual(fallback.loaders, []);
+  assert.equal(fallback.canApply, true);
+  assert.equal(fallback.configRetained, true);
+  assert.equal(fallback.targetFilesNeverDeleted, true);
+
+  const retain = normalizeUninstallPreview({ mode: "retain", generatedFiles: ["/cfg/generated/bash.sh"], database: "/cfg/aliases.db", databaseExists: true, journal: "/cfg/operation.journal", journalExists: false });
+  assert.deepEqual(uninstallRetainedDataFiles(retain), ["/cfg/generated/bash.sh", "/cfg/aliases.db"]);
+
+  assert.equal(uninstallLoaderStateLabel("missing", "en"), "no managed block");
+  assert.equal(uninstallLoaderStateLabel("present", "zh"), "将移除受管区块");
+  assert.equal(uninstallLoaderStateLabel("shared", "en"), "shared profile — managed block will be removed once");
+  assert.equal(uninstallLoaderStateLabel("unsafe", "zh"), "已阻止：标记格式错误");
+  assert.equal(uninstallLoaderStateLabel("unreadable", "en"), "blocked: profile unreadable");
+  assert.match(uninstallIssueText({ code: "loader_unsafe", shell: "bash", path: "/p", detail: "" }, "en"), /Unsafe markers/);
+  assert.match(uninstallIssueText({ code: "loader_unreadable", shell: null, path: "/p", detail: "bad utf8" }, "en"), /cannot be read/);
+  assert.match(uninstallIssueText({ code: "loader_shared_path", shell: "bash, zsh", path: "/p", detail: "" }, "zh"), /共享配置文件/);
+  assert.match(uninstallIssueText({ code: "config_invalid", shell: null, path: "/cfg/config.toml", detail: "parse" }, "en"), /config.toml/);
+  assert.match(uninstallIssueText({ code: "other", shell: null, path: null, detail: "detail" }, "en"), /other: detail/);
+});
+
 test("uninstall outcome copy is localized for both modes and languages", () => {
   assert.match(uninstallOutcomeText(false, "en"), /loader block and shims/);
   assert.match(uninstallOutcomeText(false, "en"), /keeping the alias database/);
@@ -649,6 +708,15 @@ test("UninstallPanel requires review then confirmation for both modes", async ()
     assert.ok(uninstall.includes(fragment), `uninstall panel is missing ${fragment}`);
   }
   assert.equal(/resultItems|previewItems/.test(uninstall), false);
+  for (const fragment of [
+    "normalizeUninstallPreview", "uninstall.impactTitle", "uninstall.blockers", "uninstall.warnings",
+    "uninstall.loaders", "uninstall.loader.line", "uninstall.purgeDeletions", "uninstall.retainedData",
+    "uninstall.retainedBackups", "uninstall.retainedConfig", "uninstall.targetsNeverDeleted",
+    "uninstall.blockedConfirm", "uninstallIssueText", "uninstallLoaderStateLabel", "uninstallRetainedDataFiles",
+    "impact.canApply", "disabled={busy || !impact || !impact.canApply}",
+  ]) {
+    assert.ok(uninstall.includes(fragment), `uninstall panel is missing ${fragment}`);
+  }
 });
 
 test("GeneratedFilePanel offers shell selection, preview, reload command, and copy buttons", async () => {

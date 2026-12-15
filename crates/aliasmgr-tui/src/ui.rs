@@ -177,6 +177,9 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         Screen::Import(state) => render_import(frame, body, app, state),
         Screen::Export(state) => render_export(frame, body, app, state),
         Screen::Settings(state) => render_settings(frame, body, app, state),
+        Screen::Uninstall(state) => {
+            crate::uninstall_ui::render_in(frame, body, state, app.theme);
+        }
         Screen::ShellSetup(state) => {
             crate::shell_setup_ui::render_in(frame, body, state, app.theme);
         }
@@ -230,6 +233,7 @@ fn screen_label(app: &App) -> &'static str {
         Screen::Import(_) => Key::ScreenImport,
         Screen::Export(_) => Key::ScreenExport,
         Screen::Settings(_) => Key::ScreenSettings,
+        Screen::Uninstall(_) => Key::ScreenUninstall,
         Screen::ShellSetup(_) => Key::ScreenShellIntegration,
     };
     app.lang.text(key)
@@ -255,6 +259,7 @@ fn focus_label(app: &App) -> String {
         Screen::BulkResult(_) => tr!(language, Key::FocusBulkResult).to_string(),
         Screen::Import(_) => tr!(language, Key::FocusImport).to_string(),
         Screen::Export(_) => tr!(language, Key::FocusExport).to_string(),
+        Screen::Uninstall(_) => tr!(language, Key::FocusUninstall).to_string(),
         Screen::Settings(settings) => tr!(
             language,
             Key::FocusSettingsField,
@@ -2269,6 +2274,7 @@ fn footer_groups(app: &App) -> Vec<Group> {
                     hint(language, "I", Key::KeyImport),
                     hint(language, "X", Key::KeyExport),
                     hint(language, "S", Key::KeySettings),
+                    hint(language, "U", Key::KeyUninstall),
                     hint(language, "L", Key::KeyLanguage),
                     hint(language, "R", Key::KeyRefresh),
                     hint(language, "v", Key::KeySelectMode),
@@ -2483,6 +2489,7 @@ fn footer_groups(app: &App) -> Vec<Group> {
                 key_group(95, vec![hint(language, "Esc", Key::KeyBack)]),
             ],
         },
+        Screen::Uninstall(state) => crate::uninstall_ui::key_groups(state, language),
         Screen::Settings(_) => vec![
             key_group(
                 100,
@@ -4766,7 +4773,7 @@ mod tests {
         assert_eq!(keys(&groups[1]), vec!["n", "e", "r", "Space", "d"]);
         assert!(groups[1].hints.last().unwrap().destructive);
         assert_eq!(keys(&groups[2]), vec!["s", "p", "D"]);
-        assert_eq!(keys(&groups[3]), vec!["I", "X", "S", "L", "R", "v"]);
+        assert_eq!(keys(&groups[3]), vec!["I", "X", "S", "U", "L", "R", "v"]);
         assert_eq!(keys(&groups[4]), vec!["?", "q"]);
 
         // 120 columns keeps every group; labels use `·` inside a group and
@@ -4789,6 +4796,7 @@ mod tests {
             "I import",
             "X export",
             "S settings",
+            "U uninstall",
             "R refresh",
             "? help",
             "L lang",
@@ -4831,7 +4839,14 @@ mod tests {
                 "essential token {token} must stay visible at 80x24: {narrow_text}"
             );
         }
-        for token in ["I import", "X export", "S settings", "L lang", "R refresh"] {
+        for token in [
+            "I import",
+            "X export",
+            "S settings",
+            "U uninstall",
+            "L lang",
+            "R refresh",
+        ] {
             assert!(
                 !narrow_text.contains(token),
                 "config group must be dropped whole, found {token}: {narrow_text}"
@@ -4859,7 +4874,7 @@ mod tests {
         seed(&zh_app, "gs", "tool");
         zh_app.reload();
         let zh_groups = footer_groups(&zh_app);
-        assert_eq!(keys(&zh_groups[3]), vec!["I", "X", "S", "L", "R", "v"]);
+        assert_eq!(keys(&zh_groups[3]), vec!["I", "X", "S", "U", "L", "R", "v"]);
         assert_eq!(keys(&zh_groups[4]), vec!["?", "q"]);
         let zh_narrow = keybar::render_groups(Theme::mono(), &zh_groups, 80, 2);
         assert!(zh_narrow.len() <= 2, "{:?}", keybar::plain_text(&zh_narrow));
@@ -6137,6 +6152,202 @@ mod tests {
             assert!(!rendered.contains(old), "english leak {old}: {rendered}");
         }
         drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    fn press_key(app: &mut App, code: crossterm::event::KeyCode) {
+        app.handle_key(crossterm::event::KeyEvent::new(
+            code,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+    }
+
+    #[test]
+    fn uninstall_screen_renders_plan_confirm_blockers_and_result_en_zh_ascii() {
+        let (root, mut app) = test_app("uninstall-render");
+        let profile = root.join("bashrc");
+        std::fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
+        std::fs::write(root.join("aliases.db"), "db\n").unwrap();
+        std::fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
+        std::fs::create_dir_all(root.join("backups/rc")).unwrap();
+        std::fs::write(root.join("backups/rc/old.bak"), "old\n").unwrap();
+        let target = root.join("target.py");
+        std::fs::write(&target, "print(1)\n").unwrap();
+
+        press_key(&mut app, crossterm::event::KeyCode::Char('U'));
+        assert!(matches!(app.screen, Screen::Uninstall(_)));
+        let en = render_string(&mut app, 120, 40);
+        for token in [
+            "Uninstall — choose mode",
+            "Mode: ",
+            "[x] Retain (default)",
+            "[ ] Purge",
+            "Loader blocks:",
+            "will be removed",
+            "Retained data files (3):",
+            "aliases.db",
+            "Retained backups:",
+            "Retained config:",
+            "config.toml",
+            "Referenced target files are never deleted or modified.",
+            "r retain",
+            "p purge",
+            "Enter preview",
+            "Esc cancel",
+            "focus: uninstall",
+        ] {
+            assert!(en.contains(token), "missing `{token}` in:\n{en}");
+        }
+        assert!(en.contains(&profile.display().to_string()), "{en}");
+
+        // 80x24 stays readable and keeps the essential key bar visible.
+        let narrow = render_string(&mut app, 80, 24);
+        assert!(narrow.contains("Uninstall — choose mode"), "{narrow}");
+        assert!(narrow.contains("r retain"), "{narrow}");
+        assert!(narrow.contains("p purge"), "{narrow}");
+        assert!(narrow.contains("Esc cancel"), "{narrow}");
+
+        // Purge preview lists the exact deletions and still protects targets.
+        press_key(&mut app, crossterm::event::KeyCode::Char('p'));
+        let purge = render_string(&mut app, 120, 40);
+        assert!(purge.contains("[ ] Retain (default)"), "{purge}");
+        assert!(purge.contains("[x] Purge"), "{purge}");
+        assert!(purge.contains("Files deleted by purge ("), "{purge}");
+        assert!(purge.contains("aliases.db"), "{purge}");
+        assert!(purge.contains("operation.journal"), "{purge}");
+        assert!(
+            purge.contains("Referenced target files are never deleted"),
+            "{purge}"
+        );
+
+        press_key(&mut app, crossterm::event::KeyCode::Enter);
+        let confirm = render_string(&mut app, 120, 40);
+        assert!(confirm.contains("Uninstall — confirm"), "{confirm}");
+        assert!(
+            confirm.contains("Press y to review the final purge confirmation"),
+            "{confirm}"
+        );
+        assert!(confirm.contains("y continue to purge (!)"), "{confirm}");
+        press_key(&mut app, crossterm::event::KeyCode::Char('y'));
+        let final_confirm = render_string(&mut app, 120, 40);
+        assert!(
+            final_confirm.contains("Uninstall — final purge confirmation"),
+            "{final_confirm}"
+        );
+        assert!(
+            final_confirm.contains("Final confirmation (!): purge permanently deletes"),
+            "{final_confirm}"
+        );
+        assert!(
+            final_confirm.contains("y confirm purge (!)"),
+            "{final_confirm}"
+        );
+        assert!(final_confirm.contains("n/Esc cancel"), "{final_confirm}");
+
+        // ASCII + NO_COLOR keeps all meaning through text and `+ - |` borders.
+        app.theme = Theme::ascii_only();
+        let ascii = render_string(&mut app, 80, 24);
+        for glyph in ["+", "-", "|"] {
+            assert!(ascii.contains(glyph), "missing {glyph}: {ascii}");
+        }
+        for unicode in ["╭", "╮", "╰", "╯", "│", "─", "┌", "┐", "└", "┘"] {
+            assert!(!ascii.contains(unicode), "unicode {unicode}: {ascii}");
+        }
+        assert!(ascii.contains("confirm purge (!)"), "{ascii}");
+
+        // Blocked profiles render the reason and refuse to advance.
+        app.theme = Theme::color();
+        app.screen = Screen::Browse;
+        let malformed = format!(
+            "before\n{}\nuser middle\n{}\nafter\n",
+            aliasmgr_core::shells::common::END_MARKER,
+            aliasmgr_core::shells::common::START_MARKER
+        );
+        std::fs::write(&profile, &malformed).unwrap();
+        press_key(&mut app, crossterm::event::KeyCode::Char('U'));
+        let blocked = render_string(&mut app, 120, 40);
+        assert!(
+            blocked.contains("Blocked — resolve these before uninstalling"),
+            "{blocked}"
+        );
+        assert!(
+            blocked.contains("unpaired, duplicated or out-of-order"),
+            "{blocked}"
+        );
+        assert!(blocked.contains("blocked: malformed markers"), "{blocked}");
+        press_key(&mut app, crossterm::event::KeyCode::Enter);
+        let refused = render_string(&mut app, 120, 40);
+        assert!(refused.contains("Uninstall is blocked"), "{refused}");
+        assert!(matches!(
+            &app.screen,
+            Screen::Uninstall(state) if state.phase == crate::uninstall_ui::UninstallPhase::Choose
+        ));
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), malformed);
+
+        // Result screen reports removed/retained files and the purge note.
+        let mut result_state =
+            crate::uninstall_ui::UninstallState::new(&root, crate::i18n::Language::En);
+        let mut report = aliasmgr_core::uninstall::UninstallReport {
+            mode: aliasmgr_core::uninstall::UninstallMode::Purge,
+            loader_removed: true,
+            ..Default::default()
+        };
+        report.removed_loader_blocks.push(profile.clone());
+        report.removed_files.push(root.join("aliases.db"));
+        report
+            .errors
+            .push(aliasmgr_core::uninstall::UninstallIssue {
+                code: "purge_remove_failed".into(),
+                shell: None,
+                path: Some(root.join("generated/bash.sh")),
+                detail: "busy".into(),
+            });
+        result_state.on_result(report);
+        app.screen = Screen::Uninstall(Box::new(result_state));
+        let result = render_string(&mut app, 120, 40);
+        for token in [
+            "Uninstall — result",
+            "Uninstall completed with 1 error(s).",
+            "Removed loader blocks (1):",
+            "Deleted files (1):",
+            "Errors (1):",
+            "purge_remove_failed",
+            "Target files, config.toml and backups were not deleted.",
+            "returning to Browse creates a fresh empty database",
+            "Enter/Esc = back to Browse, q = quit",
+        ] {
+            assert!(result.contains(token), "missing `{token}` in:\n{result}");
+        }
+
+        // Chinese pack localizes the screen, warnings, hints and key bar.
+        let (zh_root, mut zh_app) = test_app_zh("uninstall-render-zh");
+        std::fs::write(zh_root.join("generated/bash.sh"), "generated\n").unwrap();
+        press_key(&mut zh_app, crossterm::event::KeyCode::Char('U'));
+        let zh = render_string(&mut zh_app, 120, 40);
+        for token in [
+            "卸载 — 选择模式",
+            "模式：",
+            "保留（默认）",
+            "清除",
+            "加载器区块：",
+            "将移除受管区块",
+            "保留的数据文件",
+            "保留的备份：",
+            "保留的配置：",
+            "被引用的目标文件绝不会被删除或修改。",
+            "r 保留",
+            "p 清除",
+            "Enter 预览",
+            "Esc 取消",
+        ] {
+            assert!(zh.contains(token), "zh missing `{token}` in:\n{zh}");
+        }
+        let zh_narrow = render_string(&mut zh_app, 80, 24);
+        assert!(zh_narrow.contains("r 保留"), "{zh_narrow}");
+        assert!(zh_narrow.contains("Esc 取消"), "{zh_narrow}");
+        drop(app);
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(zh_root);
     }
 }

@@ -81,6 +81,7 @@ compiled in and exits with code 1. No ratatui/crossterm code is linked.
 | `I` | import aliases from JSON/TOML |
 | `X` | export all aliases to JSON/TOML |
 | `S` | edit shared `config.toml` settings |
+| `U` | uninstall: choose retain (default) / purge, review the read-only impact preview, confirm |
 | `L` | toggle interface language (en/zh), repaint, and persist the shared mode |
 | `?` | help |
 | `q` / `Ctrl+C` | quit |
@@ -239,6 +240,59 @@ the existing background job worker; preview and export never hold the sync
 lock. Missing files, invalid JSON/TOML, unsupported `format_version`, missing
 parent directories and permission errors are reported as actionable status
 messages.
+
+## Uninstall
+
+`U` in Browse opens the shared retain/purge uninstall flow (`aliasmgr-core::uninstall`
+plan/apply; the TUI does not implement its own marker, path, backup or purge
+logic). `U` is only a Browse shortcut: while the editor, search field or any
+other text input is active it is typed as text.
+
+1. **Choose mode** (`Retain (default)` is preselected): `r` selects retain, `p`
+   selects purge, `Left/Right`/`Tab`/`Space` toggle, `Enter` continues and
+   `Esc` cancels back to Browse. The screen already shows the read-only impact
+   preview for the selected mode: every resolved loader target with its state
+   (`missing` / `present` / `shared` / `unsafe` / `unreadable`), whether a
+   backup will be created before rewriting (`<profile parent>/backups/rc`,
+   effective keep `backups.rc_keep.max(1)`), the managed data files retained
+   (retain) or listed for deletion (purge: generated files, `aliases.db`,
+   `operation.journal`), retained config-root backup directories and
+   `config.toml`, and the explicit statement that referenced target files are
+   never deleted or modified. Shared profiles are allowed with a warning; one
+   managed block is removed for every shell using the file.
+2. **Confirm**: the same preview is shown with an explicit prompt. Retain
+   starts on `y`/`Enter`; purge's first `y` only advances to a **second final
+   confirmation** screen and purge starts only on a second `y` (`Enter` does
+   nothing on that step). `n`/`Esc` cancels without writing. `j`/`k`,
+   `PgUp`/`PgDn`, `Home` scroll the preview.
+3. **Blocked**: an unpaired, duplicated or out-of-order marker
+   (`loader_unsafe`), unreadable profile (`loader_unreadable`/`loader_permission`/
+   `loader_io`) or an invalid/unreadable configuration is rendered with its
+   reason. `Enter`/`y` refuse and no loader block, backup, database or file is
+   touched; fix the profile by hand (or run `aliasmgr doctor`) first.
+4. **Running**: the confirmed uninstall runs on the existing background `Jobs`
+   worker under the same one-job-at-a-time rule (a busy job refuses to start
+   with a visible error). The TUI releases its SQLite handle before the worker
+   starts (replacing it with an in-memory placeholder) so purge can remove
+   `aliases.db` and its WAL on every platform and close/checkpoint cleanly; the
+   UI keeps repainting while the job runs.
+5. **Result**: reports removed loader blocks, conditional backups created,
+   deleted files (purge) or retained files (retain), runtime errors (for
+   example a profile that changed to malformed markers after planning) with
+   paths, and that targets/config/backups were not deleted. `Esc`/`Enter`
+   returns to Browse and refreshes state; `q` quits. Reload/restart is never
+   automatic. After a successful purge, quitting from the result screen leaves
+   the configuration root purged; returning to Browse creates a fresh empty
+   `aliases.db` so the interactive session stays usable (the status line says
+   so).
+
+The footer shows the current phase's keys (`r retain`, `p purge`, `Enter
+preview`, `Esc cancel`; `y confirm uninstall (!)` / `y continue to purge (!)` /
+`y confirm purge (!)`, `n/Esc cancel`, `j/k scroll`; a busy note while
+running; result keys). The screen is localized in both `en` and `zh`, uses the
+same ASCII/`NO_COLOR` text markers as the rest of the TUI, and is tested at
+80x24 and 120x40. Installer/package-manager hooks remain out of scope here
+(R2.5); see `docs/uninstall.md`.
 
 ## Settings
 
@@ -419,7 +473,7 @@ vice versa.
 - The footer is a grouped key bar: navigation (`Up/Down`, `Enter`, `/`),
   edit/actions (`n` new, `e` edit, `r` rename, `Space` on/off, `d` delete),
   sync/view (`s` sync, `p` preview, `D` doctor), configuration (`I` import,
-  `X` export, `S` settings, `L` lang, `R` refresh) and help/quit (`?` help,
+  `X` export, `S` settings, `U` uninstall, `L` lang, `R` refresh) and help/quit (`?` help,
   `q` quit). Shortcuts render in the primary accent + bold and labels in a
   neutral/dim style, so they remain distinguishable without colour. A dim `│`
   separates groups only; hints inside a group use `·` (or spaces), never a
@@ -576,7 +630,7 @@ remedy, and the finding disappears after it.
 
 ## Not implemented in the TUI (Phase 5 remainder)
 
-- `uninstall` (retain/purge).
+- Package-manager / installer uninstall hooks (MSI / setup.exe; R2.5).
 - Mouse and clipboard integration (deliberately out of scope).
 - Search-field selection beyond "all fields" (name/target/description/tags/
   shells/target type); tag filtering and sorting are available.

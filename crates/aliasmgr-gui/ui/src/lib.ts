@@ -1831,6 +1831,131 @@ export interface UninstallRiskSummary {
   protected: string[];
 }
 
+export interface UninstallLoaderTarget {
+  shells: string[];
+  target: string;
+  /** missing | present | shared | unsafe | unreadable */
+  state: string;
+  willRemoveBlock: boolean;
+  willBackup: boolean;
+  backupDir: string | null;
+}
+
+export interface UninstallIssue {
+  code: string;
+  shell: string | null;
+  path: string | null;
+  detail: string;
+}
+
+export interface UninstallPreview {
+  mode: string;
+  loaders: UninstallLoaderTarget[];
+  generatedFiles: string[];
+  database: string;
+  databaseExists: boolean;
+  journal: string;
+  journalExists: boolean;
+  purgeDeletions: string[];
+  retainedBackups: string[];
+  configFile: string;
+  configExists: boolean;
+  configRetained: boolean;
+  backupKeep: number;
+  targetFilesNeverDeleted: boolean;
+  warnings: UninstallIssue[];
+  blockers: UninstallIssue[];
+  canApply: boolean;
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function normalizeUninstallIssue(value: unknown): UninstallIssue {
+  const source = isRecord(value) ? value : {};
+  return {
+    code: typeof source.code === "string" ? source.code : "",
+    shell: typeof source.shell === "string" ? source.shell : null,
+    path: typeof source.path === "string" ? source.path : null,
+    detail: typeof source.detail === "string" ? source.detail : "",
+  };
+}
+
+/** Defensive normalization of the backend uninstall plan DTO. */
+export function normalizeUninstallPreview(value: unknown): UninstallPreview {
+  const source = isRecord(value) ? value : {};
+  const loaders = Array.isArray(source.loaders)
+    ? source.loaders.map((item) => {
+        const loader = isRecord(item) ? item : {};
+        return {
+          shells: stringList(loader.shells),
+          target: typeof loader.target === "string" ? loader.target : "",
+          state: typeof loader.state === "string" ? loader.state : "missing",
+          willRemoveBlock: Boolean(loader.willRemoveBlock),
+          willBackup: Boolean(loader.willBackup),
+          backupDir: typeof loader.backupDir === "string" ? loader.backupDir : null,
+        };
+      })
+    : [];
+  return {
+    mode: typeof source.mode === "string" ? source.mode : "retain",
+    loaders,
+    generatedFiles: stringList(source.generatedFiles),
+    database: typeof source.database === "string" ? source.database : "",
+    databaseExists: Boolean(source.databaseExists),
+    journal: typeof source.journal === "string" ? source.journal : "",
+    journalExists: Boolean(source.journalExists),
+    purgeDeletions: stringList(source.purgeDeletions),
+    retainedBackups: stringList(source.retainedBackups),
+    configFile: typeof source.configFile === "string" ? source.configFile : "",
+    configExists: Boolean(source.configExists),
+    configRetained: source.configRetained !== false,
+    backupKeep: typeof source.backupKeep === "number" ? source.backupKeep : 1,
+    targetFilesNeverDeleted: source.targetFilesNeverDeleted !== false,
+    warnings: Array.isArray(source.warnings) ? source.warnings.map(normalizeUninstallIssue) : [],
+    blockers: Array.isArray(source.blockers) ? source.blockers.map(normalizeUninstallIssue) : [],
+    canApply: source.canApply !== false,
+  };
+}
+
+export function uninstallLoaderStateLabel(state: string, language: Language = DEFAULT_LANGUAGE): string {
+  switch (state) {
+    case "missing": return t(language, "uninstall.loader.state.missing");
+    case "present": return t(language, "uninstall.loader.state.present");
+    case "shared": return t(language, "uninstall.loader.state.shared");
+    case "unsafe": return t(language, "uninstall.loader.state.unsafe");
+    case "unreadable": return t(language, "uninstall.loader.state.unreadable");
+    default: return state;
+  }
+}
+
+export function uninstallIssueText(issue: UninstallIssue, language: Language = DEFAULT_LANGUAGE): string {
+  const shells = issue.shell ?? "";
+  const path = issue.path ?? "";
+  switch (issue.code) {
+    case "loader_shared_path":
+      return t(language, "uninstall.issue.shared", { shells, path });
+    case "loader_unsafe":
+      return t(language, "uninstall.issue.unsafe", { shells, path });
+    case "loader_unreadable":
+    case "loader_permission":
+    case "loader_io":
+      return t(language, "uninstall.issue.unreadable", { path, detail: issue.detail });
+    case "config_invalid":
+      return t(language, "uninstall.issue.config", { detail: issue.detail });
+    default:
+      return t(language, "uninstall.issue.generic", { code: issue.code, detail: issue.detail });
+  }
+}
+
+export function uninstallRetainedDataFiles(plan: UninstallPreview): string[] {
+  const files = [...plan.generatedFiles];
+  if (plan.databaseExists) files.push(plan.database);
+  if (plan.journalExists) files.push(plan.journal);
+  return files;
+}
+
 export function uninstallRiskSummary(purge: boolean, language: Language = DEFAULT_LANGUAGE): UninstallRiskSummary {
   const protectedNotice = t(language, "uninstall.risk.protected");
   const database = t(language, "uninstall.risk.database");
@@ -1843,7 +1968,7 @@ export function uninstallRiskSummary(purge: boolean, language: Language = DEFAUL
         database,
         generated,
         loader,
-        t(language, "uninstall.risk.shims"),
+        t(language, "uninstall.risk.journal"),
       ],
       protected: [protectedNotice],
     };
@@ -1854,10 +1979,7 @@ export function uninstallRiskSummary(purge: boolean, language: Language = DEFAUL
       generated,
       t(language, "uninstall.risk.targetsAndProfile"),
     ],
-    removed: [
-      loader,
-      t(language, "uninstall.risk.shimsPath"),
-    ],
+    removed: [loader],
     protected: [protectedNotice],
   };
 }

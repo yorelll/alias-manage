@@ -117,6 +117,8 @@ $CliEnv = @{
     ALIASMGR_CONFIG_DIR = $TempConfig
     LOCALAPPDATA        = $TempLocalApp
     APPDATA             = $TempAppData
+    HOME                = $TempProfile
+    USERPROFILE         = $TempProfile
 }
 
 function Invoke-Cli {
@@ -144,6 +146,8 @@ function Invoke-CliWithConfig {
         ALIASMGR_CONFIG_DIR = $ConfigDir
         LOCALAPPDATA        = $TempLocalApp
         APPDATA             = $TempAppData
+        HOME                = $TempProfile
+        USERPROFILE         = $TempProfile
     }
     foreach ($key in $overrides.Keys) {
         $savedEnv[$key] = [System.Environment]::GetEnvironmentVariable($key)
@@ -175,6 +179,12 @@ Write-Log ("ExecutionPolicy scopes: " + $PolicyReport)
 
 # Report LanguageMode
 Write-Log ("LanguageMode: " + $ExecutionContext.SessionState.LanguageMode)
+
+# R2.0 strict add/update preflight requires the target shell to be enabled and
+# its loader installed. Install Bash into the isolated temp HOME/config (never
+# the real profile) before the CRUD checks, mirroring verify-cli-linux.sh.
+$SetupOut = Invoke-Cli @("shell", "install", "bash")
+Write-Log ("[setup] shell install bash (isolated HOME/config): " + $SetupOut)
 
 # ─── test cases ───────────────────────────────────────────────────
 
@@ -290,13 +300,9 @@ try {
         # Import to a separate config
         $ImportConfig = Join-Path $TempRoot "import-config"
         New-Item -ItemType Directory -Path $ImportConfig -Force | Out-Null
-        $savedConfig = [System.Environment]::GetEnvironmentVariable("ALIASMGR_CONFIG_DIR")
-        [System.Environment]::SetEnvironmentVariable("ALIASMGR_CONFIG_DIR", $ImportConfig)
-        try {
-            $ImportOut = & $ArtifactPath import $ExportFile 2>&1 | Out-String
-        } finally {
-            [System.Environment]::SetEnvironmentVariable("ALIASMGR_CONFIG_DIR", $savedConfig)
-        }
+        # Use the isolated HOME/USERPROFILE/config env helper (never real profiles).
+        $ImportResult = Invoke-CliWithConfig -ConfigDir $ImportConfig -Arguments @("import", $ExportFile)
+        $ImportOut = $ImportResult.Output
         if ($ImportOut -match "imported") {
             Record-Result "W-007" "JSON/TOML import" "PASS" `
                 "export then import succeeds; import reports counts" `
@@ -330,9 +336,12 @@ try {
     $RetainRcBody = "user line`n# >>> Alias Manager >>>`n# managed block`n# <<< Alias Manager <<<`n"
     Set-Content -Path $RetainRc -Value $RetainRcBody -Encoding UTF8
 
+    # R2.0 preflight: prepare the isolated Bash loader for each config root.
+    # shell install writes only under the isolated TempProfile HOME.
+    $RetainSetup = Invoke-CliWithConfig -ConfigDir $RetainConfig -Arguments @("shell", "install", "bash")
     $RetainAdd = Invoke-CliWithConfig -ConfigDir $RetainConfig -Arguments @("add", "retain-test", "--exec", $RetainTarget, "--shell", "bash")
     $RetainSync = Invoke-CliWithConfig -ConfigDir $RetainConfig -Arguments @("sync")
-    $RetainUninstall = Invoke-CliWithConfig -ConfigDir $RetainConfig -Arguments @("uninstall")
+    $RetainUninstall = Invoke-CliWithConfig -ConfigDir $RetainConfig -Arguments @("uninstall", "--retain", "--yes")
 
     $RetainDbKept = Test-Path (Join-Path $RetainConfig "aliases.db")
     $RetainGeneratedKept = Test-Path (Join-Path $RetainConfig "generated/bash.sh")
@@ -340,7 +349,7 @@ try {
     $RetainRcAfter = if (Test-Path $RetainRc) { Get-Content -Path $RetainRc -Raw } else { "" }
     $RetainLoaderRemoved = ($RetainRcAfter -notmatch ([regex]::Escape("# >>> Alias Manager >>>")))
     $RetainUserContentKept = ($RetainRcAfter -match "user line")
-    $RetainOk = ($RetainAdd.ExitCode -eq 0) -and ($RetainSync.ExitCode -eq 0) -and
+    $RetainOk = ($RetainSetup.ExitCode -eq 0) -and ($RetainAdd.ExitCode -eq 0) -and ($RetainSync.ExitCode -eq 0) -and
         ($RetainUninstall.ExitCode -eq 0) -and $RetainDbKept -and $RetainGeneratedKept -and
         $RetainTargetKept -and $RetainLoaderRemoved -and $RetainUserContentKept
 
@@ -349,6 +358,7 @@ try {
     $PurgeTarget = Join-Path $TempTargets "uninstall-purge-target.sh"
     Set-Content -Path $PurgeTarget -Value "#!/bin/sh`necho purge`n" -Encoding ASCII
 
+    $PurgeSetup = Invoke-CliWithConfig -ConfigDir $PurgeConfig -Arguments @("shell", "install", "bash")
     $PurgeAdd = Invoke-CliWithConfig -ConfigDir $PurgeConfig -Arguments @("add", "purge-test", "--exec", $PurgeTarget, "--shell", "bash")
     $PurgeSync = Invoke-CliWithConfig -ConfigDir $PurgeConfig -Arguments @("sync")
     $PurgeUninstall = Invoke-CliWithConfig -ConfigDir $PurgeConfig -Arguments @("uninstall", "--purge-aliases", "--yes")
@@ -356,11 +366,11 @@ try {
     $PurgeDbRemoved = -not (Test-Path (Join-Path $PurgeConfig "aliases.db"))
     $PurgeGeneratedRemoved = -not (Test-Path (Join-Path $PurgeConfig "generated/bash.sh"))
     $PurgeTargetKept = Test-Path $PurgeTarget
-    $PurgeOk = ($PurgeAdd.ExitCode -eq 0) -and ($PurgeSync.ExitCode -eq 0) -and
+    $PurgeOk = ($PurgeSetup.ExitCode -eq 0) -and ($PurgeAdd.ExitCode -eq 0) -and ($PurgeSync.ExitCode -eq 0) -and
         ($PurgeUninstall.ExitCode -eq 0) -and $PurgeDbRemoved -and $PurgeGeneratedRemoved -and
         $PurgeTargetKept
 
-    $UninstallActual = "retain: add=$($RetainAdd.ExitCode) sync=$($RetainSync.ExitCode) uninstall=$($RetainUninstall.ExitCode) db_kept=$RetainDbKept generated_kept=$RetainGeneratedKept loader_removed=$RetainLoaderRemoved user_content_kept=$RetainUserContentKept target_kept=$RetainTargetKept; purge: add=$($PurgeAdd.ExitCode) sync=$($PurgeSync.ExitCode) uninstall=$($PurgeUninstall.ExitCode) db_removed=$PurgeDbRemoved generated_removed=$PurgeGeneratedRemoved target_kept=$PurgeTargetKept"
+    $UninstallActual = "retain: setup=$($RetainSetup.ExitCode) add=$($RetainAdd.ExitCode) sync=$($RetainSync.ExitCode) uninstall=$($RetainUninstall.ExitCode) db_kept=$RetainDbKept generated_kept=$RetainGeneratedKept loader_removed=$RetainLoaderRemoved user_content_kept=$RetainUserContentKept target_kept=$RetainTargetKept; purge: setup=$($PurgeSetup.ExitCode) add=$($PurgeAdd.ExitCode) sync=$($PurgeSync.ExitCode) uninstall=$($PurgeUninstall.ExitCode) db_removed=$PurgeDbRemoved generated_removed=$PurgeGeneratedRemoved target_kept=$PurgeTargetKept"
     if ($RetainOk -and $PurgeOk) {
         Record-Result "W-008" "retain/purge uninstall" "PASS" `
             "retain keeps generated files and database; purge removes managed files; loader block removed; referenced targets preserved" `

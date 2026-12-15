@@ -20,6 +20,7 @@ use aliasmgr_core::{
     storage::Database,
     sync::{self, ShellContentState, ShellContentStatus, SyncRun},
     transfer::{self, ConflictStrategy, ImportReport},
+    uninstall::{apply_uninstall_for, UninstallMode, UninstallReport},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -836,6 +837,9 @@ pub enum JobKind {
     },
     LoaderInstall(String),
     LoaderUninstall(String),
+    Uninstall {
+        mode: UninstallMode,
+    },
 }
 
 impl JobKind {
@@ -864,6 +868,9 @@ impl JobKind {
             JobKind::LoaderUninstall(shell) => {
                 tr!(language, Key::JobLoaderUninstallLabel, shell)
             }
+            JobKind::Uninstall { mode } => {
+                tr!(language, Key::JobUninstallLabel, mode.as_str())
+            }
         }
     }
 }
@@ -876,6 +883,7 @@ pub enum JobResult {
     ImportConfirm(Result<ImportReportSummary, String>),
     Export(Result<ExportSummary, String>),
     Loader(Result<LoaderOutcome, String>),
+    Uninstall(Result<UninstallReport, String>),
     /// The worker panicked or its channel disappeared before it could report.
     WorkerFailed(String),
 }
@@ -1055,6 +1063,15 @@ fn run_job(kind: &JobKind, root: &Path, language: Language) -> JobResult {
                     root: root.to_path_buf(),
                 },
                 shell,
+            )
+            .map_err(|error| error.to_string()),
+        ),
+        JobKind::Uninstall { mode } => JobResult::Uninstall(
+            apply_uninstall_for(
+                &AppPaths {
+                    root: root.to_path_buf(),
+                },
+                *mode,
             )
             .map_err(|error| error.to_string()),
         ),

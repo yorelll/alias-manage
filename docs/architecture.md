@@ -93,6 +93,11 @@ The TUI is a presentation and input-state layer:
 - The TUI re-reads the database on every refresh and polls a cheap SQLite
   fingerprint for external CLI/GUI writes. It never treats its cached snapshot
   as the source of truth.
+- Uninstall (`crates/aliasmgr-tui/src/uninstall_ui.rs`) renders the shared core
+  plan/report with `en`/`zh` keys and the grouped key bar, ignores text keys
+  while the worker runs, and exposes the shared background `Jobs` worker
+  (`JobKind::Uninstall`) with the same one-job-at-a-time rule. No reload or
+  shell restart is ever triggered.
 - The same crate exposes `run_shell_setup`, the interactive `aliasmgr doctor`
   Shell integration screen. It is reached from the CLI when the `tui` feature
   is enabled and gives the
@@ -146,6 +151,37 @@ drift:
   before writing; unreadable/unsafe/config failures propagate from
   `integration` and leave enabled intent unchanged. Shared profiles are a
   caveat, not an automatic refusal.
+- R2.4 shared retain/purge uninstall lives in `crates/aliasmgr-core/src/uninstall.rs`.
+  `UninstallMode::{Retain, Purge}`, `plan_uninstall`/`plan_uninstall_for`
+  (read-only impact preview: resolved loader candidates from
+  `integration::loader_candidates` with present/missing/shared/unsafe/
+  unreadable state, existing generated files, database/journal, the purge
+  deletion whitelist, retained backup directories/config, explicit
+  target-files-never-deleted, warnings and blockers) and
+  `apply_uninstall`/`apply_uninstall_for` are shared by CLI, GUI and TUI.
+  Planning never writes. Apply validates/cleans every profile in memory before
+  any write, aborts with no writes on blockers (unsafe/unreadable profiles) or
+  preflight read/marker failures, backs up rewrites through
+  `common::write_profile_content_with_keep_backup` with `backups.rc_keep`,
+  and only then removes the fixed purge whitelist (`generated/bash.sh`,
+  `generated/zsh.sh`, `generated/powershell5.ps1`,
+  `generated/powershell7.ps1`, `aliases.db`, `operation.journal`). Backups,
+  `config.toml`, unrelated files and referenced target files are never
+  deleted. Runtime failures are collected in `UninstallReport::errors`
+  (`is_success()`), with a loader write failure skipping the purge; repeating
+  either mode is idempotent. Shared-profile warnings and same-target path
+  comparison reuse `integration::same_loader_target`; backup directory/keep
+  helpers are shared with loader actions. The CLI exposes `--retain` as the
+  explicit default (conflicting with `--purge-aliases`); the GUI preview
+  command returns the serializable plan DTO and `UninstallPanel` renders the
+  loader/purge/retained/blocker impact before confirmation; the TUI adds
+  `Screen::Uninstall` (`crates/aliasmgr-tui/src/uninstall_ui.rs`) with a
+  choose → confirm (→ final purge confirmation) → background job → result
+  flow. Because the TUI holds an open SQLite handle, it swaps in an in-memory
+  placeholder and drops the real connection before the worker runs so purge
+  can delete `aliases.db`/WAL cleanly; after retain it reopens the existing
+  database, while after purge it keeps the placeholder on the result screen
+  and creates a fresh empty database only when returning to Browse.
 - The interactive doctor previews every shell that will be applied and applies
   exactly that previewed set; a checked shell that still needs a path blocks
   the confirmation instead of being written un-previewed.

@@ -204,6 +204,75 @@ pub fn loader_candidates(config: &AppConfig, paths: &AppPaths, shell: &str) -> V
     candidates
 }
 
+/// Directory where a profile/RC backup is written when the profile is
+/// rewritten: `<profile parent>/backups/rc`, matching
+/// `common::write_profile_content_with_keep`.
+pub fn profile_backup_dir(target: &Path) -> PathBuf {
+    target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("backups")
+        .join("rc")
+}
+
+/// Effective profile-backup retention: `write_profile_content_with_keep`
+/// always protects the freshly created backup, so `backups.rc_keep = 0` still
+/// leaves one `.bak` file behind.
+pub fn effective_rc_backup_keep(rc_keep: usize) -> usize {
+    rc_keep.max(1)
+}
+
+/// Normalizes one path for same-target comparison by resolving symlinks and
+/// existing parents (so a not-yet-created profile under a symlinked directory
+/// matches), stripping Windows verbatim prefixes, and falling back to a
+/// component-normalized path when canonicalization fails.
+pub(crate) fn resolved_path_for_compare(path: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(path)
+        .ok()
+        .or_else(|| {
+            let parent = path.parent()?;
+            let name = path.file_name()?;
+            Some(std::fs::canonicalize(parent).ok()?.join(name))
+        })
+        .unwrap_or_else(|| {
+            let mut normalized = PathBuf::new();
+            for component in path.components() {
+                normalized.push(component.as_os_str());
+            }
+            normalized
+        });
+    if cfg!(windows) {
+        let text = resolved.to_string_lossy();
+        let stripped = if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+            format!("\\\\{rest}")
+        } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
+            rest.to_string()
+        } else {
+            text.into_owned()
+        };
+        PathBuf::from(stripped)
+    } else {
+        resolved
+    }
+}
+
+/// True when two configured profile/RC paths refer to the same file. Windows
+/// comparison is ASCII case-insensitive; Unix comparison stays case-sensitive
+/// and resolves symlinks. Shared by loader action planning and uninstall
+/// planning so shared-profile detection cannot drift between the two.
+pub fn same_loader_target(left: &Path, right: &Path) -> bool {
+    let left = resolved_path_for_compare(left);
+    let right = resolved_path_for_compare(right);
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .replace('\\', "/")
+            .eq_ignore_ascii_case(&right.to_string_lossy().replace('\\', "/"))
+    } else {
+        left == right
+    }
+}
+
 fn render_loader(generated: &Path, powershell: bool) -> String {
     if powershell {
         common::render_powershell_loader(generated)

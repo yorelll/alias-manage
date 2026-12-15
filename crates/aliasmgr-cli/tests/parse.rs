@@ -135,7 +135,12 @@ fn parses_reload_shell_and_import_confirmation() {
 
     let cli = Cli::try_parse_from(["aliasmgr", "uninstall", "--purge-aliases", "--yes"]).unwrap();
     match cli.command {
-        Command::Uninstall { purge_aliases, yes } => {
+        Command::Uninstall {
+            retain,
+            purge_aliases,
+            yes,
+        } => {
+            assert!(!retain);
             assert!(purge_aliases);
             assert!(yes);
         }
@@ -146,6 +151,33 @@ fn parses_reload_shell_and_import_confirmation() {
         Command::Uninstall { yes, .. } => assert!(!yes),
         _ => panic!("expected uninstall"),
     }
+    let cli = Cli::try_parse_from(["aliasmgr", "uninstall", "--retain", "--yes"]).unwrap();
+    match cli.command {
+        Command::Uninstall {
+            retain,
+            purge_aliases,
+            yes,
+        } => {
+            assert!(retain);
+            assert!(!purge_aliases);
+            assert!(yes);
+        }
+        _ => panic!("expected uninstall"),
+    }
+    let default = Cli::try_parse_from(["aliasmgr", "uninstall"]).unwrap();
+    match default.command {
+        Command::Uninstall {
+            retain,
+            purge_aliases,
+            yes,
+        } => {
+            assert!(!retain);
+            assert!(!purge_aliases);
+            assert!(!yes);
+        }
+        _ => panic!("expected uninstall"),
+    }
+    assert!(Cli::try_parse_from(["aliasmgr", "uninstall", "--retain", "--purge-aliases"]).is_err());
 }
 
 #[test]
@@ -238,6 +270,7 @@ fn parses_lifecycle_and_diagnostic_commands() {
         vec!["aliasmgr", "import", "file.json"],
         vec!["aliasmgr", "export", "file.json"],
         vec!["aliasmgr", "uninstall", "--purge-aliases"],
+        vec!["aliasmgr", "uninstall", "--retain", "--yes"],
     ] {
         Cli::try_parse_from(argv).unwrap();
     }

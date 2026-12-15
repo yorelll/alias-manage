@@ -3,7 +3,10 @@
 use crate::error::AliasError;
 use crate::model::{AliasRecord, ManagedNameSet};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub fn fingerprint_marker(name: &str) -> String {
     let mut digest = Sha256::new();
@@ -77,6 +80,18 @@ pub fn write_profile_content_with_keep(
     content: &str,
     keep: usize,
 ) -> Result<(), AliasError> {
+    write_profile_content_with_keep_backup(path, content, keep).map(|_| ())
+}
+
+/// Same as [`write_profile_content_with_keep`], returning the backup path when
+/// an existing profile was backed up before the rewrite. Callers that report
+/// their impact (for example uninstall) can show the exact kept backup; new
+/// profiles produce no backup.
+pub fn write_profile_content_with_keep_backup(
+    path: &Path,
+    content: &str,
+    keep: usize,
+) -> Result<Option<PathBuf>, AliasError> {
     // A fresh account may not have the profile's parent directory yet (for
     // example Documents\WindowsPowerShell); create it before backing up.
     if let Some(parent) = path
@@ -85,6 +100,7 @@ pub fn write_profile_content_with_keep(
     {
         fs::create_dir_all(parent)?;
     }
+    let mut backup_path = None;
     if path.exists() {
         let backup_dir = path
             .parent()
@@ -103,9 +119,10 @@ pub fn write_profile_content_with_keep(
             keep.saturating_sub(1),
             std::slice::from_ref(&backup),
         );
+        backup_path = Some(backup);
     }
     fs::write(path, content)?;
-    Ok(())
+    Ok(backup_path)
 }
 pub fn _filesystem_exists(path: &Path) -> bool {
     path.exists()

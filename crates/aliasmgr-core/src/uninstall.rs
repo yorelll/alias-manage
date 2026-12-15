@@ -1,52 +1,551 @@
-use crate::error::AliasError;
+//! Shared retain/purge uninstall planning and application.
+//!
+//! The CLI, GUI and TUI all build a read-only [`UninstallPlan`] first and call
+//! [`apply_uninstall`] (or [`apply_uninstall_for`]) only after explicit user
+//! confirmation. Path resolution, marker validation, profile backups and the
+//! purge whitelist live here so no front end can drift from the safety rules:
+//!
+//! - Retain (default) removes only marked loader blocks; the database,
+//!   generated files, journal, config and backups are kept.
+//! - Purge additionally deletes only the managed generated files,
+//!   `aliases.db` and `operation.journal`.
+//! - Referenced target executables/files, backups, `config.toml` and unrelated
+//!   files are never deleted or modified.
+//! - Malformed (unsafe), unreadable or otherwise failing loader profiles are
+//!   reported as blockers and abort before any write, so a bad profile cannot
+//!   cause a partial destructive action.
+
+use crate::{
+    config::{AppConfig, AppPaths},
+    error::AliasError,
+    integration,
+    shells::common::{self, LoaderPosition},
+};
 use std::{
     fs,
+    io::{Error as IoError, ErrorKind},
     path::{Path, PathBuf},
 };
 
+/// Managed files that purge may delete, relative to the config root. This is
+/// the complete whitelist: backups, config and target files are not included.
+pub const PURGE_FILES: [&str; 6] = [
+    "generated/bash.sh",
+    "generated/zsh.sh",
+    "generated/powershell5.ps1",
+    "generated/powershell7.ps1",
+    "aliases.db",
+    "operation.journal",
+];
+
+const GENERATED_FILES: [&str; 4] = [
+    "generated/bash.sh",
+    "generated/zsh.sh",
+    "generated/powershell5.ps1",
+    "generated/powershell7.ps1",
+];
+
+const BACKUP_DIRS: [&str; 3] = ["backups/rc", "backups/generated", "backups/db"];
+
+const SHELLS: [&str; 4] = ["bash", "zsh", "powershell5", "powershell7"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UninstallMode {
-    RetainAliases,
-    PurgeAliases,
-}
-#[derive(Debug, Default)]
-pub struct UninstallReport {
-    pub removed_files: Vec<PathBuf>,
-    pub retained_targets: Vec<PathBuf>,
-    pub loader_removed: bool,
+    Retain,
+    Purge,
 }
 
-pub fn uninstall(
-    config_dir: &Path,
-    mode: UninstallMode,
-    loader_path: Option<&Path>,
-) -> Result<UninstallReport, AliasError> {
-    let mut report = UninstallReport::default();
-    if let Some(loader) = loader_path {
-        if loader.exists() {
-            let content = fs::read_to_string(loader)?;
-            let cleaned = crate::shells::common::remove_loader(&content)?;
-            fs::write(loader, cleaned)?;
-            report.loader_removed = true;
+impl UninstallMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UninstallMode::Retain => "retain",
+            UninstallMode::Purge => "purge",
         }
     }
-    if mode == UninstallMode::PurgeAliases {
-        for relative in [
-            "generated/bash.sh",
-            "generated/zsh.sh",
-            "generated/powershell5.ps1",
-            "generated/powershell7.ps1",
-            "aliases.db",
-            "operation.journal",
-        ] {
-            let path = config_dir.join(relative);
-            if path.exists() {
-                fs::remove_file(&path)?;
-                report.removed_files.push(path);
+
+    pub fn is_purge(self) -> bool {
+        self == UninstallMode::Purge
+    }
+}
+
+/// Current state of one resolved profile/RC target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UninstallBlockState {
+    /// The profile is missing or contains no Alias Manager markers.
+    Missing,
+    /// A safely paired managed block will be removed from this profile.
+    Present,
+    /// Like [`Self::Present`], but the profile is shared by more than one shell.
+    Shared,
+    /// Markers are unpaired, duplicated or out of order; never rewrite.
+    Unsafe { detail: String },
+    /// The profile exists but cannot be read (encoding, permissions, directory,
+    /// ...). `code` is the stable `loader_*` code for the underlying error.
+    Unreadable { code: String, detail: String },
+}
+
+impl UninstallBlockState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            UninstallBlockState::Missing => "missing",
+            UninstallBlockState::Present => "present",
+            UninstallBlockState::Shared => "shared",
+            UninstallBlockState::Unsafe { .. } => "unsafe",
+            UninstallBlockState::Unreadable { .. } => "unreadable",
+        }
+    }
+
+    /// True when a safely paired marker block exists and will be removed.
+    pub fn has_block(&self) -> bool {
+        matches!(
+            self,
+            UninstallBlockState::Present | UninstallBlockState::Shared
+        )
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        matches!(
+            self,
+            UninstallBlockState::Unsafe { .. } | UninstallBlockState::Unreadable { .. }
+        )
+    }
+}
+
+/// One resolved loader target and what uninstall will do to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallLoaderTarget {
+    /// Every shell that resolves to this target (more than one means shared).
+    pub shells: Vec<String>,
+    pub target: PathBuf,
+    pub state: UninstallBlockState,
+    /// True when a paired marker block exists and will be removed.
+    pub will_remove_block: bool,
+    /// True when removing the block rewrites an existing profile (a backup is
+    /// written under `<profile parent>/backups/rc` with the configured keep).
+    pub will_backup: bool,
+    pub backup_dir: Option<PathBuf>,
+}
+
+impl UninstallLoaderTarget {
+    pub fn is_shared(&self) -> bool {
+        self.shells.len() > 1
+    }
+}
+
+/// Warning, blocker or runtime failure with a stable code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallIssue {
+    pub code: String,
+    pub shell: Option<String>,
+    pub path: Option<PathBuf>,
+    pub detail: String,
+}
+
+fn issue(
+    code: &str,
+    shell: Option<String>,
+    path: Option<PathBuf>,
+    detail: impl Into<String>,
+) -> UninstallIssue {
+    UninstallIssue {
+        code: code.to_string(),
+        shell,
+        path,
+        detail: detail.into(),
+    }
+}
+
+/// Read-only impact preview for a retain or purge uninstall. Building a plan
+/// never creates, rewrites or deletes files, directories, backups or database
+/// rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallPlan {
+    pub mode: UninstallMode,
+    pub root: PathBuf,
+    pub loaders: Vec<UninstallLoaderTarget>,
+    /// Managed `generated/*` files that currently exist.
+    pub generated_files: Vec<PathBuf>,
+    pub database: PathBuf,
+    pub database_exists: bool,
+    pub journal: PathBuf,
+    pub journal_exists: bool,
+    /// Existing managed files purge deletes. Empty in retain mode.
+    pub purge_deletions: Vec<PathBuf>,
+    /// Existing config-root backup directories retained in either mode.
+    pub retained_backups: Vec<PathBuf>,
+    pub config_file: PathBuf,
+    pub config_exists: bool,
+    /// Always true: `config.toml` is never deleted by uninstall.
+    pub config_retained: bool,
+    /// Effective RC backup retention (`backups.rc_keep`, at least 1).
+    pub backup_keep: usize,
+    /// Always true: referenced target executables/files are never touched.
+    pub target_files_never_deleted: bool,
+    pub warnings: Vec<UninstallIssue>,
+    pub blockers: Vec<UninstallIssue>,
+}
+
+impl UninstallPlan {
+    pub fn can_apply(&self) -> bool {
+        self.blockers.is_empty()
+    }
+
+    pub fn has_loader_removals(&self) -> bool {
+        self.loaders.iter().any(|loader| loader.will_remove_block)
+    }
+
+    /// Existing managed data files kept in retain mode (empty in purge mode).
+    pub fn retained_data_files(&self) -> Vec<PathBuf> {
+        if self.mode.is_purge() {
+            return Vec::new();
+        }
+        let mut files = self.generated_files.clone();
+        if self.database_exists {
+            files.push(self.database.clone());
+        }
+        if self.journal_exists {
+            files.push(self.journal.clone());
+        }
+        files
+    }
+}
+
+/// Result of a confirmed uninstall. Runtime failures are collected in
+/// `errors` so the front ends can show a clear partial result; `is_success()`
+/// is false whenever any error was recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallReport {
+    pub mode: UninstallMode,
+    /// True when at least one marked loader block was removed.
+    pub loader_removed: bool,
+    /// Profiles that were rewritten to remove the marked block.
+    pub removed_loader_blocks: Vec<PathBuf>,
+    /// Profile backups created before rewriting (`<parent>/backups/rc/*.bak`).
+    pub profile_backups: Vec<PathBuf>,
+    /// Managed files deleted by purge.
+    pub removed_files: Vec<PathBuf>,
+    /// Managed data files kept in retain mode.
+    pub retained_files: Vec<PathBuf>,
+    /// Config-root backup directories left in place.
+    pub retained_backups: Vec<PathBuf>,
+    pub config_retained: bool,
+    pub target_files_never_deleted: bool,
+    pub errors: Vec<UninstallIssue>,
+}
+
+impl Default for UninstallReport {
+    fn default() -> Self {
+        Self {
+            mode: UninstallMode::Retain,
+            loader_removed: false,
+            removed_loader_blocks: Vec::new(),
+            profile_backups: Vec::new(),
+            removed_files: Vec::new(),
+            retained_files: Vec::new(),
+            retained_backups: Vec::new(),
+            config_retained: true,
+            target_files_never_deleted: true,
+            errors: Vec::new(),
+        }
+    }
+}
+
+impl UninstallReport {
+    pub fn is_success(&self) -> bool {
+        self.errors.is_empty()
+    }
+}
+
+fn existing_backup_dirs(root: &Path) -> Vec<PathBuf> {
+    BACKUP_DIRS
+        .iter()
+        .map(|relative| root.join(relative))
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+fn existing_managed_data_files(root: &Path) -> Vec<PathBuf> {
+    PURGE_FILES
+        .iter()
+        .map(|relative| root.join(relative))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+fn existing_generated_files(root: &Path) -> Vec<PathBuf> {
+    GENERATED_FILES
+        .iter()
+        .map(|relative| root.join(relative))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+/// Plans an uninstall from an in-memory configuration without writing
+/// anything. Uses the shared `integration::loader_candidates` resolution so
+/// configured overrides, platform defaults and legacy config-root fallbacks are
+/// all visited, matching loader installation.
+pub fn plan_uninstall(paths: &AppPaths, config: &AppConfig, mode: UninstallMode) -> UninstallPlan {
+    let mut loaders: Vec<UninstallLoaderTarget> = Vec::new();
+    for shell in SHELLS {
+        for candidate in integration::loader_candidates(config, paths, shell) {
+            if let Some(existing) = loaders
+                .iter_mut()
+                .find(|entry| integration::same_loader_target(&entry.target, &candidate.path))
+            {
+                if !existing.shells.iter().any(|name| name == shell) {
+                    existing.shells.push(shell.to_string());
+                }
+                continue;
+            }
+            loaders.push(UninstallLoaderTarget {
+                shells: vec![shell.to_string()],
+                target: candidate.path,
+                state: UninstallBlockState::Missing,
+                will_remove_block: false,
+                will_backup: false,
+                backup_dir: None,
+            });
+        }
+    }
+
+    let mut warnings: Vec<UninstallIssue> = Vec::new();
+    let mut blockers: Vec<UninstallIssue> = Vec::new();
+
+    for loader in &mut loaders {
+        let shared = loader.is_shared();
+        let shell_label = loader.shells.join(", ");
+        if shared {
+            warnings.push(issue(
+                "loader_shared_path",
+                Some(shell_label.clone()),
+                Some(loader.target.clone()),
+                format!(
+                    "profile is shared by {}; one managed block is removed for every shell using it",
+                    loader.shells.join(", ")
+                ),
+            ));
+        }
+        let state = if !loader.target.exists() {
+            UninstallBlockState::Missing
+        } else {
+            match fs::read_to_string(&loader.target) {
+                Err(error) => {
+                    let detail = error.to_string();
+                    let code = integration::loader_error_code(&AliasError::Io(error)).to_string();
+                    UninstallBlockState::Unreadable { code, detail }
+                }
+                Ok(content) => match common::loader_position(&content) {
+                    Err(_) => UninstallBlockState::Unsafe {
+                        detail: "unpaired, duplicated or out-of-order Alias Manager markers"
+                            .to_string(),
+                    },
+                    Ok(LoaderPosition::Missing) => UninstallBlockState::Missing,
+                    Ok(_) if shared => UninstallBlockState::Shared,
+                    Ok(_) => UninstallBlockState::Present,
+                },
+            }
+        };
+        match &state {
+            UninstallBlockState::Unsafe { detail } => blockers.push(issue(
+                "loader_unsafe",
+                Some(shell_label.clone()),
+                Some(loader.target.clone()),
+                detail.clone(),
+            )),
+            UninstallBlockState::Unreadable { code, detail } => blockers.push(issue(
+                code,
+                Some(shell_label.clone()),
+                Some(loader.target.clone()),
+                detail.clone(),
+            )),
+            _ => {}
+        }
+        let will_remove_block = state.has_block();
+        let will_backup = will_remove_block;
+        loader.backup_dir = Some(integration::profile_backup_dir(&loader.target));
+        loader.state = state;
+        loader.will_remove_block = will_remove_block;
+        loader.will_backup = will_backup;
+    }
+
+    let root = paths.root.clone();
+    let generated_files = existing_generated_files(&root);
+    let database = root.join("aliases.db");
+    let journal = root.join("operation.journal");
+    let database_exists = database.exists();
+    let journal_exists = journal.exists();
+    let purge_deletions = if mode.is_purge() {
+        existing_managed_data_files(&root)
+    } else {
+        Vec::new()
+    };
+    let config_file = paths.config_file();
+    let config_exists = config_file.exists();
+    let retained_backups = existing_backup_dirs(&root);
+
+    UninstallPlan {
+        mode,
+        root,
+        loaders,
+        generated_files,
+        database,
+        database_exists,
+        journal,
+        journal_exists,
+        purge_deletions,
+        retained_backups,
+        config_file,
+        config_exists,
+        config_retained: true,
+        backup_keep: integration::effective_rc_backup_keep(config.backups.rc_keep),
+        target_files_never_deleted: true,
+        warnings,
+        blockers,
+    }
+}
+
+/// Same as [`plan_uninstall`] but loads the persisted configuration
+/// permissively: an unreadable or invalid `config.toml` must not prevent
+/// cleanup, and is surfaced as a warning while defaults plus configured-root
+/// fallbacks are planned.
+pub fn plan_uninstall_for(paths: &AppPaths, mode: UninstallMode) -> UninstallPlan {
+    match paths.load_config() {
+        Ok(config) => plan_uninstall(paths, &config, mode),
+        Err(error) => {
+            let mut plan = plan_uninstall(paths, &AppConfig::default(), mode);
+            plan.warnings.push(issue(
+                "config_invalid",
+                None,
+                Some(paths.config_file()),
+                error.to_string(),
+            ));
+            plan
+        }
+    }
+}
+
+fn blocker_error(blocker: &UninstallIssue) -> AliasError {
+    let detail = if blocker.detail.is_empty() {
+        blocker.code.clone()
+    } else {
+        blocker.detail.clone()
+    };
+    match blocker.code.as_str() {
+        "loader_unsafe" => AliasError::UnsafePath,
+        "loader_unreadable" => AliasError::Io(IoError::new(ErrorKind::InvalidData, detail)),
+        "loader_permission" => AliasError::Io(IoError::new(ErrorKind::PermissionDenied, detail)),
+        "loader_missing" => AliasError::Io(IoError::new(ErrorKind::NotFound, detail)),
+        _ => AliasError::Io(IoError::other(detail)),
+    }
+}
+
+/// Confirmed uninstall using an in-memory configuration.
+///
+/// Loader profiles are validated and cleaned in memory before any profile is
+/// written. A blocker (unsafe/unreadable profile) or a preflight read/marker
+/// failure returns `Err` before any file is written. After profiles are
+/// rewritten, purge deletes only [`PURGE_FILES`]. Runtime failures (profile
+/// write or file deletion) are recorded in [`UninstallReport::errors`]; a
+/// loader write failure skips the purge so a broken loader is never paired
+/// with deleted definitions, and file deletion failures continue with the
+/// remaining whitelist entries. Repeating either mode is idempotent.
+pub fn apply_uninstall(
+    paths: &AppPaths,
+    config: &AppConfig,
+    mode: UninstallMode,
+) -> Result<UninstallReport, AliasError> {
+    let plan = plan_uninstall(paths, config, mode);
+    if let Some(blocker) = plan.blockers.first() {
+        return Err(blocker_error(blocker));
+    }
+    let mut report = UninstallReport {
+        mode,
+        retained_backups: plan.retained_backups.clone(),
+        config_retained: true,
+        target_files_never_deleted: true,
+        ..UninstallReport::default()
+    };
+
+    // Preflight every existing profile before writing any of them: a profile
+    // that became unreadable or malformed after planning aborts cleanly.
+    let mut prepared: Vec<(PathBuf, String)> = Vec::new();
+    for loader in &plan.loaders {
+        if !loader.target.exists() {
+            continue;
+        }
+        let content = fs::read_to_string(&loader.target)?;
+        let cleaned = common::remove_loader(&content)?;
+        if cleaned != content {
+            prepared.push((loader.target.clone(), cleaned));
+        }
+    }
+
+    let mut loader_error = false;
+    for (target, cleaned) in prepared {
+        match common::write_profile_content_with_keep_backup(
+            &target,
+            &cleaned,
+            config.backups.rc_keep,
+        ) {
+            Ok(backup) => {
+                report.loader_removed = true;
+                report.removed_loader_blocks.push(target);
+                if let Some(backup) = backup {
+                    report.profile_backups.push(backup);
+                }
+            }
+            Err(error) => {
+                report.errors.push(issue(
+                    "loader_write_failed",
+                    None,
+                    Some(target),
+                    error.to_string(),
+                ));
+                loader_error = true;
+                break;
             }
         }
     }
+
+    if loader_error {
+        // Never purge definitions while a loader could not be removed.
+        report.retained_files = existing_managed_data_files(&paths.root);
+        report.retained_backups = existing_backup_dirs(&paths.root);
+        return Ok(report);
+    }
+
+    if mode.is_purge() {
+        for relative in PURGE_FILES {
+            let path = paths.root.join(relative);
+            if !path.exists() {
+                continue;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => report.removed_files.push(path),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => report.errors.push(issue(
+                    "purge_remove_failed",
+                    None,
+                    Some(path),
+                    error.to_string(),
+                )),
+            }
+        }
+    } else {
+        report.retained_files = existing_managed_data_files(&paths.root);
+    }
+    report.retained_backups = existing_backup_dirs(&paths.root);
     Ok(report)
+}
+
+/// Same as [`apply_uninstall`] but loads the persisted configuration
+/// permissively so a broken `config.toml` never blocks cleanup.
+pub fn apply_uninstall_for(
+    paths: &AppPaths,
+    mode: UninstallMode,
+) -> Result<UninstallReport, AliasError> {
+    let config = paths.load_config().unwrap_or_default();
+    apply_uninstall(paths, &config, mode)
 }
 
 pub fn guard_missing_generated(path: &Path) -> bool {
@@ -56,33 +555,594 @@ pub fn guard_missing_generated(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn retain_mode_removes_loader_but_keeps_generated_targets() {
-        let root = std::env::temp_dir().join(format!("aliasmgr-uninstall-{}", std::process::id()));
+    use crate::shells::common::{install_loader, render_loader, END_MARKER, START_MARKER};
+
+    /// Isolates home resolution so default shell profile candidates can never
+    /// touch the developer's real profiles.
+    struct HomeGuard {
+        root: PathBuf,
+        userprofile: Option<std::ffi::OsString>,
+        home: Option<std::ffi::OsString>,
+    }
+
+    impl HomeGuard {
+        fn new(label: &str) -> Self {
+            let home = std::env::temp_dir().join(format!(
+                "aliasmgr-uninstall-home-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_nanos())
+                    .unwrap_or_default()
+            ));
+            fs::create_dir_all(&home).unwrap();
+            let userprofile = std::env::var_os("USERPROFILE");
+            let previous_home = std::env::var_os("HOME");
+            std::env::set_var("USERPROFILE", &home);
+            std::env::set_var("HOME", &home);
+            Self {
+                root: home,
+                userprofile,
+                home: previous_home,
+            }
+        }
+    }
+
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            match self.userprofile.take() {
+                Some(value) => std::env::set_var("USERPROFILE", value),
+                None => std::env::remove_var("USERPROFILE"),
+            }
+            match self.home.take() {
+                Some(value) => std::env::set_var("HOME", value),
+                None => std::env::remove_var("HOME"),
+            }
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn temp_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "aliasmgr-uninstall-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
         fs::create_dir_all(root.join("generated")).unwrap();
-        fs::write(root.join("generated/bash.sh"), "command target\n").unwrap();
-        let rc = root.join(".bashrc");
-        fs::write(
-            &rc,
-            "before\n# >>> Alias Manager >>>\nmanaged\n# <<< Alias Manager <<<\nafter\n",
-        )
-        .unwrap();
-        let report = uninstall(&root, UninstallMode::RetainAliases, Some(&rc)).unwrap();
-        assert!(report.loader_removed);
-        assert!(root.join("generated/bash.sh").exists());
-        assert!(rc.exists());
+        root
+    }
+
+    fn paths(root: &Path) -> AppPaths {
+        AppPaths {
+            root: root.to_path_buf(),
+        }
+    }
+
+    /// Config that redirects every profile override to a file under `root`,
+    /// keeping planning away from the isolated home defaults.
+    fn isolated_config(root: &Path) -> AppConfig {
+        let mut config = AppConfig::default();
+        config.backups.rc_keep = 3;
+        config.shells.bash_rc_path = Some(root.join("bashrc"));
+        config.shells.zsh_rc_path = Some(root.join("zshrc"));
+        config.shells.powershell5_profile_path = Some(root.join("ps5.ps1"));
+        config.shells.powershell7_profile_path = Some(root.join("ps7.ps1"));
+        config
+    }
+
+    fn write_managed_profile(path: &Path, extra_before: &str, extra_after: &str) {
+        let loader = render_loader(Path::new("/tmp/generated-for-test.sh"));
+        let content = format!(
+            "{extra_before}{}{extra_after}",
+            install_loader("", &loader).unwrap()
+        );
+        fs::write(path, content).unwrap();
+    }
+
+    fn seed_managed_files(root: &Path) -> PathBuf {
+        for relative in GENERATED_FILES {
+            let path = root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "generated\n").unwrap();
+        }
+        let target = root.join("targets").join("tool.py");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, "print('keep')\n").unwrap();
+        fs::write(root.join("aliases.db"), "db\n").unwrap();
+        fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
+        fs::write(root.join("config.toml"), "[runtime]\n").unwrap();
+        fs::create_dir_all(root.join("backups/rc")).unwrap();
+        fs::write(root.join("backups/rc/rc-old.bak"), "old backup\n").unwrap();
+        fs::create_dir_all(root.join("backups/db")).unwrap();
+        fs::write(root.join("backups/db/aliases-old.db"), "old db\n").unwrap();
+        fs::write(root.join("unrelated.txt"), "user file\n").unwrap();
+        target
+    }
+
+    #[test]
+    fn plan_is_pure_and_reports_exact_retain_and_purge_impact() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("plan");
+        let root = temp_root("plan");
+        let target = seed_managed_files(&root);
+        let rc = root.join("bashrc");
+        write_managed_profile(&rc, "user before\n", "user after\n");
+        let config = isolated_config(&root);
+        config.save(&paths(&root)).unwrap();
+        let before_rc = fs::read_to_string(&rc).unwrap();
+        let before_entries: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let before_backups = fs::read_dir(root.join("backups/rc")).unwrap().count();
+
+        let retain = plan_uninstall(&paths(&root), &config, UninstallMode::Retain);
+        assert_eq!(retain.mode, UninstallMode::Retain);
+        assert!(retain.can_apply());
+        assert!(retain.target_files_never_deleted);
+        assert!(retain.config_retained);
+        assert!(retain.config_exists);
+        assert_eq!(retain.backup_keep, 3);
+        assert_eq!(retain.generated_files.len(), 4);
+        assert!(retain.database_exists);
+        assert!(retain.journal_exists);
+        assert!(retain.purge_deletions.is_empty());
+        assert_eq!(retain.retained_backups.len(), 3);
+        assert!(retain.retained_backups.contains(&root.join("backups/rc")));
+        assert!(retain.retained_backups.contains(&root.join("backups/db")));
+        let bash = retain
+            .loaders
+            .iter()
+            .find(|loader| loader.shells == vec!["bash".to_string()])
+            .unwrap();
+        assert_eq!(bash.target, rc);
+        assert_eq!(bash.state, UninstallBlockState::Present);
+        assert!(bash.will_remove_block);
+        assert!(bash.will_backup);
+        assert_eq!(
+            bash.backup_dir.as_deref(),
+            Some(root.join("backups/rc").as_path())
+        );
+        assert_eq!(retain.retained_data_files().len(), 6);
+        assert!(retain
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "config_invalid"));
+
+        // Other configured candidates do not exist yet -> missing, no rewrite.
+        let zsh = retain
+            .loaders
+            .iter()
+            .find(|loader| loader.shells == vec!["zsh".to_string()])
+            .unwrap();
+        assert_eq!(zsh.state, UninstallBlockState::Missing);
+        assert!(!zsh.will_remove_block);
+        assert!(!zsh.will_backup);
+
+        let purge = plan_uninstall(&paths(&root), &config, UninstallMode::Purge);
+        assert_eq!(purge.mode, UninstallMode::Purge);
+        assert_eq!(purge.purge_deletions.len(), 6);
+        assert!(purge.purge_deletions.contains(&root.join("aliases.db")));
+        assert!(purge
+            .purge_deletions
+            .contains(&root.join("generated/bash.sh")));
+        assert!(purge
+            .purge_deletions
+            .contains(&root.join("operation.journal")));
+        assert!(purge.retained_data_files().is_empty());
+        assert_eq!(purge.retained_backups, retain.retained_backups);
+
+        // Planning never writes: profile, backup count, entries and targets are
+        // byte-for-byte / name-for-name unchanged.
+        assert_eq!(fs::read_to_string(&rc).unwrap(), before_rc);
+        assert_eq!(
+            fs::read_dir(root.join("backups/rc")).unwrap().count(),
+            before_backups
+        );
+        let after_entries: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(before_entries.len(), after_entries.len());
+        assert!(target.exists());
         let _ = fs::remove_dir_all(root);
     }
+
     #[test]
-    fn purge_mode_removes_managed_files_but_never_target_file() {
-        let root = std::env::temp_dir().join(format!("aliasmgr-purge-{}", std::process::id()));
-        fs::create_dir_all(root.join("generated")).unwrap();
-        let target = root.join("target.py");
-        fs::write(&target, "print(1)\n").unwrap();
-        fs::write(root.join("aliases.db"), "db").unwrap();
-        uninstall(&root, UninstallMode::PurgeAliases, None).unwrap();
+    fn retain_removes_marked_blocks_with_backup_and_keeps_all_data() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("retain");
+        let root = temp_root("retain");
+        let target = seed_managed_files(&root);
+        let rc = root.join("bashrc");
+        write_managed_profile(&rc, "user before\n", "user after\n");
+        let config = isolated_config(&root);
+        config.save(&paths(&root)).unwrap();
+        let backup_before = fs::read_dir(root.join("backups/rc")).unwrap().count();
+
+        let report = apply_uninstall(&paths(&root), &config, UninstallMode::Retain).unwrap();
+        assert!(report.is_success());
+        assert!(report.loader_removed);
+        assert_eq!(report.removed_loader_blocks, vec![rc.clone()]);
+        assert_eq!(report.profile_backups.len(), 1);
+        assert!(report.profile_backups[0].starts_with(root.join("backups/rc")));
+        assert!(report.removed_files.is_empty());
+        assert_eq!(report.retained_files.len(), 6);
+        assert!(report.config_retained);
+        assert!(report.target_files_never_deleted);
+        assert_eq!(
+            fs::read_dir(root.join("backups/rc")).unwrap().count(),
+            backup_before + 1
+        );
+
+        let content = fs::read_to_string(&rc).unwrap();
+        assert!(!content.contains(START_MARKER));
+        assert!(!content.contains(END_MARKER));
+        assert!(content.contains("user before"));
+        assert!(content.contains("user after"));
+        assert!(root.join("aliases.db").exists());
+        assert!(root.join("operation.journal").exists());
+        for relative in GENERATED_FILES {
+            assert!(root.join(relative).exists(), "{relative} must be retained");
+        }
         assert!(target.exists());
+        assert!(root.join("config.toml").exists());
+        assert!(root.join("backups/rc/rc-old.bak").exists());
+        assert!(root.join("backups/db/aliases-old.db").exists());
+        assert!(root.join("unrelated.txt").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn purge_removes_only_whitelisted_files_and_keeps_backups_config_and_targets() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("purge");
+        let root = temp_root("purge");
+        let target = seed_managed_files(&root);
+        let rc = root.join("bashrc");
+        write_managed_profile(&rc, "user\n", "");
+        let config = isolated_config(&root);
+        config.save(&paths(&root)).unwrap();
+
+        let report = apply_uninstall(&paths(&root), &config, UninstallMode::Purge).unwrap();
+        assert!(report.is_success());
+        assert!(report.loader_removed);
+        assert_eq!(report.removed_files.len(), 6);
+        assert_eq!(report.retained_files.len(), 0);
+        for relative in PURGE_FILES {
+            assert!(!root.join(relative).exists(), "{relative} must be purged");
+        }
+        assert!(target.exists(), "referenced target must never be deleted");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "print('keep')\n");
+        assert!(root.join("config.toml").exists());
+        assert!(root.join("backups/rc/rc-old.bak").exists());
+        assert!(root.join("backups/db/aliases-old.db").exists());
+        assert!(root.join("unrelated.txt").exists());
+        assert!(report.profile_backups.len() == 1);
+        assert!(report.profile_backups[0].exists());
+        let content = fs::read_to_string(&rc).unwrap();
+        assert_eq!(content, "user\n");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn loader_candidates_cover_configured_default_and_config_root_fallback() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = HomeGuard::new("candidates");
+        let root = temp_root("candidates");
+        let configured = root.join("custom.bashrc");
+        let fallback = root.join(".bashrc");
+        let home_rc = home.root.join(".bashrc");
+        for path in [&configured, &fallback, &home_rc] {
+            write_managed_profile(path, "user\n", "");
+        }
+        let mut config = isolated_config(&root);
+        config.shells.bash_rc_path = Some(configured.clone());
+        config.save(&paths(&root)).unwrap();
+
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Retain);
+        assert!(plan.can_apply());
+        let bash_targets: Vec<_> = plan
+            .loaders
+            .iter()
+            .filter(|loader| loader.shells.iter().any(|shell| shell == "bash"))
+            .map(|loader| (loader.target.clone(), loader.state.clone()))
+            .collect();
+        for path in [&configured, &fallback, &home_rc] {
+            assert!(
+                bash_targets
+                    .iter()
+                    .any(|(target, state)| target == path && *state == UninstallBlockState::Present),
+                "missing candidate {}: {bash_targets:?}",
+                path.display()
+            );
+        }
+
+        let report = apply_uninstall_for(&paths(&root), UninstallMode::Retain).unwrap();
+        assert!(report.is_success());
+        assert_eq!(report.removed_loader_blocks.len(), 3);
+        for path in [&configured, &fallback, &home_rc] {
+            let content = fs::read_to_string(path).unwrap();
+            assert!(!content.contains(START_MARKER), "{}", path.display());
+            assert!(content.contains("user"));
+            assert!(path.exists());
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unsafe_markers_are_blockers_and_abort_without_partial_destructive_action() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("unsafe");
+        let root = temp_root("unsafe");
+        seed_managed_files(&root);
+        let rc = root.join("bashrc");
+        let malformed = format!("before\n{END_MARKER}\nuser middle\n{START_MARKER}\nafter\n");
+        fs::write(&rc, &malformed).unwrap();
+        let config = isolated_config(&root);
+        config.save(&paths(&root)).unwrap();
+
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Purge);
+        assert!(!plan.can_apply());
+        assert_eq!(plan.blockers.len(), 1);
+        assert_eq!(plan.blockers[0].code, "loader_unsafe");
+        let loader = plan
+            .loaders
+            .iter()
+            .find(|loader| loader.target == rc)
+            .unwrap();
+        assert_eq!(loader.state.as_str(), "unsafe");
+        assert!(!loader.will_remove_block);
+
+        let error = apply_uninstall(&paths(&root), &config, UninstallMode::Purge).unwrap_err();
+        assert!(matches!(error, AliasError::UnsafePath));
+        assert_eq!(fs::read_to_string(&rc).unwrap(), malformed);
+        assert!(root.join("aliases.db").exists());
+        assert!(root.join("generated/bash.sh").exists());
+        assert!(root.join("operation.journal").exists());
+        assert!(!fs::read_dir(root.join("backups/rc"))
+            .unwrap()
+            .any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("rc-1")));
+
+        // Duplicated and unpaired markers are rejected the same way.
+        for malformed in [
+            format!("{START_MARKER}\nonly start\n"),
+            format!("{START_MARKER}\na\n{END_MARKER}\n{START_MARKER}\nb\n{END_MARKER}\n"),
+        ] {
+            fs::write(&rc, &malformed).unwrap();
+            assert!(matches!(
+                apply_uninstall(&paths(&root), &config, UninstallMode::Retain).unwrap_err(),
+                AliasError::UnsafePath
+            ));
+            assert_eq!(fs::read_to_string(&rc).unwrap(), malformed);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unreadable_profiles_are_blockers_with_stable_codes_and_no_writes() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("unreadable");
+        let root = temp_root("unreadable");
+        seed_managed_files(&root);
+        let rc = root.join("bashrc");
+        let bytes = [0xFFu8, 0xFE, 0x00, 0x80];
+        fs::write(&rc, bytes).unwrap();
+        let config = isolated_config(&root);
+        config.save(&paths(&root)).unwrap();
+
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Purge);
+        assert!(!plan.can_apply());
+        assert_eq!(plan.blockers[0].code, "loader_unreadable");
+        let error = apply_uninstall(&paths(&root), &config, UninstallMode::Purge).unwrap_err();
+        assert_eq!(integration::loader_error_code(&error), "loader_unreadable");
+        assert_eq!(fs::read(&rc).unwrap(), bytes);
+        assert!(root.join("aliases.db").exists());
+        assert!(root.join("generated/bash.sh").exists());
+
+        // A directory at the profile path is also unreadable, not missing.
+        fs::remove_file(&rc).unwrap();
+        fs::create_dir_all(&rc).unwrap();
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Retain);
+        assert!(!plan.can_apply());
+        assert!(
+            plan.blockers[0].code.starts_with("loader_")
+                && plan.blockers[0].code != "loader_missing"
+                && plan.blockers[0].code != "loader_unsafe",
+            "unexpected code: {}",
+            plan.blockers[0].code
+        );
+        let loader = plan
+            .loaders
+            .iter()
+            .find(|loader| loader.target == rc)
+            .unwrap();
+        assert_eq!(loader.state.as_str(), "unreadable");
+        assert!(apply_uninstall(&paths(&root), &config, UninstallMode::Retain).is_err());
+        assert!(rc.is_dir());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shared_profiles_are_flagged_and_removed_once() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("shared");
+        let root = temp_root("shared");
+        let shared = root.join("shared.rc");
+        write_managed_profile(&shared, "user\n", "");
+        let mut config = isolated_config(&root);
+        config.shells.bash_rc_path = Some(shared.clone());
+        config.shells.zsh_rc_path = Some(shared.clone());
+        config.save(&paths(&root)).unwrap();
+
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Retain);
+        assert!(plan.can_apply());
+        let entry = plan
+            .loaders
+            .iter()
+            .find(|loader| loader.target == shared)
+            .unwrap();
+        assert_eq!(entry.shells, vec!["bash".to_string(), "zsh".to_string()]);
+        assert!(entry.is_shared());
+        assert_eq!(entry.state, UninstallBlockState::Shared);
+        assert!(entry.will_remove_block);
+        assert!(plan
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "loader_shared_path"
+                && warning.path.as_deref() == Some(shared.as_path())));
+
+        let report = apply_uninstall(&paths(&root), &config, UninstallMode::Retain).unwrap();
+        assert!(report.is_success());
+        assert_eq!(report.removed_loader_blocks, vec![shared.clone()]);
+        assert_eq!(
+            fs::read_dir(root.join("backups/rc")).unwrap().count(),
+            1,
+            "shared profile must be backed up once"
+        );
+        let content = fs::read_to_string(&shared).unwrap();
+        assert!(!content.contains(START_MARKER));
+        assert_eq!(content, "user\n");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn missing_profiles_and_repeated_apply_are_idempotent() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("idempotent");
+        let root = temp_root("idempotent");
+        let config = isolated_config(&root);
+        config.save(&paths(&root)).unwrap();
+
+        for mode in [UninstallMode::Retain, UninstallMode::Purge] {
+            let empty = apply_uninstall(&paths(&root), &config, mode).unwrap();
+            assert!(empty.is_success());
+            assert!(!empty.loader_removed);
+            assert!(empty.removed_files.is_empty());
+            assert_eq!(
+                fs::read_dir(root.join("backups/rc")).unwrap().count(),
+                0,
+                "no-op apply must not create a profile backup"
+            );
+        }
+
+        let rc = root.join("bashrc");
+        write_managed_profile(&rc, "user\n", "");
+        let first = apply_uninstall(&paths(&root), &config, UninstallMode::Retain).unwrap();
+        assert_eq!(first.removed_loader_blocks.len(), 1);
+        let backups_after_first = fs::read_dir(root.join("backups/rc")).unwrap().count();
+        let second = apply_uninstall(&paths(&root), &config, UninstallMode::Retain).unwrap();
+        assert!(second.is_success());
+        assert!(!second.loader_removed);
+        assert!(second.removed_loader_blocks.is_empty());
+        assert!(second.profile_backups.is_empty());
+        assert_eq!(
+            fs::read_dir(root.join("backups/rc")).unwrap().count(),
+            backups_after_first,
+            "no-op must not create another backup"
+        );
+        assert_eq!(fs::read_to_string(&rc).unwrap(), "user\n");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn runtime_failures_are_reported_and_purge_does_not_run_after_loader_write_failure() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("failure");
+        let root = temp_root("failure");
+        seed_managed_files(&root);
+        let rc = root.join("bashrc");
+        write_managed_profile(&rc, "user\n", "");
+        let config = isolated_config(&root);
+        config.save(&paths(&root)).unwrap();
+
+        // A regular file where the backup directory belongs makes the profile
+        // rewrite fail after preflight succeeds.
+        let backup_blocker = root.join("backups/rc");
+        fs::remove_dir_all(&backup_blocker).unwrap();
+        fs::write(&backup_blocker, "not a directory\n").unwrap();
+
+        let report = apply_uninstall(&paths(&root), &config, UninstallMode::Purge).unwrap();
+        assert!(!report.is_success());
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].code, "loader_write_failed");
+        assert_eq!(report.errors[0].path.as_deref(), Some(rc.as_path()));
+        assert!(fs::read_to_string(&rc).unwrap().contains(START_MARKER));
+        assert!(
+            root.join("aliases.db").exists() && root.join("generated/bash.sh").exists(),
+            "purge must not delete data after a loader write failure"
+        );
+        assert!(report.retained_files.contains(&root.join("aliases.db")));
+
+        // Restore backup path and make one purge entry a directory so its
+        // removal fails; other whitelist entries are still removed and the
+        // failure is reported instead of being swallowed.
+        fs::remove_file(&backup_blocker).unwrap();
+        fs::create_dir_all(&backup_blocker).unwrap();
+        let generated = root.join("generated/bash.sh");
+        fs::remove_file(&generated).unwrap();
+        fs::create_dir_all(&generated).unwrap();
+        let report = apply_uninstall(&paths(&root), &config, UninstallMode::Purge).unwrap();
+        assert!(report.loader_removed);
+        assert!(!report.is_success());
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].code, "purge_remove_failed");
+        assert_eq!(report.errors[0].path.as_deref(), Some(generated.as_path()));
         assert!(!root.join("aliases.db").exists());
+        assert!(!root.join("operation.journal").exists());
+        assert!(!root.join("generated/zsh.sh").exists());
+        assert!(generated.is_dir());
+        assert!(root.join("targets/tool.py").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn invalid_config_is_a_warning_and_apply_still_cleans_up() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("badcfg");
+        let root = temp_root("badcfg");
+        seed_managed_files(&root);
+        let fallback = root.join(".bashrc");
+        write_managed_profile(&fallback, "before\n", "after\n");
+        fs::write(root.join("config.toml"), "not = [valid toml\n").unwrap();
+
+        let plan = plan_uninstall_for(&paths(&root), UninstallMode::Purge);
+        assert!(plan.can_apply());
+        assert!(plan
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "config_invalid"));
+        let report = apply_uninstall_for(&paths(&root), UninstallMode::Purge).unwrap();
+        assert!(report.is_success());
+        assert!(report.loader_removed);
+        assert!(!root.join("aliases.db").exists());
+        assert!(!root.join("generated/bash.sh").exists());
+        let content = fs::read_to_string(&fallback).unwrap();
+        assert!(!content.contains(START_MARKER));
+        assert!(content.contains("before"));
+        assert!(content.contains("after"));
+        // The invalid config file is retained (never deleted by uninstall).
+        assert!(root.join("config.toml").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn mode_strings_and_guard_helper_match_contract() {
+        assert_eq!(UninstallMode::Retain.as_str(), "retain");
+        assert_eq!(UninstallMode::Purge.as_str(), "purge");
+        assert!(UninstallMode::Purge.is_purge());
+        assert!(!UninstallMode::Retain.is_purge());
+        let root = temp_root("guard");
+        assert!(guard_missing_generated(&root.join("missing.sh")));
+        fs::write(root.join("present.sh"), "x").unwrap();
+        assert!(!guard_missing_generated(&root.join("present.sh")));
         let _ = fs::remove_dir_all(root);
     }
 }

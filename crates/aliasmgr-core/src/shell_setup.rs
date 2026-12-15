@@ -772,71 +772,6 @@ impl LoaderActionPlan {
     }
 }
 
-fn backup_directory_for(target: &Path) -> PathBuf {
-    target
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .join("backups")
-        .join("rc")
-}
-
-/// Effective profile-backup retention: `write_profile_content_with_keep`
-/// always protects the freshly created backup, so `rc_keep = 0` still leaves
-/// one `.bak` file behind.
-fn effective_backup_keep(rc_keep: usize) -> usize {
-    rc_keep.max(1)
-}
-
-/// Normalizes one path for same-target comparison by resolving symlinks and
-/// existing parents (so a not-yet-created profile under a symlinked directory
-/// matches), stripping Windows verbatim prefixes, and falling back to a
-/// component-normalized path when canonicalization fails.
-fn resolved_path_for_compare(path: &Path) -> PathBuf {
-    let resolved = std::fs::canonicalize(path)
-        .ok()
-        .or_else(|| {
-            let parent = path.parent()?;
-            let name = path.file_name()?;
-            Some(std::fs::canonicalize(parent).ok()?.join(name))
-        })
-        .unwrap_or_else(|| {
-            let mut normalized = PathBuf::new();
-            for component in path.components() {
-                normalized.push(component.as_os_str());
-            }
-            normalized
-        });
-    if cfg!(windows) {
-        let text = resolved.to_string_lossy();
-        let stripped = if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
-            format!("\\\\{rest}")
-        } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
-            rest.to_string()
-        } else {
-            text.into_owned()
-        };
-        PathBuf::from(stripped)
-    } else {
-        resolved
-    }
-}
-
-/// True when two configured profile/RC paths refer to the same file. Windows
-/// comparison is ASCII case-insensitive; Unix comparison stays case-sensitive
-/// and resolves symlinks.
-fn same_loader_target(left: &Path, right: &Path) -> bool {
-    let left = resolved_path_for_compare(left);
-    let right = resolved_path_for_compare(right);
-    if cfg!(windows) {
-        left.to_string_lossy()
-            .replace('\\', "/")
-            .eq_ignore_ascii_case(&right.to_string_lossy().replace('\\', "/"))
-    } else {
-        left == right
-    }
-}
-
 /// Plans one loader install/repair/remove operation without writing anything.
 /// The caller must obtain explicit confirmation for the returned plan before
 /// calling [`apply_loader_action`].
@@ -873,7 +808,7 @@ pub fn plan_loader_action_with_installation(
             .filter(|other| *other != kind)
             .filter(|other| {
                 integration::loader_target(config, paths, other.as_str())
-                    .map(|candidate| same_loader_target(&candidate.path, path))
+                    .map(|candidate| integration::same_loader_target(&candidate.path, path))
                     .unwrap_or(false)
             })
             .cloned()
@@ -951,8 +886,10 @@ pub fn plan_loader_action_with_installation(
         LoaderBlockChange::Write | LoaderBlockChange::Replace | LoaderBlockChange::Remove
     );
     let backup = LoaderBackupPreview {
-        directory: target.as_ref().map(|path| backup_directory_for(path)),
-        keep: effective_backup_keep(config.backups.rc_keep),
+        directory: target
+            .as_ref()
+            .map(|path| integration::profile_backup_dir(path)),
+        keep: integration::effective_rc_backup_keep(config.backups.rc_keep),
         will_create: blocked.is_none() && block_changes_profile && profile_exists,
     };
     let block = if action == LoaderAction::InstallRepair {
@@ -1036,7 +973,10 @@ pub fn apply_loader_action(
         return Err(AliasError::ShellNotReady(blocker.detail.clone()));
     }
     let existed_before = plan.target.as_ref().is_some_and(|path| path.exists());
-    let backup_dir = plan.target.as_ref().map(|path| backup_directory_for(path));
+    let backup_dir = plan
+        .target
+        .as_ref()
+        .map(|path| integration::profile_backup_dir(path));
     let before_enabled = plan.enabled;
     let outcome = match action {
         LoaderAction::InstallRepair => integration::install_loader(paths, kind.as_str())?,

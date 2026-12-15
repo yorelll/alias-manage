@@ -2,7 +2,7 @@ use aliasmgr_cli::cli::AddArgs;
 use aliasmgr_cli::commands;
 use aliasmgr_core::config::{AppConfig, AppPaths};
 use aliasmgr_core::shells::common::{END_MARKER, START_MARKER};
-use aliasmgr_core::uninstall::{uninstall, UninstallMode};
+use aliasmgr_core::uninstall::{apply_uninstall_for, UninstallMode};
 
 /// Serializes tests that temporarily override the platform home directory.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -63,7 +63,10 @@ fn uninstall_modes_preserve_referenced_targets() {
     let target = root.join("script.py");
     std::fs::write(&target, "print(1)\n").unwrap();
     std::fs::write(root.join("aliases.db"), "db").unwrap();
-    uninstall(&root, UninstallMode::PurgeAliases, None).unwrap();
+    let report =
+        apply_uninstall_for(&AppPaths { root: root.clone() }, UninstallMode::Purge).unwrap();
+    assert!(report.is_success());
+    assert!(report.removed_files.contains(&root.join("aliases.db")));
     assert!(target.exists());
     assert!(!root.join("aliases.db").exists());
     let _ = std::fs::remove_dir_all(root);
@@ -252,4 +255,136 @@ fn uninstall_purges_even_when_config_is_unparsable() {
     let content = std::fs::read_to_string(&rc).unwrap();
     assert_eq!(content, "before\nafter\n");
     let _ = std::fs::remove_dir_all(root);
+}
+
+fn isolated_command(
+    root: &std::path::Path,
+    home: &std::path::Path,
+    args: &[&str],
+) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_aliasmgr"))
+        .arg("--config-dir")
+        .arg(root)
+        .args(args)
+        .env_remove("ALIASMGR_CONFIG_DIR")
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn cli_explicit_retain_and_purge_flags_have_stable_exit_codes() {
+    let root = std::env::temp_dir().join(format!(
+        "aliasmgr-cli-uninstall-flags-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ));
+    let home = root.join("home");
+    std::fs::create_dir_all(root.join("generated")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let rc = root.join("bashrc");
+    let rc_content = format!("user before\n{START_MARKER}\n# managed\n{END_MARKER}\nuser after\n");
+    std::fs::write(&rc, &rc_content).unwrap();
+    let target = root.join("script.py");
+    std::fs::write(&target, "print(1)\n").unwrap();
+    let mut config = AppConfig::default();
+    config.shells.bash_rc_path = Some(rc.clone());
+    config.shells.zsh_rc_path = Some(root.join("zshrc"));
+    config.shells.powershell5_profile_path = Some(root.join("ps5.ps1"));
+    config.shells.powershell7_profile_path = Some(root.join("ps7.ps1"));
+    config.save(&AppPaths { root: root.clone() }).unwrap();
+    std::fs::write(root.join("aliases.db"), "db\n").unwrap();
+    std::fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
+    std::fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
+
+    // Explicit --retain behaves like the default and keeps managed data.
+    let retained = isolated_command(&root, &home, &["uninstall", "--retain", "--yes"]);
+    assert!(
+        retained.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&retained.stderr)
+    );
+    assert!(!std::fs::read_to_string(&rc).unwrap().contains(START_MARKER));
+    assert!(std::fs::read_to_string(&rc)
+        .unwrap()
+        .contains("user before"));
+    assert!(root.join("aliases.db").exists());
+    assert!(root.join("generated/bash.sh").exists());
+    assert!(root.join("operation.journal").exists());
+    assert!(target.exists());
+
+    // --retain and --purge-aliases conflict at parse time (clap usage error 2).
+    let conflict = isolated_command(&root, &home, &["uninstall", "--retain", "--purge-aliases"]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(root.join("aliases.db").exists());
+
+    // Re-add a block and purge with explicit --yes.
+    std::fs::write(&rc, &rc_content).unwrap();
+    let purged = isolated_command(&root, &home, &["uninstall", "--purge-aliases", "--yes"]);
+    assert!(
+        purged.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&purged.stderr)
+    );
+    assert!(!root.join("aliases.db").exists());
+    assert!(!root.join("generated/bash.sh").exists());
+    assert!(!root.join("operation.journal").exists());
+    assert!(target.exists(), "target files are never deleted");
+    assert!(root.join("config.toml").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn cli_uninstall_aborts_before_purge_on_unsafe_markers_and_succeeds_when_empty() {
+    let root = std::env::temp_dir().join(format!(
+        "aliasmgr-cli-uninstall-unsafe-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ));
+    let home = root.join("home");
+    std::fs::create_dir_all(root.join("generated")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let rc = root.join("bashrc");
+    let malformed = format!("before\n{END_MARKER}\nuser middle\n{START_MARKER}\nafter\n");
+    std::fs::write(&rc, &malformed).unwrap();
+    let mut config = AppConfig::default();
+    config.shells.bash_rc_path = Some(rc.clone());
+    config.shells.zsh_rc_path = Some(root.join("zshrc"));
+    config.shells.powershell5_profile_path = Some(root.join("ps5.ps1"));
+    config.shells.powershell7_profile_path = Some(root.join("ps7.ps1"));
+    config.save(&AppPaths { root: root.clone() }).unwrap();
+    std::fs::write(root.join("aliases.db"), "db\n").unwrap();
+    std::fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
+
+    let failed = isolated_command(&root, &home, &["uninstall", "--purge-aliases", "--yes"]);
+    assert!(!failed.status.success());
+    assert_eq!(std::fs::read_to_string(&rc).unwrap(), malformed);
+    assert!(root.join("aliases.db").exists());
+    assert!(root.join("generated/bash.sh").exists());
+
+    // A configuration root with nothing to clean succeeds (exit 0).
+    let empty = std::env::temp_dir().join(format!(
+        "aliasmgr-cli-uninstall-empty-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&empty).unwrap();
+    let ok = isolated_command(&empty, &home, &["uninstall", "--retain"]);
+    assert!(
+        ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(empty);
 }

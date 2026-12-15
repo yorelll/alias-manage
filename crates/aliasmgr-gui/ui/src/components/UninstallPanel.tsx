@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  normalizeUninstallPreview,
   tauriInvoke,
   uninstallErrorMessage,
+  uninstallIssueText,
+  uninstallLoaderStateLabel,
   uninstallOutcomeText,
+  uninstallRetainedDataFiles,
   uninstallRiskSummary,
+  type UninstallPreview,
 } from "../lib";
 import { useI18n } from "../language";
 
@@ -15,6 +20,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const [stage, setStage] = useState<Stage>("idle");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [impact, setImpact] = useState<UninstallPreview | null>(null);
   const requestToken = useRef(0);
   const risk = uninstallRiskSummary(purge, language);
 
@@ -26,6 +32,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     setStage("idle");
     setError(null);
     setBusy(false);
+    setImpact(null);
   };
 
   const selectMode = (value: boolean) => {
@@ -39,8 +46,9 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     setBusy(true);
     setError(null);
     try {
-      await tauriInvoke("uninstall_preview", { purge });
+      const plan = normalizeUninstallPreview(await tauriInvoke("uninstall_preview", { purge }));
       if (requestToken.current !== token) return;
+      setImpact(plan);
       setStage("reviewed");
     } catch (reason) {
       if (requestToken.current === token) setError(uninstallErrorMessage(reason, language));
@@ -51,7 +59,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
 
   const confirm = async () => {
     // Two-step guard: the destructive command is unreachable until review completed.
-    if (stage !== "reviewed" || busy) return;
+    if (stage !== "reviewed" || busy || !impact || !impact.canApply) return;
     const token = ++requestToken.current;
     setBusy(true);
     setError(null);
@@ -66,6 +74,8 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
       if (requestToken.current === token) setBusy(false);
     }
   };
+
+  const retainedData = impact ? uninstallRetainedDataFiles(impact) : [];
 
   return (
     <section className="panel danger-zone" aria-labelledby="uninstall-title">
@@ -101,8 +111,88 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
           <h3>{t("uninstall.reviewTitle")}</h3>
           <ul>{risk.removed.map((item) => <li key={item}>{item}</li>)}</ul>
           <p className="hint">{t("uninstall.keptInline", { items: risk.kept.join("; ") })}</p>
+
+          {impact && (
+            <div className="uninstall-impact" data-testid="uninstall-impact">
+              <h4>{t("uninstall.impactTitle")}</h4>
+
+              {impact.blockers.length > 0 && (
+                <div className="form-error" role="alert" data-testid="uninstall-blockers">
+                  <p>{t("uninstall.blockers")}</p>
+                  <ul>
+                    {impact.blockers.map((issue, index) => (
+                      <li key={`blocker-${index}`}>{uninstallIssueText(issue, language)}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {impact.warnings.length > 0 && (
+                <div data-testid="uninstall-warnings">
+                  <p><strong>{t("uninstall.warnings")}</strong></p>
+                  <ul>
+                    {impact.warnings.map((issue, index) => (
+                      <li key={`warning-${index}`}>{uninstallIssueText(issue, language)}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <h4>{t("uninstall.loaders")}</h4>
+              {impact.loaders.length === 0 ? (
+                <p className="hint">{t("uninstall.loader.empty")}</p>
+              ) : (
+                <ul>
+                  {impact.loaders.map((loader, index) => (
+                    <li key={`loader-${index}`}>
+                      {t("uninstall.loader.line", {
+                        shells: loader.shells.join(", "),
+                        state: uninstallLoaderStateLabel(loader.state, language),
+                        target: loader.target,
+                      })}
+                      {loader.willBackup && loader.backupDir && (
+                        <span className="hint">
+                          {" "}
+                          {t("uninstall.loader.backup", { dir: loader.backupDir, keep: impact.backupKeep })}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {impact.mode === "purge" ? (
+                <>
+                  <h4>{t("uninstall.purgeDeletions", { count: impact.purgeDeletions.length })}</h4>
+                  <ul>
+                    {impact.purgeDeletions.map((path) => <li key={`delete-${path}`}>{path}</li>)}
+                  </ul>
+                </>
+              ) : (
+                <>
+                  <h4>{t("uninstall.retainedData", { count: retainedData.length })}</h4>
+                  <ul>
+                    {retainedData.map((path) => <li key={`keep-${path}`}>{path}</li>)}
+                  </ul>
+                </>
+              )}
+
+              <h4>{t("uninstall.retainedBackups")}</h4>
+              {impact.retainedBackups.length === 0 ? (
+                <p className="hint">{t("uninstall.retainedBackups.empty")}</p>
+              ) : (
+                <ul>
+                  {impact.retainedBackups.map((path) => <li key={`backup-${path}`}>{path}</li>)}
+                </ul>
+              )}
+              <p className="hint">{t("uninstall.retainedConfig", { path: impact.configFile })}</p>
+              <p className="boundary-note">{t("uninstall.targetsNeverDeleted")}</p>
+            </div>
+          )}
+
           <p className="form-error" role="alert">
-            {t(purge ? "uninstall.confirmPurgeHint" : "uninstall.confirmUninstallHint")}
+            {impact && !impact.canApply
+              ? t("uninstall.blockedConfirm")
+              : t(purge ? "uninstall.confirmPurgeHint" : "uninstall.confirmUninstallHint")}
           </p>
         </div>
       )}
@@ -126,7 +216,12 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
           </button>
         )}
         {stage === "reviewed" && (
-          <button type="button" className="btn-danger" onClick={confirm} disabled={busy}>
+          <button
+            type="button"
+            className="btn-danger"
+            onClick={confirm}
+            disabled={busy || !impact || !impact.canApply}
+          >
             {busy ? t("uninstall.working") : t(purge ? "uninstall.confirmPurge" : "uninstall.confirmUninstall")}
           </button>
         )}

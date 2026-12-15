@@ -14,6 +14,7 @@ use crate::{
     text,
     theme::Theme,
     tr,
+    uninstall_ui::{UninstallAction, UninstallPhase, UninstallState},
 };
 use aliasmgr_core::{
     bulk::{self, BulkItemResult, BulkOutcome, BulkTarget},
@@ -290,6 +291,7 @@ pub enum Screen {
     Import(ImportState),
     Export(ExportState),
     Settings(Box<SettingsState>),
+    Uninstall(Box<UninstallState>),
     /// First-run wizard, startup repair, the settings shell panel, or the
     /// add/edit preflight. The state machine lives in `shell_setup_ui`.
     ShellSetup(Box<SetupApp>),
@@ -334,6 +336,10 @@ pub struct App {
     pub jobs: Jobs,
     pub saving: bool,
     pub external_pending: bool,
+    /// True while an uninstall worker runs (and after a purge removed the
+    /// database) with an in-memory placeholder connection. Cleared when the
+    /// real database is reopened.
+    pub database_detached: bool,
     /// When the DB snapshot was last refreshed (relative time in the header).
     pub last_refresh: Instant,
     /// Set by the renderer. While the terminal is too small every key except
@@ -419,6 +425,7 @@ impl App {
             jobs: Jobs::new(),
             saving: false,
             external_pending: false,
+            database_detached: false,
             last_refresh: Instant::now(),
             too_small: false,
             last_external_check: Instant::now(),
@@ -972,6 +979,7 @@ impl App {
     fn apply_language_to_screen(screen: &mut Screen, language: Language) {
         match screen {
             Screen::Settings(state) => state.set_language(language),
+            Screen::Uninstall(state) => state.set_language(language),
             Screen::Import(state) => state.lang = language,
             Screen::Export(state) => state.lang = language,
             Screen::ShellSetup(state) => state.set_language(language),
@@ -1157,6 +1165,7 @@ impl App {
             Screen::Import(_) => self.handle_import_key(key),
             Screen::Export(_) => self.handle_export_key(key),
             Screen::Settings(_) => self.handle_settings_key(key),
+            Screen::Uninstall(_) => self.handle_uninstall_key(key),
             Screen::ShellSetup(_) => self.handle_shell_setup_key(key),
         }
     }
@@ -1306,6 +1315,7 @@ impl App {
             KeyCode::Char('I') => self.open_import(),
             KeyCode::Char('X') => self.open_export(),
             KeyCode::Char('S') => self.open_settings(),
+            KeyCode::Char('U') => self.open_uninstall(),
             KeyCode::Char('?') => self.open_help(),
             KeyCode::Char('t') => self.open_tag_filter(),
             KeyCode::Char('o') => self.cycle_sort(false),
@@ -1768,6 +1778,144 @@ impl App {
                 );
             }
         }
+    }
+
+    fn open_uninstall(&mut self) {
+        let state = UninstallState::new(&self.root, self.lang);
+        self.screen = Screen::Uninstall(Box::new(state));
+        self.dirty = true;
+    }
+
+    fn handle_uninstall_key(&mut self, key: KeyEvent) {
+        let action = match &mut self.screen {
+            Screen::Uninstall(state) => state.handle_key(key, &self.root),
+            _ => return,
+        };
+        self.dirty = true;
+        match action {
+            UninstallAction::None => {}
+            UninstallAction::Back => self.leave_uninstall_screen(),
+            UninstallAction::Quit => self.request_quit(),
+            UninstallAction::Start(mode) => self.start_uninstall(mode),
+        }
+    }
+
+    fn start_uninstall(&mut self, mode: aliasmgr_core::uninstall::UninstallMode) {
+        if self.jobs.is_busy() {
+            if let Screen::Uninstall(state) = &mut self.screen {
+                state.on_start_error(tr!(self.lang, Key::BackgroundJobRunning).to_string());
+            }
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::BackgroundJobRunning),
+            );
+            return;
+        }
+        // Close the SQLite handle before the worker runs: on Windows an open
+        // connection can prevent deleting aliases.db, and closing it checkpoints
+        // the WAL so purge leaves no sidecar files behind. The in-memory
+        // placeholder keeps the App usable until the job reports back.
+        let placeholder = match Database::open_in_memory() {
+            Ok(database) => database,
+            Err(error) => {
+                if let Screen::Uninstall(state) = &mut self.screen {
+                    state.on_start_error(error.to_string());
+                }
+                self.set_status(
+                    StatusKind::Error,
+                    tr!(self.lang, Key::UninstallJobFailed, error),
+                );
+                return;
+            }
+        };
+        let previous = std::mem::replace(&mut self.database, placeholder);
+        drop(previous);
+        if self
+            .jobs
+            .start_with_lang(JobKind::Uninstall { mode }, self.root.clone(), self.lang)
+        {
+            self.database_detached = true;
+            if let Screen::Uninstall(state) = &mut self.screen {
+                state.begin_running();
+            }
+            self.set_status(
+                StatusKind::Info,
+                tr!(self.lang, Key::UninstallRunningStatus),
+            );
+        } else {
+            match Database::open(self.root.join("aliases.db")) {
+                Ok(database) => {
+                    self.database = database;
+                    self.database_detached = false;
+                }
+                Err(_) => self.database_detached = true,
+            }
+            if let Screen::Uninstall(state) = &mut self.screen {
+                state.on_start_error(tr!(self.lang, Key::UninstallWorkerFailed).to_string());
+            }
+            self.set_status(
+                StatusKind::Error,
+                tr!(self.lang, Key::UninstallWorkerFailed),
+            );
+        }
+        self.dirty = true;
+    }
+
+    /// Reopens the real database when it still exists after an uninstall job.
+    /// A successful purge leaves the in-memory placeholder until the user
+    /// leaves the result screen or quits.
+    fn reattach_database_after_uninstall(&mut self) {
+        if !self.database_detached || !self.root.join("aliases.db").exists() {
+            return;
+        }
+        match Database::open(self.root.join("aliases.db")) {
+            Ok(database) => {
+                self.database = database;
+                self.database_detached = false;
+            }
+            Err(error) => {
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::RefreshFailed, error));
+            }
+        }
+    }
+
+    fn leave_uninstall_screen(&mut self) {
+        let was_result = matches!(
+            &self.screen,
+            Screen::Uninstall(state) if state.phase == UninstallPhase::Result
+        );
+        self.screen = Screen::Browse;
+        let mut reopened = false;
+        if self.database_detached {
+            // Purge deleted aliases.db. Returning to Browse creates a fresh
+            // empty database so the interactive session stays usable; quitting
+            // from the result screen (q/Ctrl+C) leaves the root purged.
+            match Database::open(self.root.join("aliases.db")) {
+                Ok(database) => {
+                    self.database = database;
+                    self.database_detached = false;
+                    reopened = true;
+                }
+                Err(error) => {
+                    self.set_status(StatusKind::Error, tr!(self.lang, Key::RefreshFailed, error));
+                    self.dirty = true;
+                    return;
+                }
+            }
+        }
+        if was_result || reopened {
+            let _ = self.reload();
+        }
+        if was_result {
+            if reopened {
+                self.set_status(
+                    StatusKind::Info,
+                    tr!(self.lang, Key::UninstallFreshDatabase),
+                );
+            }
+            self.start_shell_scan();
+        }
+        self.dirty = true;
     }
 
     fn handle_settings_key(&mut self, key: KeyEvent) {
@@ -3389,11 +3537,68 @@ impl App {
                     state.busy = false;
                     state.error = Some(message.clone());
                 }
+                if let Screen::Uninstall(state) = &mut self.screen {
+                    state.on_job_error(
+                        tr!(self.lang, Key::UninstallJobFailed, &message).to_string(),
+                    );
+                }
+                self.reattach_database_after_uninstall();
                 self.set_status(
                     StatusKind::Error,
                     tr!(self.lang, Key::BackgroundJobFailed, message),
                 );
             }
+            JobResult::Uninstall(result) => match result {
+                Ok(report) => {
+                    let detached_after =
+                        self.database_detached && !self.root.join("aliases.db").exists();
+                    self.reattach_database_after_uninstall();
+                    let success = report.is_success();
+                    let removed_blocks = report.removed_loader_blocks.len();
+                    let removed_files = report.removed_files.len();
+                    let errors = report.errors.len();
+                    self.reload();
+                    if let Screen::Uninstall(state) = &mut self.screen {
+                        state.on_result(report);
+                    }
+                    if success {
+                        self.set_status(
+                            StatusKind::Success,
+                            tr!(
+                                self.lang,
+                                Key::UninstallCompletedStatus,
+                                removed_blocks,
+                                removed_files
+                            ),
+                        );
+                    } else {
+                        self.set_status(
+                            StatusKind::Warning,
+                            tr!(self.lang, Key::UninstallCompletedWithErrorsStatus, errors),
+                        );
+                    }
+                    // After a purge the placeholder stays until the user leaves
+                    // the result screen; the snapshot is already empty.
+                    if detached_after {
+                        self.external_pending = false;
+                    }
+                    self.start_shell_scan();
+                }
+                Err(error) => {
+                    self.reattach_database_after_uninstall();
+                    self.reload();
+                    if let Screen::Uninstall(state) = &mut self.screen {
+                        state.on_job_error(
+                            tr!(self.lang, Key::UninstallJobFailed, &error).to_string(),
+                        );
+                    }
+                    self.set_status(
+                        StatusKind::Error,
+                        tr!(self.lang, Key::UninstallJobFailed, error),
+                    );
+                    self.start_shell_scan();
+                }
+            },
             JobResult::Loader(result) => match result {
                 Ok(outcome) => {
                     self.reload();
@@ -3630,6 +3835,10 @@ pub fn help_lines_in(language: Language) -> Vec<String> {
         tr!(language, Key::HelpLineNotes3).to_string(),
         tr!(language, Key::HelpLineNotes4).to_string(),
         tr!(language, Key::HelpLineNotes5).to_string(),
+        String::new(),
+        tr!(language, Key::HelpLineUninstall).to_string(),
+        tr!(language, Key::HelpLineUninstall1).to_string(),
+        tr!(language, Key::HelpLineUninstall2).to_string(),
     ]);
     lines
 }
@@ -6143,8 +6352,14 @@ mod tests {
         let help_zh = help_lines_in(Language::Zh).join("\n");
         assert!(help_en.contains("BROWSE"));
         assert!(help_en.contains("python_script"));
+        assert!(help_en.contains("UNINSTALL"));
+        assert!(help_en.contains("U: choose retain (default) or purge"));
+        assert!(help_en.contains("Purge needs a second explicit confirmation"));
         assert!(help_zh.contains("浏览"));
         assert!(help_zh.contains("Python 脚本"));
+        assert!(help_zh.contains("卸载"));
+        assert!(help_zh.contains("U：选择保留（默认）或清除"));
+        assert!(help_zh.contains("清除需要第二次显式确认"));
         assert!(help_zh.contains("状态层"));
         assert!(!help_zh.contains("BROWSE"));
         assert!(!help_zh.contains("python_script"));
@@ -7404,6 +7619,335 @@ mod tests {
         wait_for_jobs(&mut app);
         assert!(matches!(app.screen, Screen::SyncReport(_)));
         assert!(!app.jobs.is_busy());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    static UNINSTALL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct UninstallHome {
+        root: PathBuf,
+        userprofile: Option<std::ffi::OsString>,
+        home: Option<std::ffi::OsString>,
+    }
+
+    impl UninstallHome {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "aliasmgr-tui-uninstall-home-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_nanos())
+                    .unwrap_or_default()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let userprofile = std::env::var_os("USERPROFILE");
+            let home = std::env::var_os("HOME");
+            std::env::set_var("USERPROFILE", &root);
+            std::env::set_var("HOME", &root);
+            Self {
+                root,
+                userprofile,
+                home,
+            }
+        }
+    }
+
+    impl Drop for UninstallHome {
+        fn drop(&mut self) {
+            match self.userprofile.take() {
+                Some(value) => std::env::set_var("USERPROFILE", value),
+                None => std::env::remove_var("USERPROFILE"),
+            }
+            match self.home.take() {
+                Some(value) => std::env::set_var("HOME", value),
+                None => std::env::remove_var("HOME"),
+            }
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn prepare_uninstall_files(root: &std::path::Path) -> PathBuf {
+        std::fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
+        std::fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
+        std::fs::create_dir_all(root.join("backups/rc")).unwrap();
+        std::fs::write(root.join("backups/rc/old.bak"), "old backup\n").unwrap();
+        let target = root.join("target.py");
+        std::fs::write(&target, "print(1)\n").unwrap();
+        target
+    }
+
+    #[test]
+    fn tui_uninstall_retain_runs_in_background_and_keeps_data() {
+        let _env = UNINSTALL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = UninstallHome::new("retain");
+        let root = temp_root("uninstall-retain");
+        let target = prepare_uninstall_files(&root);
+        let profile = root.join("bashrc");
+        let mut app = App::new(root.clone()).unwrap();
+        seed(&app, "gs", "git");
+        app.reload();
+        let names_before: Vec<String> = app
+            .snapshot
+            .aliases
+            .iter()
+            .map(|alias| alias.name.clone())
+            .collect();
+
+        app.handle_key(key(KeyCode::Char('U')));
+        let Screen::Uninstall(state) = &app.screen else {
+            panic!("U must open the uninstall screen");
+        };
+        assert_eq!(state.phase, UninstallPhase::Choose);
+        assert_eq!(state.mode, aliasmgr_core::uninstall::UninstallMode::Retain);
+        assert!(state
+            .plan
+            .loaders
+            .iter()
+            .any(|loader| loader.target == profile
+                && !loader.state.is_blocked()
+                && loader.will_remove_block));
+
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &app.screen,
+            Screen::Uninstall(state) if state.phase == UninstallPhase::Confirm
+        ));
+        app.handle_key(key(KeyCode::Char('y')));
+        // The worker is spawned; the UI does not block and the DB handle is
+        // released until the result arrives.
+        assert!(app.database_detached);
+        assert!(matches!(
+            &app.screen,
+            Screen::Uninstall(state) if state.phase == UninstallPhase::Running
+        ));
+        wait_for_jobs(&mut app);
+        assert!(!app.jobs.is_busy());
+        assert!(!app.database_detached);
+        assert!(root.join("aliases.db").exists());
+        assert!(root.join("generated/bash.sh").exists());
+        assert!(root.join("operation.journal").exists());
+        assert!(root.join("backups/rc/old.bak").exists());
+        assert!(root.join("config.toml").exists());
+        assert!(target.exists());
+        let content = std::fs::read_to_string(&profile).unwrap();
+        assert!(!content.contains(aliasmgr_core::shells::common::START_MARKER));
+        let Screen::Uninstall(state) = &app.screen else {
+            panic!("result screen must stay open");
+        };
+        assert_eq!(state.phase, UninstallPhase::Result);
+        let report = state.report.as_ref().expect("result report");
+        assert!(report.is_success());
+        assert!(report.loader_removed);
+        assert_eq!(report.removed_loader_blocks, vec![profile.clone()]);
+        assert!(!report.profile_backups.is_empty());
+        assert!(report.removed_files.is_empty());
+        assert_eq!(report.retained_files.len(), 3);
+        assert!(app.status.text.contains("Uninstall completed"));
+
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        let names_after: Vec<String> = app
+            .snapshot
+            .aliases
+            .iter()
+            .map(|alias| alias.name.clone())
+            .collect();
+        assert_eq!(names_before, names_after);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tui_uninstall_purge_needs_second_confirm_and_refreshes_state() {
+        let _env = UNINSTALL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = UninstallHome::new("purge");
+        let root = temp_root("uninstall-purge");
+        let target = prepare_uninstall_files(&root);
+        let profile = root.join("bashrc");
+        let mut app = App::new(root.clone()).unwrap();
+        seed(&app, "gs", "git");
+        app.reload();
+        assert!(!app.snapshot.aliases.is_empty());
+
+        app.handle_key(key(KeyCode::Char('U')));
+        app.handle_key(key(KeyCode::Char('p')));
+        let Screen::Uninstall(state) = &app.screen else {
+            panic!("uninstall screen expected");
+        };
+        assert_eq!(state.mode, aliasmgr_core::uninstall::UninstallMode::Purge);
+        assert!(state.plan.purge_deletions.len() >= 3);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &app.screen,
+            Screen::Uninstall(state) if state.phase == UninstallPhase::Confirm
+        ));
+        // First y only opens the extra purge confirmation.
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(matches!(
+            &app.screen,
+            Screen::Uninstall(state) if state.phase == UninstallPhase::ConfirmPurge
+        ));
+        assert!(!app.jobs.is_busy());
+        assert!(!app.database_detached);
+        // n/Esc cancels safely; reopening goes through both confirmations.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(root.join("aliases.db").exists());
+        app.handle_key(key(KeyCode::Char('U')));
+        app.handle_key(key(KeyCode::Char('p')));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('y')));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.database_detached);
+        assert!(matches!(
+            &app.screen,
+            Screen::Uninstall(state) if state.phase == UninstallPhase::Running
+        ));
+        wait_for_jobs(&mut app);
+        assert!(!app.jobs.is_busy());
+        assert!(app.database_detached, "purged DB stays detached on result");
+        assert!(!root.join("aliases.db").exists());
+        assert!(!root.join("generated/bash.sh").exists());
+        assert!(!root.join("operation.journal").exists());
+        assert!(target.exists(), "target files are never deleted");
+        assert!(root.join("backups/rc/old.bak").exists());
+        assert!(root.join("config.toml").exists());
+        let content = std::fs::read_to_string(&profile).unwrap();
+        assert!(!content.contains(aliasmgr_core::shells::common::START_MARKER));
+        let Screen::Uninstall(state) = &app.screen else {
+            panic!("result screen expected");
+        };
+        assert_eq!(state.phase, UninstallPhase::Result);
+        let report = state.report.as_ref().expect("report");
+        assert_eq!(report.mode, aliasmgr_core::uninstall::UninstallMode::Purge);
+        assert!(report.is_success());
+        assert!(report
+            .removed_files
+            .iter()
+            .any(|p| p.ends_with("aliases.db")));
+        assert!(app.snapshot.aliases.is_empty());
+
+        // Returning to Browse creates a fresh empty DB so the TUI stays usable.
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(!app.database_detached);
+        assert!(root.join("aliases.db").exists());
+        assert!(app.snapshot.aliases.is_empty());
+        assert!(app.status.text.contains("fresh empty database"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tui_uninstall_purge_quit_from_result_leaves_data_purged() {
+        let _env = UNINSTALL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = UninstallHome::new("purge-quit");
+        let root = temp_root("uninstall-purge-quit");
+        prepare_uninstall_files(&root);
+        let mut app = App::new(root.clone()).unwrap();
+        seed(&app, "gs", "git");
+        app.reload();
+        app.handle_key(key(KeyCode::Char('U')));
+        app.handle_key(key(KeyCode::Char('p')));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('y')));
+        app.handle_key(key(KeyCode::Char('y')));
+        wait_for_jobs(&mut app);
+        assert!(!root.join("aliases.db").exists());
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(app.should_quit);
+        assert!(!root.join("aliases.db").exists());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tui_uninstall_blocked_profile_refuses_and_writes_nothing() {
+        let _env = UNINSTALL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = UninstallHome::new("blocked");
+        let root = temp_root("uninstall-blocked");
+        let profile = root.join("bashrc");
+        let malformed = format!(
+            "before\n{}\nuser middle\n{}\nafter\n",
+            aliasmgr_core::shells::common::END_MARKER,
+            aliasmgr_core::shells::common::START_MARKER
+        );
+        std::fs::write(&profile, &malformed).unwrap();
+        std::fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.handle_key(key(KeyCode::Char('U')));
+        let Screen::Uninstall(state) = &app.screen else {
+            panic!("uninstall screen expected");
+        };
+        assert!(state.is_blocked());
+        assert!(state
+            .plan
+            .blockers
+            .iter()
+            .any(|blocker| blocker.code == "loader_unsafe"));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &app.screen,
+            Screen::Uninstall(state) if state.phase == UninstallPhase::Choose
+        ));
+        let Screen::Uninstall(state) = &app.screen else {
+            panic!("still on uninstall screen");
+        };
+        assert!(state.error.is_some());
+        assert!(!app.jobs.is_busy());
+        assert!(app.status.text.is_empty() || !app.status.text.contains("completed"));
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), malformed);
+        assert!(root.join("aliases.db").exists());
+        assert!(root.join("generated/bash.sh").exists());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn u_key_is_text_inside_editor_and_filter_and_refused_while_job_busy() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('e')));
+        let before = match &app.screen {
+            Screen::Editor(editor) => editor.draft.name.clone(),
+            _ => panic!("editor expected"),
+        };
+        app.handle_key(key(KeyCode::Char('U')));
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("U must not leave the editor");
+        };
+        assert_eq!(editor.draft.name, format!("{before}U"));
+
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Char('n')));
+        if let Some(Modal::ConfirmDiscard) = &app.modal {
+            app.handle_key(key(KeyCode::Char('y')));
+        }
+        if !matches!(app.screen, Screen::Browse) {
+            app.screen = Screen::Browse;
+        }
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Char('U')));
+        assert_eq!(app.filter.input.value(), "U");
+        assert!(matches!(app.screen, Screen::Browse));
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Esc));
+
+        // A busy background job refuses to start an uninstall without
+        // detaching the database.
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Char('U')));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(!app.database_detached);
+        assert!(matches!(
+            &app.screen,
+            Screen::Uninstall(state) if state.phase == UninstallPhase::Confirm && state.error.is_some()
+        ));
+        assert!(app.status.text.to_lowercase().contains("background"));
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

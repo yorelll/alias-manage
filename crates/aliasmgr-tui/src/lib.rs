@@ -18,6 +18,7 @@ mod terminal;
 mod text;
 mod theme;
 mod ui;
+mod uninstall_ui;
 
 pub use app::App;
 pub use shell_setup_ui::run_shell_setup;

@@ -24,7 +24,8 @@ pub fn requires_confirmation(command: &Command) -> bool {
         Command::Remove { yes: false, .. }
             | Command::Uninstall {
                 purge_aliases: true,
-                yes: false
+                yes: false,
+                ..
             }
     )
 }
@@ -823,37 +824,21 @@ pub fn import_summary(report: &ImportReport) -> String {
     )
 }
 pub fn uninstall(config_dir: Option<&str>, purge: bool) -> Result<(), AliasError> {
-    let paths = AppPaths::discover(config_dir.map(Path::new));
-    // A broken config must not prevent purge and loader cleanup.
-    let config = paths.load_config().unwrap_or_default();
-    // Shared resolution includes platform defaults for PowerShell and the
-    // config-root RC fallbacks for Bash/Zsh, matching the install path.
-    let mut loaders = aliasmgr_core::integration::all_loader_targets(&config, &paths)
-        .into_iter()
-        .map(|(_, target)| target.path)
-        .collect::<Vec<PathBuf>>();
-    loaders.retain(|path| path.exists());
-    loaders.sort();
-    loaders.dedup();
-    // Loader blocks live in user profiles: only a changed profile is rewritten, with a backup.
-    // Do this before the destructive purge so a malformed profile aborts without data loss.
-    for loader in &loaders {
-        let content = std::fs::read_to_string(loader)?;
-        let cleaned = aliasmgr_core::shells::common::remove_loader(&content)?;
-        if cleaned != content {
-            aliasmgr_core::shells::common::write_profile_content_with_keep(
-                loader,
-                &cleaned,
-                config.backups.rc_keep,
-            )?;
-        }
-    }
+    let paths = paths_for(config_dir);
     let mode = if purge {
-        aliasmgr_core::uninstall::UninstallMode::PurgeAliases
+        aliasmgr_core::uninstall::UninstallMode::Purge
     } else {
-        aliasmgr_core::uninstall::UninstallMode::RetainAliases
+        aliasmgr_core::uninstall::UninstallMode::Retain
     };
-    aliasmgr_core::uninstall::uninstall(&paths.root, mode, None)?;
+    // Shared plan/apply: permissive config load, shared loader resolution,
+    // backup/retention, blocker abort and the purge whitelist all live in core.
+    let report = aliasmgr_core::uninstall::apply_uninstall_for(&paths, mode)?;
+    if let Some(error) = report.errors.first() {
+        return Err(AliasError::Io(std::io::Error::other(format!(
+            "{}: {}",
+            error.code, error.detail
+        ))));
+    }
     Ok(())
 }
 
@@ -1376,6 +1361,7 @@ mod tests {
         .is_ok());
 
         let purge = Command::Uninstall {
+            retain: false,
             purge_aliases: true,
             yes: false,
         };
@@ -1386,6 +1372,7 @@ mod tests {
         ));
         assert!(ensure_interactive(
             &Command::Uninstall {
+                retain: false,
                 purge_aliases: true,
                 yes: true
             },
@@ -1394,6 +1381,7 @@ mod tests {
         .is_ok());
         assert!(ensure_interactive(
             &Command::Uninstall {
+                retain: false,
                 purge_aliases: false,
                 yes: false
             },

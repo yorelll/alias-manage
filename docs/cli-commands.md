@@ -233,14 +233,14 @@ names survive. PowerShell doubles embedded single quotes; POSIX shells use
 
 ## Uninstall
 
-`uninstall [--purge-aliases] [--yes]`
+`uninstall [--retain | --purge-aliases] [--yes]`
 
-1. Loader cleanup runs first. For every shell it visits every candidate profile: the configured path (when set), the platform-default home RC (`$HOME/.bashrc` / `.zshrc`, or `%USERPROFILE%` on Windows), and the older `<config-root>/.bashrc` / `.zshrc` fallback for Bash/Zsh; PowerShell uses its platform-default profile. This removes blocks written before an override was configured. A profile is rewritten only when a block was removed, with a backup and the configured RC retention limit. A malformed, unpaired, duplicated, or out-of-order marker aborts before any destructive step.
-2. Retain mode (default) keeps `generated/` and `aliases.db`. Generated files are self-contained and do not require the `aliasmgr` program at Shell startup.
-3. Purge mode (`--purge-aliases`) removes the managed generated files (`generated/bash.sh`, `generated/zsh.sh`, `generated/powershell5.ps1`, `generated/powershell7.ps1`), `aliases.db`, and `operation.journal`. It never deletes a target file referenced by an alias. Directories and backups are left in place.
+1. Planning and applying both come from the shared core `uninstall` module (`plan_uninstall`/`apply_uninstall`, also used by the GUI and TUI). Loader cleanup runs first. For every shell it visits every candidate profile: the configured path (when set), the platform-default home RC (`$HOME/.bashrc` / `.zshrc`, or `%USERPROFILE%` on Windows), and the older `<config-root>/.bashrc` / `.zshrc` fallback for Bash/Zsh; PowerShell uses its platform-default profile. This removes blocks written before an override was configured. A profile is rewritten only when a block was removed, with a backup under `<profile parent>/backups/rc` and the configured RC retention limit (`backups.rc_keep`, at least 1 for a fresh backup). A malformed, unpaired, duplicated, or out-of-order marker (or an unreadable profile) is a blocker: it aborts before any profile write, backup or purge, leaving all files untouched.
+2. Retain mode (default, or explicit `--retain`) keeps `generated/`, `aliases.db`, `operation.journal`, `config.toml` and backups. Generated files are self-contained and do not require the `aliasmgr` program at Shell startup. `--retain` conflicts with `--purge-aliases` (clap usage error, exit 2).
+3. Purge mode (`--purge-aliases`) removes the managed generated files (`generated/bash.sh`, `generated/zsh.sh`, `generated/powershell5.ps1`, `generated/powershell7.ps1`), `aliases.db`, and `operation.journal`; this whitelist is the only deletion set. It never deletes a target file referenced by an alias, `config.toml`, backups or unrelated files/directories. Runtime write/removal failures skip the purge after a loader write failure and are reported on stderr with a non-zero exit code instead of being reported as success. Repeating either mode is idempotent.
 4. Purge without `--yes` in a non-interactive process fails with `ConfirmationRequired` (exit 14). Retain mode does not require confirmation.
 
-Package-manager hooks and MSI integration are documented in `docs/uninstall.md` and are not implemented in this pre-GUI phase.
+The GUI (`uninstall_preview`/`uninstall_confirm`) and TUI (`U`) call the same core plan/apply: the GUI renders the plan DTO in `UninstallPanel`; the TUI shows the plan, requires a second explicit confirmation for purge and runs the apply in its background job worker. Package-manager hooks and MSI integration are still not implemented (R2.5 boundary; see `docs/uninstall.md`).
 
 ## Related documentation
 

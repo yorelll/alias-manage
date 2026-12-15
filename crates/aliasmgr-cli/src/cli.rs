@@ -526,13 +526,22 @@ importable on every supported shell.",
     #[command(
         about = "Remove Alias Manager's loader blocks and optionally its data",
         long_about = "Remove marked loader blocks from configured shell profiles first, then either \
-retain the database and generated files (default) or purge them with --purge-aliases. Referenced \
-target files are never deleted. Purge requires --yes in a non-interactive process.",
+retain the database and generated files (default, also accepted explicitly with --retain) or \
+purge them with --purge-aliases. Referenced target files, backups and config.toml are never \
+deleted. Purge requires --yes in a non-interactive process.",
         after_help = "EXAMPLES:\n  \
 aliasmgr uninstall\n  \
+aliasmgr uninstall --retain --yes\n  \
 aliasmgr uninstall --purge-aliases --yes"
     )]
     Uninstall {
+        /// Explicitly keep the database and generated files (default).
+        #[arg(
+            long,
+            conflicts_with = "purge_aliases",
+            help = "Keep the database and generated files (default); conflicts with --purge-aliases."
+        )]
+        retain: bool,
         /// Also delete the database and generated files.
         #[arg(
             long,

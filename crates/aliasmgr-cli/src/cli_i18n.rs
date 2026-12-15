@@ -330,8 +330,8 @@ fn command_zh(path: &str) -> Option<CommandZh> {
         },
         "aliasmgr uninstall" => CommandZh {
             about: "移除 Alias Manager 的 loader 块并可选移除数据",
-            long_about: "先从已配置的 Shell 配置文件中移除标记 loader 块，然后保留数据库和生成文件（默认），或使用 --purge-aliases 清除它们。被引用的目标文件绝不会删除。在非交互进程中清除需要 --yes。",
-            after_help: Some("示例:\n  aliasmgr uninstall\n  aliasmgr uninstall --purge-aliases --yes"),
+            long_about: "先从已配置的 Shell 配置文件中移除标记 loader 块，然后保留数据库和生成文件（默认，也可用 --retain 显式指定），或使用 --purge-aliases 清除它们。被引用的目标文件、备份和 config.toml 绝不会删除。在非交互进程中清除需要 --yes。",
+            after_help: Some("示例:\n  aliasmgr uninstall\n  aliasmgr uninstall --retain --yes\n  aliasmgr uninstall --purge-aliases --yes"),
         },
         "aliasmgr language" => CommandZh {
             about: "显示或设置共享的界面语言",
@@ -563,6 +563,10 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
             Some("文件"),
         ),
 
+        ("aliasmgr uninstall", "retain") => (
+            "保留数据库和生成文件（默认）；与 --purge-aliases 互斥。",
+            None,
+        ),
         ("aliasmgr uninstall", "purge_aliases") => (
             "同时删除数据库和生成的定义文件。",
             None,

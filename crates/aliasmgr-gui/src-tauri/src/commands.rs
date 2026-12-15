@@ -1610,50 +1610,144 @@ pub fn config_save(settings: SettingsDto) -> Result<SettingsDto, String> {
     })
 }
 
-#[tauri::command(async)]
-pub fn uninstall_preview(purge: bool) -> Result<Vec<String>, String> {
-    Ok(if purge {
-        vec!["将删除 Alias Manager 生成文件、数据库和标记加载块；引用目标文件保持不变".into()]
-    } else {
-        vec!["将移除加载块并保留生成别名；引用目标文件保持不变".into()]
-    })
+/// Serializable loader target row in the uninstall impact preview.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallLoaderTargetDto {
+    pub shells: Vec<String>,
+    pub target: String,
+    /// `missing`, `present`, `shared`, `unsafe` or `unreadable`.
+    pub state: String,
+    pub will_remove_block: bool,
+    pub will_backup: bool,
+    pub backup_dir: Option<String>,
 }
 
+/// Serializable warning/blocker row in the uninstall impact preview.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallIssueDto {
+    pub code: String,
+    pub shell: Option<String>,
+    pub path: Option<String>,
+    pub detail: String,
+}
+
+/// Read-only impact preview built from the shared core uninstall plan.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallPreviewDto {
+    pub mode: String,
+    pub loaders: Vec<UninstallLoaderTargetDto>,
+    pub generated_files: Vec<String>,
+    pub database: String,
+    pub database_exists: bool,
+    pub journal: String,
+    pub journal_exists: bool,
+    pub purge_deletions: Vec<String>,
+    pub retained_backups: Vec<String>,
+    pub config_file: String,
+    pub config_exists: bool,
+    pub config_retained: bool,
+    pub backup_keep: usize,
+    pub target_files_never_deleted: bool,
+    pub warnings: Vec<UninstallIssueDto>,
+    pub blockers: Vec<UninstallIssueDto>,
+    pub can_apply: bool,
+}
+
+fn uninstall_mode(purge: bool) -> aliasmgr_core::uninstall::UninstallMode {
+    if purge {
+        aliasmgr_core::uninstall::UninstallMode::Purge
+    } else {
+        aliasmgr_core::uninstall::UninstallMode::Retain
+    }
+}
+
+fn uninstall_issue_dto(issue: &aliasmgr_core::uninstall::UninstallIssue) -> UninstallIssueDto {
+    UninstallIssueDto {
+        code: issue.code.clone(),
+        shell: issue.shell.clone(),
+        path: issue
+            .path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        detail: issue.detail.clone(),
+    }
+}
+
+fn uninstall_preview_dto(plan: &aliasmgr_core::uninstall::UninstallPlan) -> UninstallPreviewDto {
+    UninstallPreviewDto {
+        mode: plan.mode.as_str().to_string(),
+        loaders: plan
+            .loaders
+            .iter()
+            .map(|loader| UninstallLoaderTargetDto {
+                shells: loader.shells.clone(),
+                target: loader.target.to_string_lossy().into_owned(),
+                state: loader.state.as_str().to_string(),
+                will_remove_block: loader.will_remove_block,
+                will_backup: loader.will_backup,
+                backup_dir: loader
+                    .backup_dir
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned()),
+            })
+            .collect(),
+        generated_files: plan
+            .generated_files
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        database: plan.database.to_string_lossy().into_owned(),
+        database_exists: plan.database_exists,
+        journal: plan.journal.to_string_lossy().into_owned(),
+        journal_exists: plan.journal_exists,
+        purge_deletions: plan
+            .purge_deletions
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        retained_backups: plan
+            .retained_backups
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        config_file: plan.config_file.to_string_lossy().into_owned(),
+        config_exists: plan.config_exists,
+        config_retained: plan.config_retained,
+        backup_keep: plan.backup_keep,
+        target_files_never_deleted: plan.target_files_never_deleted,
+        warnings: plan.warnings.iter().map(uninstall_issue_dto).collect(),
+        blockers: plan.blockers.iter().map(uninstall_issue_dto).collect(),
+        can_apply: plan.can_apply(),
+    }
+}
+
+/// Read-only uninstall impact preview from the shared core plan. Never writes.
+#[tauri::command(async)]
+pub fn uninstall_preview(purge: bool) -> Result<UninstallPreviewDto, String> {
+    let paths = AppPaths::discover(None);
+    let plan = aliasmgr_core::uninstall::plan_uninstall_for(&paths, uninstall_mode(purge));
+    Ok(uninstall_preview_dto(&plan))
+}
+
+/// Confirmed uninstall via the shared core plan/apply. Loader failures keep
+/// their stable `loader_*` code (matching the existing GUI contract) and a
+/// blocked plan aborts before any profile or data file is touched.
 #[tauri::command(async)]
 pub fn uninstall_confirm(purge: bool) -> Result<Vec<String>, String> {
-    use aliasmgr_core::shells::common::{remove_loader, write_profile_content};
-
     let paths = AppPaths::discover(None);
-    let config = paths.load_config().unwrap_or_default();
-    // Shared resolution includes platform defaults for PowerShell and the
-    // config-root RC fallbacks for Bash/Zsh, so a loader installed from the
-    // Doctor page is actually removed even when no explicit path is configured.
-    let mut loaders: Vec<std::path::PathBuf> =
-        aliasmgr_core::integration::all_loader_targets(&config, &paths)
-            .into_iter()
-            .map(|(_, target)| target.path)
-            .collect();
-    loaders.sort();
-    loaders.dedup();
-
-    // Remove loader blocks before any destructive cleanup so a loader error
-    // aborts while the generated files and database are still intact.
-    for loader in loaders.iter().filter(|path| path.exists()) {
-        let content = std::fs::read_to_string(loader)
-            .map_err(|error| loader_error_code(&aliasmgr_core::error::AliasError::Io(error)))?;
-        let cleaned = remove_loader(&content).map_err(|error| loader_error_code(&error))?;
-        if cleaned != content {
-            write_profile_content(loader, &cleaned).map_err(|error| loader_error_code(&error))?;
-        }
+    let report = aliasmgr_core::uninstall::apply_uninstall_for(&paths, uninstall_mode(purge))
+        .map_err(|error| loader_error_code(&error))?;
+    if let Some(error) = report.errors.first() {
+        // Keep runtime failure detail visible in the GUI instead of collapsing
+        // it into a generic loader code.
+        return Err(format!(
+            "uninstall failed ({}): {}",
+            error.code, error.detail
+        ));
     }
-
-    let mode = if purge {
-        aliasmgr_core::uninstall::UninstallMode::PurgeAliases
-    } else {
-        aliasmgr_core::uninstall::UninstallMode::RetainAliases
-    };
-    aliasmgr_core::uninstall::uninstall(&paths.root, mode, None)
-        .map_err(|error| error.to_string())?;
     Ok(vec!["卸载清理已完成；引用目标文件未处理".into()])
 }
 
@@ -3390,6 +3484,151 @@ mod tests {
                 .contains("user middle"),
             "uninstall must not rewrite the malformed profile"
         );
+    }
+
+    #[test]
+    fn uninstall_preview_uses_shared_plan_and_never_writes() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("uninstall-preview-plan");
+        configure_powershell_profiles(&config.root);
+        let profile = config.root.join("bashrc");
+        let loader = aliasmgr_core::shells::common::render_loader(
+            &AppPaths {
+                root: config.root.clone(),
+            }
+            .generated_path("bash"),
+        );
+        let content =
+            aliasmgr_core::shells::common::install_loader("user line\n", &loader).unwrap();
+        std::fs::write(&profile, &content).unwrap();
+        std::fs::create_dir_all(config.root.join("generated")).unwrap();
+        std::fs::write(config.root.join("generated/bash.sh"), "generated\n").unwrap();
+        std::fs::write(config.root.join("aliases.db"), "db\n").unwrap();
+        std::fs::write(config.root.join("operation.journal"), "state=completed\n").unwrap();
+        std::fs::create_dir_all(config.root.join("backups/db")).unwrap();
+        std::fs::write(config.root.join("backups/db/old.db"), "old\n").unwrap();
+        let target = config.root.join("tool.py");
+        std::fs::write(&target, "print(1)\n").unwrap();
+
+        let retain = uninstall_preview(false).unwrap();
+        assert_eq!(retain.mode, "retain");
+        assert!(retain.can_apply);
+        assert!(retain.target_files_never_deleted);
+        assert!(retain.config_retained);
+        assert!(retain.config_exists);
+        assert!(retain.purge_deletions.is_empty());
+        assert!(retain.database_exists);
+        assert!(retain.journal_exists);
+        assert!(retain
+            .retained_backups
+            .iter()
+            .any(|path| Path::new(path).ends_with("backups/db")));
+        let bash = retain
+            .loaders
+            .iter()
+            .find(|loader| loader.shells == vec!["bash".to_string()])
+            .unwrap();
+        assert_eq!(bash.state, "present");
+        assert!(bash.will_remove_block);
+        assert!(bash.will_backup);
+        assert!(bash
+            .backup_dir
+            .as_deref()
+            .is_some_and(|dir| Path::new(dir).ends_with("backups/rc")));
+
+        let purge = uninstall_preview(true).unwrap();
+        assert_eq!(purge.mode, "purge");
+        assert_eq!(purge.purge_deletions.len(), 3);
+        assert!(purge
+            .purge_deletions
+            .iter()
+            .any(|path| Path::new(path).ends_with("aliases.db")));
+        assert!(purge
+            .purge_deletions
+            .iter()
+            .any(|path| Path::new(path).ends_with("generated/bash.sh")));
+        assert!(purge
+            .purge_deletions
+            .iter()
+            .any(|path| Path::new(path).ends_with("operation.journal")));
+
+        // The preview must be read-only: profile, data files, backups untouched.
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), content);
+        assert!(config.root.join("aliases.db").exists());
+        assert!(config.root.join("generated/bash.sh").exists());
+        assert!(config.root.join("operation.journal").exists());
+        assert!(config.root.join("backups/db/old.db").exists());
+        assert!(target.exists());
+        assert_eq!(
+            std::fs::read_dir(config.root.join("backups/rc"))
+                .unwrap()
+                .count(),
+            0,
+            "preview must not create a profile backup"
+        );
+
+        // Unsafe markers block the plan and refuse confirmation before writing.
+        let malformed = format!(
+            "{}\nuser middle\n{}\n",
+            aliasmgr_core::shells::common::END_MARKER,
+            aliasmgr_core::shells::common::START_MARKER
+        );
+        std::fs::write(&profile, &malformed).unwrap();
+        let blocked = uninstall_preview(true).unwrap();
+        assert!(!blocked.can_apply);
+        assert_eq!(blocked.blockers.len(), 1);
+        assert_eq!(blocked.blockers[0].code, "loader_unsafe");
+        assert_eq!(uninstall_confirm(true).unwrap_err(), "loader_unsafe");
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), malformed);
+        assert!(config.root.join("aliases.db").exists());
+        assert!(config.root.join("generated/bash.sh").exists());
+    }
+
+    #[test]
+    fn uninstall_confirm_purge_removes_only_managed_files_and_keeps_backups_and_targets() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("uninstall-confirm-purge");
+        configure_powershell_profiles(&config.root);
+        let target = config.root.join("script.py");
+        std::fs::write(&target, "print(1)\n").unwrap();
+        std::fs::write(config.root.join("aliases.db"), "db\n").unwrap();
+        std::fs::write(config.root.join("operation.journal"), "state=completed\n").unwrap();
+        std::fs::create_dir_all(config.root.join("generated")).unwrap();
+        for file in ["bash.sh", "zsh.sh", "powershell5.ps1", "powershell7.ps1"] {
+            std::fs::write(config.root.join("generated").join(file), "generated\n").unwrap();
+        }
+        std::fs::create_dir_all(config.root.join("backups/rc")).unwrap();
+        std::fs::write(config.root.join("backups/rc/old.bak"), "backup\n").unwrap();
+        let profile = config.root.join("bashrc");
+        std::fs::write(&profile, "user line\n").unwrap();
+        shell_install("bash".into()).unwrap();
+        let loaded = std::fs::read_to_string(&profile).unwrap();
+        assert!(loaded.contains(aliasmgr_core::shells::common::START_MARKER));
+
+        let outcome = uninstall_confirm(true).unwrap();
+        assert_eq!(outcome, vec!["卸载清理已完成；引用目标文件未处理"]);
+        assert!(target.exists());
+        assert!(config.root.join("backups/rc/old.bak").exists());
+        assert!(config.root.join("config.toml").exists());
+        assert!(!config.root.join("aliases.db").exists());
+        assert!(!config.root.join("operation.journal").exists());
+        for file in ["bash.sh", "zsh.sh", "powershell5.ps1", "powershell7.ps1"] {
+            assert!(!config.root.join("generated").join(file).exists());
+        }
+        let after = std::fs::read_to_string(&profile).unwrap();
+        assert!(!after.contains(aliasmgr_core::shells::common::START_MARKER));
+        assert_eq!(after, "user line\n");
+        // Backup created by removing the loader is kept as well.
+        // shell_install backed up the profile, old.bak existed, and uninstall
+        // backed up the profile again before removing the loader block.
+        let profile_backups = std::fs::read_dir(config.root.join("backups/rc"))
+            .unwrap()
+            .count();
+        assert_eq!(profile_backups, 3);
     }
 
     #[test]

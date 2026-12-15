@@ -14,6 +14,7 @@ SQLite 是唯一事实来源，各 Shell 的生成脚本是可重建的派生文
 - 同步锁、备份与轮转、operation journal、崩溃恢复、生成文件 checksum 与语法检查
 - 统一跨 Shell 导入/导出：同一份 JSON/TOML 文件（带 `format_version` 信封）可在 Bash、Zsh、PowerShell 5.1 和 PowerShell 7 之间迁移；敏感环境变量过滤，预览与确认分离
 - 保留/清除式卸载；从不删除用户引用的目标文件
+- 共享保留/清除式卸载（CLI/GUI/TUI）：先基于 core `uninstall` 生成只读计划（loader 目标与 present/missing/shared/unsafe/unreadable 状态、purge 白名单、保留的备份与 config、明确“目标文件永不删除”、警告与阻塞原因），确认后应用；purge 在 TUI 中还需要第二次显式确认；畸形/不可读 profile 直接阻止且不做部分破坏；目标 EXE/BAT/CMD/PY/PS1/SH/JAR、备份与 `config.toml` 永不删除；`aliasmgr uninstall --retain|--purge-aliases --yes` 显式提供非交互入口（CLI 默认仍为 retain，`--retain` 与 `--purge-aliases` 互斥）
 - 统一终端 UI（`aliasmgr tui`）：列表/搜索/标签过滤/排序、创建/编辑/重命名/启用/禁用/删除、结构化参数编辑、生成预览、后台同步、Doctor、导入/导出与共享 `config.toml` 编辑；Bash/Zsh/PowerShell 5.1/PowerShell 7 共用一个 TUI
 - 保存即完成：`add`/`update`/`remove`/`rename`/`enable`/`disable` 成功后自动同步受影响的 Shell；`--no-sync` 关闭单次自动同步，`runtime.auto_sync = false` 全局关闭
 - 首次 Shell 集成：交互式 `aliasmgr doctor`、TUI 首次启动与 GUI 首次启动都检测四个 Shell、勾选启用、预览并安装 loader、执行同步并显示 reload 命令；TUI 后续启动只检查已启用 Shell 的失效并与一次性新 Shell 提示，正常时保持静默；非 TTY `doctor` 保留文本/JSON 输出
@@ -132,7 +133,7 @@ aliasmgr --config-dir /tmp/aliasmgr-demo tui
 
 需要交互式终端（stdin/stdout 均为 TTY）；管道、CI 或重定向输出中会立即报错退出（退出码 1），不会挂起或输出转义序列。最小可用尺寸 80x24；≥120 列时列表与详情双栏，80–119 列窄屏用 `Enter` 打开详情、`Tab` 在列表/详情间切换焦点、`Esc` 返回；更小尺寸只接受 `q`/`Ctrl+C` 并显示明确的“终端太小”提示，其余按键不会触发任何操作。
 
-常用键：`↑/↓` 或 `j/k` 移动，`Enter` 详情，`/` 搜索，`n` 新建，`e` 编辑，`r` 重命名，`Space` 启用/禁用，`d` 删除，`s` 后台同步，`p` 按别名预览（`f` 切换整文件回退），`D` Doctor，`t` 标签面板（显示每个标签的数量，`Space` 多选，AND 语义与 CLI `--tag` 一致），`o`/`O` 在 `name`/`updated_at`/`created_at`/`target_type`/`enabled` 间切换排序并切换升降序（顶部显示当前排序），`v` 进入多选模式（`Space` 标记、`a` 全选可见、`e`/`u` 批量启停、`d` 批量删除需确认并列出受影响 Shell 与墓碑、`t`/`T` 批量加/去标签、`Esc` 退出；逐项结果与部分失败摘要、成功后按受影响 Shell 自动同步一次），`R` 手动刷新，`I` 导入，`X` 导出，`S` 编辑共享配置，`L` 切换中英文（立即重绘并写回共享配置），`?` 帮助，`q`/`Ctrl+C` 退出；同步结果页 `r` 仅重试失败的 Shell，`Esc` 清除已应用的搜索/标签/排序筛选。编辑时 `Tab` 切换字段、`Ctrl+S` 保存、`Esc` 取消；固定参数逐行编辑（空格、引号、空字符串、CJK 与 `{{args}}` 原样保留，不做拆分或求值）。底部键栏按逻辑分组（导航 / 编辑操作 / 同步查看 / 配置 / 帮助退出），快捷键使用主强调色加粗、标签使用中性色，仅组间用 `│`、组内用 `·`；`ALIASMGR_TUI_ASCII=1` 时回退为 `|`/`-`，80x24 优先保留高优先级整组并丢弃低优先级整组而不截断单个键位，状态行始终保留，删除提示带 `(!)`。
+常用键：`↑/↓` 或 `j/k` 移动，`Enter` 详情，`/` 搜索，`n` 新建，`e` 编辑，`r` 重命名，`Space` 启用/禁用，`d` 删除，`s` 后台同步，`p` 按别名预览（`f` 切换整文件回退），`D` Doctor，`t` 标签面板（显示每个标签的数量，`Space` 多选，AND 语义与 CLI `--tag` 一致），`o`/`O` 在 `name`/`updated_at`/`created_at`/`target_type`/`enabled` 间切换排序并切换升降序（顶部显示当前排序），`v` 进入多选模式（`Space` 标记、`a` 全选可见、`e`/`u` 批量启停、`d` 批量删除需确认并列出受影响 Shell 与墓碑、`t`/`T` 批量加/去标签、`Esc` 退出；逐项结果与部分失败摘要、成功后按受影响 Shell 自动同步一次），`R` 手动刷新，`I` 导入，`X` 导出，`S` 编辑共享配置，`U` 卸载预览与确认（保留/清除），`L` 切换中英文（立即重绘并写回共享配置），`?` 帮助，`q`/`Ctrl+C` 退出；同步结果页 `r` 仅重试失败的 Shell，`Esc` 清除已应用的搜索/标签/排序筛选。编辑时 `Tab` 切换字段、`Ctrl+S` 保存、`Esc` 取消；固定参数逐行编辑（空格、引号、空字符串、CJK 与 `{{args}}` 原样保留，不做拆分或求值）。底部键栏按逻辑分组（导航 / 编辑操作 / 同步查看 / 配置 / 帮助退出），快捷键使用主强调色加粗、标签使用中性色，仅组间用 `│`、组内用 `·`；`ALIASMGR_TUI_ASCII=1` 时回退为 `|`/`-`，80x24 优先保留高优先级整组并丢弃低优先级整组而不截断单个键位，状态行始终保留，删除提示带 `(!)`。
 
 TUI 复用同一 SQLite、校验、同步、Doctor、loader 与 Shell 适配器；保存会写数据库并在 `runtime.auto_sync` 开启时后台同步受影响的 Shell，同步后仍需用户手动执行显示的 reload 命令。首次启动提供 Shell 集成向导，后续启动只做失效检查；添加/编辑前严格检查目标 Shell 的启用状态与 loader。详情区区分四层状态：DB 已写入 / 生成文件已更新 / loader 已安装 / 当前终端是否已加载（未知）。环境变量值默认显示为 `***`，生成预览在渲染前即脱敏。
 
