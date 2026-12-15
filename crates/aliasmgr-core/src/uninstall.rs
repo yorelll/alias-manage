@@ -325,25 +325,28 @@ pub fn plan_uninstall(paths: &AppPaths, config: &AppConfig, mode: UninstallMode)
                 ),
             ));
         }
-        let state = if !loader.target.exists() {
-            UninstallBlockState::Missing
-        } else {
-            match fs::read_to_string(&loader.target) {
-                Err(error) => {
-                    let detail = error.to_string();
-                    let code = integration::loader_error_code(&AliasError::Io(error)).to_string();
-                    UninstallBlockState::Unreadable { code, detail }
-                }
-                Ok(content) => match common::loader_position(&content) {
-                    Err(_) => UninstallBlockState::Unsafe {
-                        detail: "unpaired, duplicated or out-of-order Alias Manager markers"
-                            .to_string(),
-                    },
-                    Ok(LoaderPosition::Missing) => UninstallBlockState::Missing,
-                    Ok(_) if shared => UninstallBlockState::Shared,
-                    Ok(_) => UninstallBlockState::Present,
-                },
+        // Read directly instead of probing `Path::exists()` first: `exists()`
+        // returns false on permission/other metadata errors, which would
+        // misclassify an unreadable profile as missing and let purge run while
+        // the loader block remains. Only `NotFound` means "no profile";
+        // every other read error is an unreadable blocker (matching
+        // `integration::profile_content`).
+        let state = match fs::read_to_string(&loader.target) {
+            Err(error) if error.kind() == ErrorKind::NotFound => UninstallBlockState::Missing,
+            Err(error) => {
+                let detail = error.to_string();
+                let code = integration::loader_error_code(&AliasError::Io(error)).to_string();
+                UninstallBlockState::Unreadable { code, detail }
             }
+            Ok(content) => match common::loader_position(&content) {
+                Err(_) => UninstallBlockState::Unsafe {
+                    detail: "unpaired, duplicated or out-of-order Alias Manager markers"
+                        .to_string(),
+                },
+                Ok(LoaderPosition::Missing) => UninstallBlockState::Missing,
+                Ok(_) if shared => UninstallBlockState::Shared,
+                Ok(_) => UninstallBlockState::Present,
+            },
         };
         match &state {
             UninstallBlockState::Unsafe { detail } => blockers.push(issue(
@@ -470,10 +473,11 @@ pub fn apply_uninstall(
     // that became unreadable or malformed after planning aborts cleanly.
     let mut prepared: Vec<(PathBuf, String)> = Vec::new();
     for loader in &plan.loaders {
-        if !loader.target.exists() {
-            continue;
-        }
-        let content = fs::read_to_string(&loader.target)?;
+        let content = match fs::read_to_string(&loader.target) {
+            Ok(content) => content,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
         let cleaned = common::remove_loader(&content)?;
         if cleaned != content {
             prepared.push((loader.target.clone(), cleaned));
@@ -967,6 +971,96 @@ mod tests {
         assert_eq!(loader.state.as_str(), "unreadable");
         assert!(apply_uninstall(&paths(&root), &config, UninstallMode::Retain).is_err());
         assert!(rc.is_dir());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn non_not_found_profile_read_errors_are_blockers_not_missing() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("read-error");
+        let root = temp_root("read-error");
+        seed_managed_files(&root);
+        let mut config = isolated_config(&root);
+        // A path with an interior NUL fails metadata/read with InvalidInput:
+        // `Path::exists()` returns false, which must NOT be classified as a
+        // missing profile. Build it via OsString to stay cross-platform.
+        #[cfg(unix)]
+        let bad_path = {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt as _;
+            PathBuf::from(OsString::from_vec(b"bad profile".to_vec()))
+        };
+        #[cfg(not(unix))]
+        let bad_path = PathBuf::from("bad profile");
+        config.shells.bash_rc_path = Some(bad_path.clone());
+
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Purge);
+        assert!(!plan.can_apply());
+        let entry = plan
+            .loaders
+            .iter()
+            .find(|loader| loader.target == bad_path)
+            .expect("configured candidate must be planned");
+        assert_eq!(entry.state.as_str(), "unreadable");
+        assert!(!entry.will_remove_block);
+        assert!(
+            plan.blockers.iter().any(
+                |blocker| blocker.path.as_deref() == Some(bad_path.as_path())
+                    && blocker.code.starts_with("loader_")
+                    && blocker.code != "loader_missing"
+            ),
+            "unexpected blockers: {:?}",
+            plan.blockers
+        );
+
+        assert!(apply_uninstall(&paths(&root), &config, UninstallMode::Purge).is_err());
+        assert!(root.join("aliases.db").exists());
+        assert!(root.join("generated/bash.sh").exists());
+        assert!(root.join("operation.journal").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_denied_profile_is_a_blocker_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("permission");
+        let root = temp_root("permission");
+        seed_managed_files(&root);
+        let rc = root.join("bashrc");
+        write_managed_profile(
+            &rc, "before
+", "",
+        );
+        let mut config = isolated_config(&root);
+        config.shells.bash_rc_path = Some(rc.clone());
+        fs::set_permissions(&rc, fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Running as root can still read the file; skip the assertion then.
+        if fs::read_to_string(&rc).is_ok() {
+            fs::set_permissions(&rc, fs::Permissions::from_mode(0o600)).unwrap();
+            let _ = fs::remove_dir_all(root);
+            return;
+        }
+
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Purge);
+        assert!(!plan.can_apply());
+        let entry = plan
+            .loaders
+            .iter()
+            .find(|loader| loader.target == rc)
+            .expect("configured bash candidate");
+        assert_eq!(entry.state.as_str(), "unreadable");
+        assert_eq!(plan.blockers[0].code, "loader_permission");
+        let error = apply_uninstall(&paths(&root), &config, UninstallMode::Purge).unwrap_err();
+        assert_eq!(integration::loader_error_code(&error), "loader_permission");
+        assert!(root.join("aliases.db").exists());
+        assert!(root.join("generated/bash.sh").exists());
+        assert!(rc.exists());
+
+        fs::set_permissions(&rc, fs::Permissions::from_mode(0o600)).unwrap();
         let _ = fs::remove_dir_all(root);
     }
 

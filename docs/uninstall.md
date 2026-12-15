@@ -52,8 +52,11 @@ its managed data. The CLI, GUI and TUI all use the same shared core plan/apply
 
 - **CLI**: `aliasmgr uninstall [--retain | --purge-aliases] [--yes]`; exit 0
   also when there is nothing to clean, non-zero only for real errors. A broken
-  `config.toml` does not block cleanup (defaults and fallback candidates are
-  used and planned with a warning).
+  `config.toml` does not block cleanup: both plan and apply fall back to
+  defaults plus the fallback loader candidates. The read-only plan
+  (`plan_uninstall_for`, used by GUI/TUI previews) reports a `config_invalid`
+  warning; `apply_uninstall_for` (the CLI/apply path) silently uses the same
+  defaults and does not add a warning to CLI output.
 - **GUI**: `uninstall_preview` returns the read-only plan DTO;
   `UninstallPanel` renders loader targets/states, purge deletions or retained
   data, retained backups/config, warnings/blockers and the target-file

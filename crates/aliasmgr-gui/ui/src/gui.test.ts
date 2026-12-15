@@ -607,17 +607,29 @@ test("uninstall preview normalization reports loader blocks, purge deletions, re
   assert.match(uninstallIssueText({ code: "other", shell: null, path: null, detail: "detail" }, "en"), /other: detail/);
 });
 
-test("uninstall outcome copy is localized for both modes and languages", () => {
-  assert.match(uninstallOutcomeText(false, "en"), /loader block and shims/);
-  assert.match(uninstallOutcomeText(false, "en"), /keeping the alias database/);
-  assert.match(uninstallOutcomeText(true, "en"), /removed its database/);
-  assert.match(uninstallOutcomeText(true, "en"), /Referenced target files were not touched/);
-  assert.doesNotMatch(uninstallOutcomeText(false, "en"), /[一-鿿]/);
-  assert.doesNotMatch(uninstallOutcomeText(true, "en"), /[一-鿿]/);
-  assert.match(uninstallOutcomeText(false, "zh"), /加载器区块/);
-  assert.match(uninstallOutcomeText(true, "zh"), /数据库/);
-  assert.match(uninstallOutcomeText(true, "zh"), /未受影响/);
-  assert.doesNotMatch(uninstallOutcomeText(true, "zh"), /Referenced target files/);
+test("uninstall outcome copy is localized and matches the retain/purge contract", () => {
+  const retainEn = uninstallOutcomeText(false, "en");
+  const purgeEn = uninstallOutcomeText(true, "en");
+  assert.match(retainEn, /removed its marked loader block/);
+  assert.match(retainEn, /keeping the alias database/);
+  assert.match(retainEn, /generated definition files, journal, config\.toml, backups/);
+  assert.match(purgeEn, /removed its marked loader block/);
+  assert.match(purgeEn, /generated definition files, database, and operation journal/);
+  assert.match(purgeEn, /Config\.toml, backups, and referenced target files were not touched/);
+  assert.doesNotMatch(retainEn, /shim/i);
+  assert.doesNotMatch(purgeEn, /shim|owned backup/i);
+  assert.doesNotMatch(retainEn, /[一-鿿]/);
+  assert.doesNotMatch(purgeEn, /[一-鿿]/);
+  const retainZh = uninstallOutcomeText(false, "zh");
+  const purgeZh = uninstallOutcomeText(true, "zh");
+  assert.match(retainZh, /标记加载器区块/);
+  assert.match(purgeZh, /标记加载器区块/);
+  assert.match(purgeZh, /数据库/);
+  assert.match(retainZh, /config\.toml、备份/);
+  assert.match(purgeZh, /config\.toml、备份和被引用的目标文件未受影响/);
+  assert.doesNotMatch(retainZh, /应用垫片/);
+  assert.doesNotMatch(purgeZh, /应用垫片/);
+  assert.doesNotMatch(purgeZh, /Referenced target files/);
   assert.doesNotMatch(uninstallOutcomeText(false), /[一-鿿]/, "default language is English");
   assert.doesNotMatch(uninstallOutcomeText(true), /[一-鿿]/, "default language is English");
 });

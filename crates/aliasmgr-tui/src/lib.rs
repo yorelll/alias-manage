@@ -89,3 +89,68 @@ fn event_loop(
     }
     Ok(())
 }
+
+/// Shared isolation for tests that plan or apply uninstall, because
+/// `integration::loader_candidates` always appends the platform-default
+/// HOME/USERPROFILE profile candidates. Tests must never rewrite the
+/// developer's real shell profiles, so every such test takes the shared lock
+/// and redirects both HOME and USERPROFILE to a private temp directory.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::{
+        ffi::OsString,
+        fs,
+        path::PathBuf,
+        sync::{Mutex, MutexGuard},
+    };
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) struct HomeGuard {
+        root: PathBuf,
+        userprofile: Option<OsString>,
+        home: Option<OsString>,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl HomeGuard {
+        pub(crate) fn new(label: &str) -> Self {
+            let lock = ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let root = std::env::temp_dir().join(format!(
+                "aliasmgr-tui-test-home-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_nanos())
+                    .unwrap_or_default()
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let userprofile = std::env::var_os("USERPROFILE");
+            let home = std::env::var_os("HOME");
+            std::env::set_var("USERPROFILE", &root);
+            std::env::set_var("HOME", &root);
+            Self {
+                root,
+                userprofile,
+                home,
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            match self.userprofile.take() {
+                Some(value) => std::env::set_var("USERPROFILE", value),
+                None => std::env::remove_var("USERPROFILE"),
+            }
+            match self.home.take() {
+                Some(value) => std::env::set_var("HOME", value),
+                None => std::env::remove_var("HOME"),
+            }
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}

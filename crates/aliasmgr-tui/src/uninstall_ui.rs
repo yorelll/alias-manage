@@ -144,6 +144,12 @@ impl UninstallState {
         self.error = Some(message);
     }
 
+    /// Returning to Browse after a purge failed to reopen the fresh database;
+    /// stay on the result screen (no writes are possible there) with the error.
+    pub fn on_leave_error(&mut self, message: String) {
+        self.error = Some(message);
+    }
+
     fn blocked_message(&self) -> Option<String> {
         self.plan.blockers.first().map(|issue| {
             format!(
@@ -641,6 +647,13 @@ fn plan_lines(state: &UninstallState, theme: Theme) -> Vec<Line<'static>> {
 fn report_lines(state: &UninstallState, theme: Theme) -> Vec<Line<'static>> {
     let language = state.lang;
     let mut lines = Vec::new();
+    if let Some(error) = &state.error {
+        lines.push(line(vec![span(
+            format!("! {}", text::one_line(error)),
+            theme.error(),
+        )]));
+        lines.push(Line::default());
+    }
     if let Some(report) = &state.report {
         if report.is_success() {
             lines.push(line(vec![span(
@@ -746,11 +759,6 @@ fn report_lines(state: &UninstallState, theme: Theme) -> Vec<Line<'static>> {
                 theme.warning(),
             )]));
         }
-    } else if let Some(error) = &state.error {
-        lines.push(line(vec![span(
-            format!("! {}", text::one_line(error)),
-            theme.error(),
-        )]));
     }
     lines.push(Line::default());
     lines.push(line(vec![span(
@@ -805,11 +813,12 @@ mod tests {
         root
     }
 
-    fn isolated_root(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    fn isolated_root(label: &str) -> std::path::PathBuf {
         let root = temp_root(label);
-        let home = root.join("home");
-        fs::create_dir_all(&home).unwrap();
-        // Explicit overrides keep the plan under the temp root.
+        // Explicit overrides cover the configured candidates; callers must also
+        // hold `crate::test_support::HomeGuard` so the platform-default
+        // HOME/USERPROFILE candidates (always appended by
+        // `integration::loader_candidates`) cannot reach a real profile.
         let paths = AppPaths { root: root.clone() };
         let mut config = aliasmgr_core::config::AppConfig::default();
         config.shells.bash_rc_path = Some(root.join("bashrc"));
@@ -817,7 +826,7 @@ mod tests {
         config.shells.powershell5_profile_path = Some(root.join("ps5.ps1"));
         config.shells.powershell7_profile_path = Some(root.join("ps7.ps1"));
         config.save(&paths).unwrap();
-        (root, home)
+        root
     }
 
     fn seed(root: &std::path::Path) -> std::path::PathBuf {
@@ -837,7 +846,8 @@ mod tests {
 
     #[test]
     fn retain_defaults_to_choose_and_requires_preview_confirm() {
-        let (root, _home) = isolated_root("retain-flow");
+        let _home = crate::test_support::HomeGuard::new("uninstall-ui-retain-flow");
+        let root = isolated_root("retain-flow");
         seed(&root);
         let mut state = UninstallState::new(&root, Language::En);
         assert_eq!(state.mode, UninstallMode::Retain);
@@ -863,7 +873,8 @@ mod tests {
 
     #[test]
     fn purge_requires_two_explicit_confirmations_and_enter_does_not_bypass() {
-        let (root, _home) = isolated_root("purge-flow");
+        let _home = crate::test_support::HomeGuard::new("uninstall-ui-purge-flow");
+        let root = isolated_root("purge-flow");
         seed(&root);
         let mut state = UninstallState::new(&root, Language::En);
         assert_eq!(
@@ -905,7 +916,8 @@ mod tests {
 
     #[test]
     fn blocked_plans_refuse_confirmation_with_a_reason_and_no_start() {
-        let (root, _home) = isolated_root("blocked");
+        let _home = crate::test_support::HomeGuard::new("uninstall-ui-blocked");
+        let root = isolated_root("blocked");
         let profile = root.join("bashrc");
         fs::write(
             &profile,
@@ -962,7 +974,8 @@ mod tests {
 
     #[test]
     fn result_state_supports_scroll_back_and_quit_and_language_switch() {
-        let (root, _home) = isolated_root("result-flow");
+        let _home = crate::test_support::HomeGuard::new("uninstall-ui-result-flow");
+        let root = isolated_root("result-flow");
         seed(&root);
         let mut state = UninstallState::new(&root, Language::En);
         state.handle_key(key(KeyCode::Enter), &root);
@@ -1020,7 +1033,8 @@ mod tests {
 
     #[test]
     fn language_pack_localizes_uninstall_keys_and_key_groups() {
-        let (root, _home) = isolated_root("i18n");
+        let _home = crate::test_support::HomeGuard::new("uninstall-ui-i18n");
+        let root = isolated_root("i18n");
         let state_en = UninstallState::new(&root, Language::En);
         let state_zh = UninstallState::new(&root, Language::Zh);
         let en = key_groups(&state_en, Language::En);

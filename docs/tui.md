@@ -259,17 +259,21 @@ other text input is active it is typed as text.
    `operation.journal`), retained config-root backup directories and
    `config.toml`, and the explicit statement that referenced target files are
    never deleted or modified. Shared profiles are allowed with a warning; one
-   managed block is removed for every shell using the file.
+   managed block is removed for every shell using the file. An
+   invalid/unreadable `config.toml` is also shown under **Warnings** and does
+   not block: the plan uses default paths plus the config-root fallback
+   candidates (matching `plan_uninstall_for`), and apply keeps the same
+   fallback semantics.
 2. **Confirm**: the same preview is shown with an explicit prompt. Retain
    starts on `y`/`Enter`; purge's first `y` only advances to a **second final
    confirmation** screen and purge starts only on a second `y` (`Enter` does
    nothing on that step). `n`/`Esc` cancels without writing. `j`/`k`,
    `PgUp`/`PgDn`, `Home` scroll the preview.
 3. **Blocked**: an unpaired, duplicated or out-of-order marker
-   (`loader_unsafe`), unreadable profile (`loader_unreadable`/`loader_permission`/
-   `loader_io`) or an invalid/unreadable configuration is rendered with its
-   reason. `Enter`/`y` refuse and no loader block, backup, database or file is
-   touched; fix the profile by hand (or run `aliasmgr doctor`) first.
+   (`loader_unsafe`) or an unreadable profile (`loader_unreadable`/
+   `loader_permission`/`loader_io`) is rendered with its reason. `Enter`/`y`
+   refuse and no loader block, backup, database or file is touched; fix the
+   profile by hand (or run `aliasmgr doctor`) first.
 4. **Running**: the confirmed uninstall runs on the existing background `Jobs`
    worker under the same one-job-at-a-time rule (a busy job refuses to start
    with a visible error). The TUI releases its SQLite handle before the worker

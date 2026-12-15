@@ -1884,12 +1884,14 @@ impl App {
             &self.screen,
             Screen::Uninstall(state) if state.phase == UninstallPhase::Result
         );
-        self.screen = Screen::Browse;
         let mut reopened = false;
         if self.database_detached {
             // Purge deleted aliases.db. Returning to Browse creates a fresh
             // empty database so the interactive session stays usable; quitting
-            // from the result screen (q/Ctrl+C) leaves the root purged.
+            // from the result screen (q/Ctrl+C) leaves the root purged. Reopen
+            // BEFORE leaving the result screen: on failure the user stays there
+            // (where no write path is reachable) with the error visible instead
+            // of writing to an in-memory placeholder that would vanish on quit.
             match Database::open(self.root.join("aliases.db")) {
                 Ok(database) => {
                     self.database = database;
@@ -1897,12 +1899,17 @@ impl App {
                     reopened = true;
                 }
                 Err(error) => {
-                    self.set_status(StatusKind::Error, tr!(self.lang, Key::RefreshFailed, error));
+                    let message = tr!(self.lang, Key::RefreshFailed, &error).to_string();
+                    if let Screen::Uninstall(state) = &mut self.screen {
+                        state.on_leave_error(message.clone());
+                    }
+                    self.set_status(StatusKind::Error, message);
                     self.dirty = true;
                     return;
                 }
             }
         }
+        self.screen = Screen::Browse;
         if was_result || reopened {
             let _ = self.reload();
         }
@@ -7623,51 +7630,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    static UNINSTALL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct UninstallHome {
-        root: PathBuf,
-        userprofile: Option<std::ffi::OsString>,
-        home: Option<std::ffi::OsString>,
-    }
-
-    impl UninstallHome {
-        fn new(label: &str) -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "aliasmgr-tui-uninstall-home-{label}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|elapsed| elapsed.as_nanos())
-                    .unwrap_or_default()
-            ));
-            std::fs::create_dir_all(&root).unwrap();
-            let userprofile = std::env::var_os("USERPROFILE");
-            let home = std::env::var_os("HOME");
-            std::env::set_var("USERPROFILE", &root);
-            std::env::set_var("HOME", &root);
-            Self {
-                root,
-                userprofile,
-                home,
-            }
-        }
-    }
-
-    impl Drop for UninstallHome {
-        fn drop(&mut self) {
-            match self.userprofile.take() {
-                Some(value) => std::env::set_var("USERPROFILE", value),
-                None => std::env::remove_var("USERPROFILE"),
-            }
-            match self.home.take() {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
     fn prepare_uninstall_files(root: &std::path::Path) -> PathBuf {
         std::fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
         std::fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
@@ -7680,8 +7642,7 @@ mod tests {
 
     #[test]
     fn tui_uninstall_retain_runs_in_background_and_keeps_data() {
-        let _env = UNINSTALL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _home = UninstallHome::new("retain");
+        let _home = crate::test_support::HomeGuard::new("retain");
         let root = temp_root("uninstall-retain");
         let target = prepare_uninstall_files(&root);
         let profile = root.join("bashrc");
@@ -7761,8 +7722,7 @@ mod tests {
 
     #[test]
     fn tui_uninstall_purge_needs_second_confirm_and_refreshes_state() {
-        let _env = UNINSTALL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _home = UninstallHome::new("purge");
+        let _home = crate::test_support::HomeGuard::new("purge");
         let root = temp_root("uninstall-purge");
         let target = prepare_uninstall_files(&root);
         let profile = root.join("bashrc");
@@ -7842,8 +7802,7 @@ mod tests {
 
     #[test]
     fn tui_uninstall_purge_quit_from_result_leaves_data_purged() {
-        let _env = UNINSTALL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _home = UninstallHome::new("purge-quit");
+        let _home = crate::test_support::HomeGuard::new("purge-quit");
         let root = temp_root("uninstall-purge-quit");
         prepare_uninstall_files(&root);
         let mut app = App::new(root.clone()).unwrap();
@@ -7864,9 +7823,60 @@ mod tests {
     }
 
     #[test]
+    fn tui_uninstall_purge_reopen_failure_stays_on_result_until_retry_succeeds() {
+        let _home = crate::test_support::HomeGuard::new("purge-reopen-failure");
+        let root = temp_root("uninstall-purge-reopen-failure");
+        prepare_uninstall_files(&root);
+        let mut app = App::new(root.clone()).unwrap();
+        seed(&app, "gs", "git");
+        app.reload();
+        app.handle_key(key(KeyCode::Char('U')));
+        app.handle_key(key(KeyCode::Char('p')));
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('y')));
+        app.handle_key(key(KeyCode::Char('y')));
+        wait_for_jobs(&mut app);
+        assert!(app.database_detached);
+        assert!(!root.join("aliases.db").exists());
+        assert!(matches!(
+            &app.screen,
+            Screen::Uninstall(state) if state.phase == UninstallPhase::Result
+        ));
+
+        // Block reopening aliases.db with a directory: leaving must keep the
+        // user on the result screen with the placeholder detached and the
+        // error visible, never silently switch to Browse.
+        std::fs::create_dir_all(root.join("aliases.db")).unwrap();
+        app.handle_key(key(KeyCode::Esc));
+        let Screen::Uninstall(state) = &app.screen else {
+            panic!("failed reopen must stay on the uninstall result screen");
+        };
+        assert_eq!(state.phase, UninstallPhase::Result);
+        assert!(state.report.is_some(), "result report must be kept");
+        assert!(state.error.is_some());
+        assert!(app.database_detached);
+        assert!(app.status.kind == StatusKind::Error);
+        // No write path is reachable from the result screen: `n` must not
+        // open the editor or let a draft target the placeholder DB.
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(matches!(app.screen, Screen::Uninstall(_)));
+
+        // Once the obstacle is gone, Enter retries the reopen and returns to
+        // Browse with a real fresh empty database.
+        std::fs::remove_dir_all(root.join("aliases.db")).unwrap();
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(!app.database_detached);
+        assert!(root.join("aliases.db").is_file());
+        assert!(app.snapshot.aliases.is_empty());
+        assert!(app.status.text.contains("fresh empty database"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn tui_uninstall_blocked_profile_refuses_and_writes_nothing() {
-        let _env = UNINSTALL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _home = UninstallHome::new("blocked");
+        let _home = crate::test_support::HomeGuard::new("blocked");
         let root = temp_root("uninstall-blocked");
         let profile = root.join("bashrc");
         let malformed = format!(
@@ -7909,6 +7919,7 @@ mod tests {
 
     #[test]
     fn u_key_is_text_inside_editor_and_filter_and_refused_while_job_busy() {
+        let _home = crate::test_support::HomeGuard::new("u-key");
         let (root, mut app) = app_with_two();
         app.handle_key(key(KeyCode::Char('e')));
         let before = match &app.screen {

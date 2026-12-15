@@ -6164,6 +6164,7 @@ mod tests {
 
     #[test]
     fn uninstall_screen_renders_plan_confirm_blockers_and_result_en_zh_ascii() {
+        let _home = crate::test_support::HomeGuard::new("uninstall-render");
         let (root, mut app) = test_app("uninstall-render");
         let profile = root.join("bashrc");
         std::fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
@@ -6176,7 +6177,27 @@ mod tests {
 
         press_key(&mut app, crossterm::event::KeyCode::Char('U'));
         assert!(matches!(app.screen, Screen::Uninstall(_)));
-        let en = render_string(&mut app, 120, 40);
+        // The 120x40 layout keeps the title, mode line, impact header and key
+        // bar visible; the full plan (all candidates with isolated HOME paths)
+        // is verified in a taller frame and via the scrollable body.
+        let wide40 = render_string(&mut app, 120, 40);
+        for token in [
+            "Uninstall — choose mode",
+            "[x] Retain (default)",
+            "Loader blocks:",
+            "r retain",
+            "p purge",
+            "Enter preview",
+            "Esc cancel",
+            "focus: uninstall",
+        ] {
+            assert!(
+                wide40.contains(token),
+                "missing `{token}` in 120x40:
+{wide40}"
+            );
+        }
+        let en = render_string(&mut app, 120, 60);
         for token in [
             "Uninstall — choose mode",
             "Mode: ",
@@ -6209,7 +6230,7 @@ mod tests {
 
         // Purge preview lists the exact deletions and still protects targets.
         press_key(&mut app, crossterm::event::KeyCode::Char('p'));
-        let purge = render_string(&mut app, 120, 40);
+        let purge = render_string(&mut app, 120, 60);
         assert!(purge.contains("[ ] Retain (default)"), "{purge}");
         assert!(purge.contains("[x] Purge"), "{purge}");
         assert!(purge.contains("Files deleted by purge ("), "{purge}");
@@ -6221,7 +6242,7 @@ mod tests {
         );
 
         press_key(&mut app, crossterm::event::KeyCode::Enter);
-        let confirm = render_string(&mut app, 120, 40);
+        let confirm = render_string(&mut app, 120, 60);
         assert!(confirm.contains("Uninstall — confirm"), "{confirm}");
         assert!(
             confirm.contains("Press y to review the final purge confirmation"),
@@ -6229,7 +6250,7 @@ mod tests {
         );
         assert!(confirm.contains("y continue to purge (!)"), "{confirm}");
         press_key(&mut app, crossterm::event::KeyCode::Char('y'));
-        let final_confirm = render_string(&mut app, 120, 40);
+        let final_confirm = render_string(&mut app, 120, 60);
         assert!(
             final_confirm.contains("Uninstall — final purge confirmation"),
             "{final_confirm}"
@@ -6265,7 +6286,7 @@ mod tests {
         );
         std::fs::write(&profile, &malformed).unwrap();
         press_key(&mut app, crossterm::event::KeyCode::Char('U'));
-        let blocked = render_string(&mut app, 120, 40);
+        let blocked = render_string(&mut app, 120, 60);
         assert!(
             blocked.contains("Blocked — resolve these before uninstalling"),
             "{blocked}"
@@ -6276,7 +6297,7 @@ mod tests {
         );
         assert!(blocked.contains("blocked: malformed markers"), "{blocked}");
         press_key(&mut app, crossterm::event::KeyCode::Enter);
-        let refused = render_string(&mut app, 120, 40);
+        let refused = render_string(&mut app, 120, 60);
         assert!(refused.contains("Uninstall is blocked"), "{refused}");
         assert!(matches!(
             &app.screen,
@@ -6304,7 +6325,7 @@ mod tests {
             });
         result_state.on_result(report);
         app.screen = Screen::Uninstall(Box::new(result_state));
-        let result = render_string(&mut app, 120, 40);
+        let result = render_string(&mut app, 120, 60);
         for token in [
             "Uninstall — result",
             "Uninstall completed with 1 error(s).",
@@ -6318,12 +6339,21 @@ mod tests {
         ] {
             assert!(result.contains(token), "missing `{token}` in:\n{result}");
         }
+        if let Screen::Uninstall(state) = &mut app.screen {
+            state.on_leave_error("reopen failed: aliases.db is a directory".into());
+        }
+        let retried = render_string(&mut app, 120, 60);
+        assert!(
+            retried.contains("! reopen failed: aliases.db is a directory"),
+            "{retried}"
+        );
+        assert!(retried.contains("Uninstall — result"), "{retried}");
 
         // Chinese pack localizes the screen, warnings, hints and key bar.
         let (zh_root, mut zh_app) = test_app_zh("uninstall-render-zh");
         std::fs::write(zh_root.join("generated/bash.sh"), "generated\n").unwrap();
         press_key(&mut zh_app, crossterm::event::KeyCode::Char('U'));
-        let zh = render_string(&mut zh_app, 120, 40);
+        let zh = render_string(&mut zh_app, 120, 60);
         for token in [
             "卸载 — 选择模式",
             "模式：",
