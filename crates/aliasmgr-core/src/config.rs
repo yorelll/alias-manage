@@ -75,8 +75,8 @@ pub struct ShellPathOverrides {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShellRuntimeConfig {
     pub default_shell: Option<String>,
-    /// UI language. Persisted values are `zh` (default) or `en`; the GUI
-    /// validates the value before saving.
+    /// Shared UI language for the CLI, TUI, and GUI. Persisted values are
+    /// `en` (default) or `zh`; the GUI validates the value before saving.
     #[serde(default = "default_language")]
     pub language: String,
     /// Sync affected shells automatically after a successful alias write.
@@ -92,7 +92,16 @@ pub struct ShellRuntimeConfig {
 }
 
 pub fn default_language() -> String {
-    "zh".to_owned()
+    "en".to_owned()
+}
+
+/// Normalizes a persisted language value. Only `en` and `zh` are supported;
+/// anything else (including legacy or corrupt values) is interpreted as `en`.
+pub fn normalize_language(value: &str) -> &'static str {
+    match value.trim() {
+        "zh" => "zh",
+        _ => "en",
+    }
 }
 
 pub fn default_true() -> bool {
@@ -377,6 +386,9 @@ impl AppPaths {
             .try_into()
             .map_err(|error: toml::de::Error| AliasError::Config(error.to_string()))?;
         config.expand_shell_paths();
+        // Loading stays permissive, but an unsupported persisted language must
+        // not leak into a front end. Missing values already defaulted to `en`.
+        config.runtime.language = normalize_language(&config.runtime.language).to_owned();
         let mut extra = table.clone();
         for key in ["backups", "logs", "retired_names", "shells", "runtime"] {
             extra.remove(key);
@@ -629,13 +641,17 @@ mod tests {
         assert!(!runtime.powershell7_bom);
         assert_eq!(runtime.default_shell, None);
         assert!(!runtime.allow_relative_paths);
-        assert_eq!(runtime.language, "zh");
+        assert_eq!(runtime.language, "en");
     }
 
     #[test]
-    fn language_defaults_to_chinese() {
-        assert_eq!(ShellRuntimeConfig::default().language, "zh");
-        assert_eq!(default_language(), "zh");
+    fn language_defaults_to_english() {
+        assert_eq!(ShellRuntimeConfig::default().language, "en");
+        assert_eq!(default_language(), "en");
+        assert_eq!(normalize_language("en"), "en");
+        assert_eq!(normalize_language(" zh "), "zh");
+        assert_eq!(normalize_language("fr"), "en");
+        assert_eq!(normalize_language(""), "en");
     }
 
     #[test]
@@ -650,14 +666,14 @@ mod tests {
         ));
         let paths = AppPaths { root: root.clone() };
         let mut config = AppConfig::default();
-        config.runtime.language = "en".into();
+        config.runtime.language = "zh".into();
         config.save(&paths).unwrap();
-        assert_eq!(paths.load_config().unwrap().runtime.language, "en");
+        assert_eq!(paths.load_config().unwrap().runtime.language, "zh");
         let _ = fs::remove_dir_all(root);
     }
 
     #[test]
-    fn old_config_without_language_parses_as_chinese() {
+    fn old_config_without_language_parses_as_english() {
         let root = std::env::temp_dir().join(format!(
             "aliasmgr-config-legacy-{}-{}",
             std::process::id(),
@@ -669,14 +685,39 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let paths = AppPaths { root: root.clone() };
         let serialized = toml::to_string_pretty(&AppConfig::default()).unwrap();
-        assert!(serialized.contains("language = \"zh\""));
+        assert!(serialized.contains("language = \"en\""));
         let legacy = serialized
             .lines()
             .filter(|line| !line.trim_start().starts_with("language ="))
             .collect::<Vec<_>>()
             .join("\n");
         fs::write(paths.config_file(), legacy).unwrap();
-        assert_eq!(paths.load_config().unwrap().runtime.language, "zh");
+        assert_eq!(paths.load_config().unwrap().runtime.language, "en");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unsupported_persisted_language_loads_as_english() {
+        let root = std::env::temp_dir().join(format!(
+            "aliasmgr-config-language-invalid-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let serialized = toml::to_string_pretty(&AppConfig::default()).unwrap();
+        let invalid = serialized.replace("language = \"en\"", "language = \"fr\"");
+        fs::write(paths.config_file(), invalid).unwrap();
+        let loaded = paths.load_config().unwrap();
+        assert_eq!(loaded.runtime.language, "en");
+        // Saving the loaded config writes the normalized value back.
+        loaded.save(&paths).unwrap();
+        assert!(fs::read_to_string(paths.config_file())
+            .unwrap()
+            .contains("language = \"en\""));
         let _ = fs::remove_dir_all(root);
     }
 

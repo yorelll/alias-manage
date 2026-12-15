@@ -543,6 +543,44 @@ aliasmgr uninstall --purge-aliases --yes"
         #[arg(long, help = "Skip the interactive confirmation prompt.")]
         yes: bool,
     },
+    #[command(
+        about = "Show or set the shared UI language",
+        long_about = "Without an argument, print the current value of `runtime.language` from the \
+shared `config.toml`. With `en` or `zh`, set and atomically save it; the CLI, GUI, and TUI share \
+the mode, while their language packs may differ.\n\nAfter setting, the confirmation uses the \
+selected language. This command only writes the shared configuration; it never writes environment \
+variables or the registry.",
+        after_help = "EXAMPLES:\n  \
+aliasmgr language\n  \
+aliasmgr language zh\n  \
+aliasmgr --config-dir /tmp/aliasmgr-demo language en"
+    )]
+    Language {
+        /// Language to set: en or zh; omit to print the current language.
+        #[arg(
+            value_enum,
+            value_name = "LANG",
+            help = "Language to set: en or zh; omit to print the current language."
+        )]
+        language: Option<LanguageArg>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LanguageArg {
+    #[value(name = "en", help = "English")]
+    En,
+    #[value(name = "zh", help = "Chinese")]
+    Zh,
+}
+
+impl LanguageArg {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Zh => "zh",
+        }
+    }
 }
 
 #[derive(Debug, Args)]

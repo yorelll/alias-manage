@@ -1,12 +1,12 @@
 /**
- * GUI translations. Chinese (`zh`) is the default language; English (`en`) is
+ * GUI translations. English (`en`) is the default language; Chinese (`zh`) is
  * selectable at runtime. Keep both dictionaries complete: `en` defines the key
  * set, and `zh` is typed against it so a missing key fails typechecking.
  */
 
 export type Language = "zh" | "en";
 
-export const DEFAULT_LANGUAGE: Language = "zh";
+export const DEFAULT_LANGUAGE: Language = "en";
 
 export const LANGUAGES: ReadonlyArray<{ value: Language; labelKey: TranslationKey }> = [
   { value: "zh", labelKey: "settings.languageZh" },

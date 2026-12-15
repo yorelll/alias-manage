@@ -505,7 +505,7 @@ mod tests {
             .iter()
             .any(|field| field.label().contains("config_dir")));
         assert_eq!(state.draft.default_shell, None);
-        assert_eq!(state.draft.language, "zh");
+        assert_eq!(state.draft.language, "en");
         assert!(!state.draft.allow_relative_paths);
         assert_eq!(state.draft.rc_keep, "10");
         assert_eq!(state.draft.generated_keep, "10");
@@ -654,7 +654,7 @@ mod tests {
         let paths = AppPaths { root: root.clone() };
         AppConfig::default().save(&paths).unwrap();
         let mut state = SettingsState::new(&root).unwrap();
-        state.draft.language = "en".into();
+        state.draft.language = "zh".into();
         let mut permissions = fs::metadata(paths.config_file()).unwrap().permissions();
         permissions.set_readonly(true);
         fs::set_permissions(paths.config_file(), permissions.clone()).unwrap();
@@ -664,7 +664,7 @@ mod tests {
             "read-only config file must not be overwritten"
         );
         assert!(state.is_dirty());
-        assert_eq!(state.draft.language, "en");
+        assert_eq!(state.draft.language, "zh");
         assert!(state.error.is_some());
         permissions.set_readonly(false);
         let _ = fs::set_permissions(paths.config_file(), permissions);
@@ -678,7 +678,7 @@ mod tests {
         let paths = AppPaths { root: root.clone() };
         AppConfig::default().save(&paths).unwrap();
         let mut state = SettingsState::new(&root).unwrap();
-        state.draft.language = "en".into();
+        state.draft.language = "zh".into();
         // Replace the file with a directory so fs::write fails deterministically
         // on every platform.
         fs::remove_file(paths.config_file()).unwrap();
@@ -689,7 +689,7 @@ mod tests {
             "{error:?}"
         );
         assert!(state.is_dirty());
-        assert_eq!(state.draft.language, "en");
+        assert_eq!(state.draft.language, "zh");
         assert!(state.error.is_some());
         let _ = fs::remove_dir_all(root);
     }
@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(state.draft.default_shell.as_deref(), Some("bash"));
         state.set_field(SettingsField::Language);
         state.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(state.draft.language, "en");
+        assert_eq!(state.draft.language, "zh");
         state.set_field(SettingsField::AllowRelativePaths);
         state.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
         assert!(state.draft.allow_relative_paths);

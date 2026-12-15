@@ -3987,7 +3987,7 @@ mod tests {
         let (root, mut app) = app_with_two();
         app.handle_key(key(KeyCode::Char('S')));
         if let Screen::Settings(state) = &mut app.screen {
-            state.draft.language = "en".into();
+            state.draft.language = "zh".into();
         }
         app.handle_key(key(KeyCode::Esc));
         assert!(matches!(app.modal, Some(Modal::ConfirmDiscard)));
@@ -3995,7 +3995,7 @@ mod tests {
         assert!(matches!(app.screen, Screen::Settings(_)));
 
         if let Screen::Settings(state) = &mut app.screen {
-            state.draft.language = "en".into();
+            state.draft.language = "zh".into();
         }
         // Force a deterministic write failure by making the target a directory.
         let config_file = root.join("config.toml");
@@ -4008,7 +4008,7 @@ mod tests {
         let Screen::Settings(state) = &app.screen else {
             panic!("settings stays open");
         };
-        assert_eq!(state.draft.language, "en");
+        assert_eq!(state.draft.language, "zh");
         assert!(state.error.is_some());
         drop(app);
         let _ = std::fs::remove_dir_all(root);

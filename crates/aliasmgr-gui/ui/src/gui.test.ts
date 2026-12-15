@@ -130,17 +130,20 @@ test("status shell text prefers installed_shells and falls back to the detected 
   assert.equal(statusShellText({
     version: "0.1.0", detected_shell: "bash", detection_source: "shell_env", config_directory: "/tmp",
     installed_shells: null,
-  }), "Bash (Shell 环境变量)");
+  }, "zh"), "Bash (Shell 环境变量)");
   assert.equal(statusShellText({
     version: "0.1.0", detected_shell: "bash", detection_source: "shell_env", config_directory: "/tmp",
     installed_shells: null,
   }, "en"), "Bash (shell environment)");
   assert.equal(statusShellText({
     version: "0.1.0", detected_shell: null, detection_source: "installed", config_directory: "/tmp",
-  }), "未检测到");
+  }, "zh"), "未检测到");
   assert.equal(statusShellText({
     version: "0.1.0", detected_shell: null, detection_source: "installed", config_directory: "/tmp",
   }, "en"), "none detected");
+  assert.equal(statusShellText({
+    version: "0.1.0", detected_shell: null, detection_source: "installed", config_directory: "/tmp",
+  }), "none detected", "default language is English");
 });
 
 test("shell toggle adds and removes without mutating the input", () => {
@@ -168,34 +171,38 @@ test("display labels cover every shell, target type, and path mode in both langu
   assert.equal(normalizeShellValue('"power_shell5"'), "power_shell5");
   assert.equal(normalizeShellValue(42), "");
   assert.equal(targetTypeLabel("python_script", "en"), "Python script");
-  assert.equal(targetTypeLabel("python_script"), "Python 脚本");
+  assert.equal(targetTypeLabel("python_script"), "Python script", "default language is English");
+  assert.equal(targetTypeLabel("python_script", "zh"), "Python 脚本");
   assert.equal(targetTypeLabel("unknown_type", "en"), "unknown_type");
   assert.equal(pathModeLabel("relative_to_working_directory", "en"), "Relative to working directory");
-  assert.equal(pathModeLabel("relative_to_working_directory"), "相对于工作目录");
+  assert.equal(pathModeLabel("relative_to_working_directory"), "Relative to working directory");
+  assert.equal(pathModeLabel("relative_to_working_directory", "zh"), "相对于工作目录");
   assert.equal(pathModeLabel(null, "en"), "Not recorded");
-  assert.equal(pathModeLabel(null), "未记录");
+  assert.equal(pathModeLabel(null), "Not recorded");
+  assert.equal(pathModeLabel(null, "zh"), "未记录");
 });
 
 test("controlled enum displays are localized and unknown values stay raw", () => {
   assert.equal(pathOriginLabel("gui_file_picker", "en"), "GUI file picker");
-  assert.equal(pathOriginLabel("gui_file_picker"), "GUI 文件选择器");
-  assert.equal(pathOriginLabel("cli_argument"), "CLI 参数");
+  assert.equal(pathOriginLabel("gui_file_picker"), "GUI file picker");
+  assert.equal(pathOriginLabel("gui_file_picker", "zh"), "GUI 文件选择器");
+  assert.equal(pathOriginLabel("cli_argument", "zh"), "CLI 参数");
   assert.equal(pathOriginLabel("import", "en"), "Import");
   assert.equal(pathOriginLabel("mystery_origin"), "mystery_origin");
   assert.equal(pathOriginLabel(null, "en"), "Not recorded");
   assert.equal(detectionSourceLabel("explicit", "en"), "explicit");
-  assert.equal(detectionSourceLabel("parent"), "父 Shell");
+  assert.equal(detectionSourceLabel("parent", "zh"), "父 Shell");
   assert.equal(detectionSourceLabel("shell_env", "en"), "shell environment");
-  assert.equal(detectionSourceLabel("login_shell"), "登录 Shell");
+  assert.equal(detectionSourceLabel("login_shell", "zh"), "登录 Shell");
   assert.equal(detectionSourceLabel("installed", "en"), "installed");
   assert.equal(detectionSourceLabel("custom_source"), "custom_source");
   assert.equal(targetTypeLabel("raw_shell_command", "en"), "Raw shell command");
-  assert.equal(targetTypeLabel("raw_shell_command"), "原始 Shell 命令");
+  assert.equal(targetTypeLabel("raw_shell_command", "zh"), "原始 Shell 命令");
   assert.equal(targetTypeLabel("totally_unknown"), "totally_unknown");
   assert.equal(findingCodeLabel("stale", "en"), "Generated file out of date");
-  assert.equal(findingCodeLabel("stale"), "生成文件已过期");
+  assert.equal(findingCodeLabel("stale", "zh"), "生成文件已过期");
   assert.equal(findingCodeLabel("custom_code"), "custom_code");
-  assert.equal(findingCodeLabel(""), "问题");
+  assert.equal(findingCodeLabel("", "zh"), "问题");
 });
 
 test("fixed argument rows accept both placeholder spellings and keep literal spaces", () => {
@@ -241,8 +248,8 @@ test("draft validation rejects bad names, missing targets, empty shells, and raw
   assert.match(validateAliasDraft({ ...baseAlias(), executable: "  " }, "en").join(" "), /required/);
   assert.match(validateAliasDraft({ ...baseAlias(), shells: [] }, "en").join(" "), /at least one shell/);
   assert.match(validateAliasDraft({ ...baseAlias(), target_type: "raw_shell_command" }, "en").join(" "), /not supported/);
-  assert.match(validateAliasDraft({ ...baseAlias(), name: "" }).join(" "), /名称必须/);
-  assert.match(validateAliasDraft({ ...baseAlias(), shells: [] }).join(" "), /至少选择一个 Shell/);
+  assert.match(validateAliasDraft({ ...baseAlias(), name: "" }, "zh").join(" "), /名称必须/);
+  assert.match(validateAliasDraft({ ...baseAlias(), shells: [] }, "zh").join(" "), /至少选择一个 Shell/);
 });
 
 test("preview args wrap a finalized alias without writing anything", () => {
@@ -377,7 +384,7 @@ test("known doctor codes use localized copy and unknown codes fall back to backe
   assert.equal(knownZh.title, "生成文件缺失");
   assert.match(knownZh.message, /[一-鿿]/);
   assert.match(knownZh.action ?? "", /[一-鿿]/);
-  assert.equal(doctorFindingText(finding).title, "生成文件缺失", "default language is Chinese");
+  assert.equal(doctorFindingText(finding).title, "Generated file missing", "default language is English");
 
   const unknown = doctorFindingText(normalizeDoctorFindings([
     { code: "custom_code", severity: "info", message: "backend text", action: "backend action" },
@@ -385,7 +392,7 @@ test("known doctor codes use localized copy and unknown codes fall back to backe
   assert.deepEqual(unknown, { title: "custom_code", message: "backend text", action: "backend action" });
   const unknownZh = doctorFindingText(normalizeDoctorFindings([
     { code: "custom_code", severity: "info", message: "backend text", action: "backend action" },
-  ])[0]);
+  ])[0], "zh");
   assert.equal(unknownZh.message, "backend text", "backend text stays the fallback");
   for (const code of ["database_missing", "generated_missing", "generated_unreadable", "generated_modified", "sync_failed", "loader_missing", "stale", "unreliable_filesystem", "render_failed"]) {
     const mappedEn = doctorFindingText(normalizeDoctorFindings([{ code, severity: "warning", message: "中文", action: "中文" }])[0], "en");
@@ -429,7 +436,8 @@ test("overridden definitions keep metadata only and never expose captured defini
   const unnamed = normalizeOverriddenDefinitions([{ shell: "bash" }])[0];
   assert.equal(unnamed.name, "");
   assert.equal(overrideSummary(unnamed, "en"), "(unnamed) (Bash)");
-  assert.equal(overrideSummary(unnamed), "（未命名） (Bash)");
+  assert.equal(overrideSummary(unnamed), "(unnamed) (Bash)");
+  assert.equal(overrideSummary(unnamed, "zh"), "（未命名） (Bash)");
   assert.match(overrideMetadataText(unnamed, "en"), /name: \(unnamed\)/);
 });
 
@@ -454,7 +462,7 @@ test("settings normalization supplies safe defaults", () => {
     backup_keep: 10,
     log_keep: 10,
     allow_relative_paths: false,
-    language: "zh",
+    language: "en",
     auto_sync: true,
   });
   assert.deepEqual(normalizeSettings({ config_directory: "/tmp", default_shell: "zsh", backup_keep: 3.9, log_keep: -1, allow_relative_paths: true }), {
@@ -463,12 +471,12 @@ test("settings normalization supplies safe defaults", () => {
     backup_keep: 3,
     log_keep: 10,
     allow_relative_paths: true,
-    language: "zh",
+    language: "en",
     auto_sync: true,
   });
   assert.equal(normalizeSettings({ auto_sync: false }).auto_sync, false);
-  assert.equal(normalizeSettings({ language: "en" }).language, "en");
-  assert.equal(normalizeSettings({ language: "fr" }).language, "zh", "unknown languages fall back to Chinese");
+  assert.equal(normalizeSettings({ language: "zh" }).language, "zh");
+  assert.equal(normalizeSettings({ language: "fr" }).language, "en", "unknown languages fall back to English");
 });
 
 test("settings validation keeps drafts on invalid directories, counts, and shells", () => {
@@ -478,8 +486,8 @@ test("settings validation keeps drafts on invalid directories, counts, and shell
   assert.match(settingsValidation({ ...valid, backup_keep: -1 }, "en").join(" "), /Backup keep/);
   assert.match(settingsValidation({ ...valid, log_keep: 1.5 }, "en").join(" "), /Log keep/);
   assert.match(settingsValidation({ ...valid, default_shell: "fish" }, "en").join(" "), /default shell/);
-  assert.match(settingsValidation({ ...valid, config_directory: " " }).join(" "), /配置目录/);
-  assert.match(settingsValidation({ ...valid, backup_keep: -1 }).join(" "), /备份保留数/);
+  assert.match(settingsValidation({ ...valid, config_directory: " " }, "zh").join(" "), /配置目录/);
+  assert.match(settingsValidation({ ...valid, backup_keep: -1 }, "zh").join(" "), /备份保留数/);
 });
 
 test("parseKeepCount floors valid values and falls back for blanks and negatives", () => {
@@ -504,7 +512,7 @@ test("settingsDirty detects changes field by field", () => {
   assert.equal(settingsDirty(loaded, { ...loaded, default_shell: "zsh" }), true);
   assert.equal(settingsDirty(loaded, { ...loaded, allow_relative_paths: true }), true);
   assert.equal(settingsDirty(loaded, { ...loaded, auto_sync: false }), true);
-  assert.equal(settingsDirty(loaded, { ...loaded, language: "en" }), true);
+  assert.equal(settingsDirty(loaded, { ...loaded, language: "zh" }), true);
 });
 
 test("settings language draft applies immediately, cancel restores, and save persists", async () => {
@@ -547,10 +555,12 @@ test("uninstall outcome copy is localized for both modes and languages", () => {
   assert.match(uninstallOutcomeText(true, "en"), /Referenced target files were not touched/);
   assert.doesNotMatch(uninstallOutcomeText(false, "en"), /[一-鿿]/);
   assert.doesNotMatch(uninstallOutcomeText(true, "en"), /[一-鿿]/);
-  assert.match(uninstallOutcomeText(false), /加载器区块/);
-  assert.match(uninstallOutcomeText(true), /数据库/);
-  assert.match(uninstallOutcomeText(true), /未受影响/);
+  assert.match(uninstallOutcomeText(false, "zh"), /加载器区块/);
+  assert.match(uninstallOutcomeText(true, "zh"), /数据库/);
+  assert.match(uninstallOutcomeText(true, "zh"), /未受影响/);
   assert.doesNotMatch(uninstallOutcomeText(true, "zh"), /Referenced target files/);
+  assert.doesNotMatch(uninstallOutcomeText(false), /[一-鿿]/, "default language is English");
+  assert.doesNotMatch(uninstallOutcomeText(true), /[一-鿿]/, "default language is English");
 });
 
 // ── component source contracts ────────────────────────────────────

@@ -180,8 +180,11 @@ opens the shell integration panel described below (save or discard settings
 first, so the panel never works from a stale draft).
 Backup/log retention applies to future rotations. The config directory is
 fixed at startup and shown read-only; change it with `ALIASMGR_CONFIG_DIR` or
-`--config-dir` before launching. `runtime.language` is persisted for the GUI;
-it does not localize CLI output or the TUI (which stays English).
+`--config-dir` before launching. `runtime.language` is the shared language mode
+(default `en`, values `en`/`zh`): the CLI consumes it for help and messages,
+and the GUI has its own zh/en pack. The TUI's own interface strings remain
+English in this part; its full language pack and footer redesign are a later
+task.
 `runtime.default_shell` is saved to shared config but is not currently consumed
 by the CLI or TUI. Unknown keys nested inside known config tables are not
 preserved; top-level unknown keys are.

@@ -144,7 +144,7 @@ fn binary_installs_and_removes_the_powershell_loader_in_a_temp_profile() {
 
     let again = run(&root, &["shell", "install", "powershell7"]);
     assert!(again.status.success());
-    assert!(stdout(&again).contains("已存在"));
+    assert!(stdout(&again).contains("already installed"));
     assert_eq!(
         std::fs::read_to_string(&profile)
             .unwrap()

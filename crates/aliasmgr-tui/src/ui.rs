@@ -1500,7 +1500,7 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsSta
         app.theme.muted(),
     )]));
     lines.push(line(vec![span(
-        "  runtime.language is persisted for the GUI; CLI output and this TUI are not localized by it.",
+        "  runtime.language is the shared language mode (default en; CLI help and messages use it); this TUI interface is not localized yet.",
         app.theme.muted(),
     )]));
     lines.push(line(vec![span(

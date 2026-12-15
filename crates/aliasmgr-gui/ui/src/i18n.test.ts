@@ -13,12 +13,12 @@ import {
   untranslatedKeys,
 } from "./i18n.ts";
 
-test("Chinese is the default language and unknown values fall back to it", () => {
-  assert.equal(DEFAULT_LANGUAGE, "zh");
-  assert.equal(normalizeLanguage(undefined), "zh");
-  assert.equal(normalizeLanguage("fr"), "zh");
-  assert.equal(normalizeLanguage(""), "zh");
-  assert.equal(normalizeLanguage("en"), "en");
+test("English is the default language and unknown values fall back to it", () => {
+  assert.equal(DEFAULT_LANGUAGE, "en");
+  assert.equal(normalizeLanguage(undefined), "en");
+  assert.equal(normalizeLanguage("fr"), "en");
+  assert.equal(normalizeLanguage(""), "en");
+  assert.equal(normalizeLanguage("zh"), "zh");
   assert.equal(isLanguage("zh"), true);
   assert.equal(isLanguage("EN"), false);
   assert.equal(htmlLang("zh"), "zh-CN");
@@ -142,7 +142,7 @@ test("interpolation replaces named placeholders without touching literal braces"
   assert.equal(t("zh", "wizard.fixedArgsHint", { args: "X", name: "Y" }), t("zh", "wizard.fixedArgsHint"));
 });
 
-test("App loads the persisted language at startup and keeps Chinese on failure", async () => {
+test("App loads the persisted language at startup and keeps English on failure", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   assert.match(app, /DEFAULT_LANGUAGE/);
   assert.match(app, /tauriInvoke\("config_get"\)/);

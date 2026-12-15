@@ -1,56 +1,73 @@
 mod cli;
+mod cli_i18n;
 mod commands;
 mod exit_code;
 mod messages;
 mod output;
 
-use clap::Parser;
+use clap::FromArgMatches;
+use std::ffi::OsString;
+
+fn parse_cli() -> cli::Cli {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    // Scheme B: choose the language pack before clap parses so `--help`,
+    // `-h`, and `help <COMMAND>` are localized too. A bad or missing config
+    // falls back to English and never changes parsing or exit codes.
+    let language = cli_i18n::detect_language_from_args(&args);
+    cli_i18n::set_current_language(language);
+    let mut command = cli_i18n::localized_command(language);
+    let matches = match command.try_get_matches_from_mut(args) {
+        Ok(matches) => matches,
+        Err(error) => error.exit(),
+    };
+    match cli::Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    }
+}
 
 fn main() {
-    let cli = cli::Cli::parse();
+    let cli = parse_cli();
+    let config_dir = cli.config_dir.as_deref();
     if let Err(error) = commands::ensure_interactive(&cli.command, atty::is(atty::Stream::Stdin)) {
         std::process::exit(exit_code::exit_code(&error));
     }
     if let cli::Command::Tui = &cli.command {
-        run_tui(cli.config_dir.as_deref());
+        run_tui(config_dir);
         return;
     }
     let result: Result<String, aliasmgr_core::error::AliasError> = match &cli.command {
-        cli::Command::Add(args) => commands::add(cli.config_dir.as_deref(), args)
-            .map(|_| messages::ALIAS_ADDED.to_string()),
+        cli::Command::Add(args) => {
+            commands::add(config_dir, args).map(|_| messages::alias_added().to_string())
+        }
         cli::Command::Get { name } => {
-            commands::get(cli.config_dir.as_deref(), name).map(|value| format!("{value:?}"))
+            commands::get(config_dir, name).map(|value| format!("{value:?}"))
         }
         cli::Command::List {
             sort,
             desc,
             limit,
             tags,
-        } => commands::list_query(
-            cli.config_dir.as_deref(),
-            sort.as_deref(),
-            *desc,
-            *limit,
-            tags.clone(),
-        )
-        .map(|values| output::alias_rows(&values, cli.format)),
+        } => commands::list_query(config_dir, sort.as_deref(), *desc, *limit, tags.clone())
+            .map(|values| output::alias_rows(&values, cli.format)),
         cli::Command::Remove { name, no_sync, .. } => {
-            commands::remove_with_sync(cli.config_dir.as_deref(), name, *no_sync)
-                .map(|_| messages::ALIAS_REMOVED.to_string())
+            commands::remove_with_sync(config_dir, name, *no_sync)
+                .map(|_| messages::alias_removed().to_string())
         }
         cli::Command::Enable { name, no_sync } => {
-            commands::enable_with_sync(cli.config_dir.as_deref(), name, true, *no_sync)
-                .map(|_| messages::ALIAS_ENABLED.to_string())
+            commands::enable_with_sync(config_dir, name, true, *no_sync)
+                .map(|_| messages::alias_enabled().to_string())
         }
         cli::Command::Disable { name, no_sync } => {
-            commands::enable_with_sync(cli.config_dir.as_deref(), name, false, *no_sync)
-                .map(|_| messages::ALIAS_DISABLED.to_string())
+            commands::enable_with_sync(config_dir, name, false, *no_sync)
+                .map(|_| messages::alias_disabled().to_string())
         }
-        cli::Command::Update(args) => commands::update(cli.config_dir.as_deref(), args)
-            .map(|_| messages::ALIAS_UPDATED.to_string()),
+        cli::Command::Update(args) => {
+            commands::update(config_dir, args).map(|_| messages::alias_updated().to_string())
+        }
         cli::Command::Rename { old, new, no_sync } => {
-            commands::rename_with_sync(cli.config_dir.as_deref(), old, new, *no_sync)
-                .map(|_| messages::ALIAS_RENAMED.to_string())
+            commands::rename_with_sync(config_dir, old, new, *no_sync)
+                .map(|_| messages::alias_renamed().to_string())
         }
         cli::Command::Find {
             query,
@@ -59,7 +76,7 @@ fn main() {
             limit,
             tags,
         } => commands::find_query(
-            cli.config_dir.as_deref(),
+            config_dir,
             query,
             *fuzzy,
             field.as_deref(),
@@ -67,92 +84,83 @@ fn main() {
             tags.clone(),
         )
         .map(|values| output::alias_rows(&values, cli.format)),
-        cli::Command::Sync { dry_run } => commands::sync(cli.config_dir.as_deref(), *dry_run),
+        cli::Command::Sync { dry_run } => commands::sync(config_dir, *dry_run),
         cli::Command::Reload { print, shell } => {
             if *print {
                 commands::reload_shell(shell.as_deref())
-                    .map(|shell| commands::reload_print(cli.config_dir.as_deref(), &shell))
+                    .map(|shell| commands::reload_print(config_dir, &shell))
             } else {
-                Ok(messages::RELOAD_REQUIRED.to_string())
+                Ok(messages::reload_required().to_string())
             }
         }
-        cli::Command::Doctor { format } => {
-            let config_dir = cli.config_dir.as_deref();
-            match format {
-                Some(cli::OutputFormat::Json) => commands::doctor_json(config_dir),
-                Some(cli::OutputFormat::Table) => {
+        cli::Command::Doctor { format } => match format {
+            Some(cli::OutputFormat::Json) => commands::doctor_json(config_dir),
+            Some(cli::OutputFormat::Table) => {
+                commands::doctor(config_dir).map(|findings| findings.join("\n"))
+            }
+            None => {
+                let interactive = commands::doctor_is_interactive(
+                    atty::is(atty::Stream::Stdin),
+                    atty::is(atty::Stream::Stdout),
+                );
+                if interactive {
+                    commands::doctor_interactive(config_dir)
+                } else {
+                    // Non-TTY sessions keep the existing text contract and
+                    // never enter raw mode or wait for input.
                     commands::doctor(config_dir).map(|findings| findings.join("\n"))
                 }
-                None => {
-                    let interactive = commands::doctor_is_interactive(
-                        atty::is(atty::Stream::Stdin),
-                        atty::is(atty::Stream::Stdout),
-                    );
-                    if interactive {
-                        commands::doctor_interactive(config_dir)
-                    } else {
-                        // Non-TTY sessions keep the existing text contract and
-                        // never enter raw mode or wait for input.
-                        commands::doctor(config_dir).map(|findings| findings.join("\n"))
-                    }
-                }
             }
-        }
+        },
         cli::Command::Shell {
             command: cli::ShellCommand::Detect,
         } => Ok(format!("{:?}", commands::shell_detect())),
         cli::Command::Shell {
             command: cli::ShellCommand::Enable { shell },
-        } => commands::shell_enable(cli.config_dir.as_deref(), shell).map(|changed| {
-            if changed {
-                format!("已启用 {shell} 集成")
-            } else {
-                format!("{shell} 集成已启用")
-            }
-        }),
+        } => commands::shell_enable(config_dir, shell)
+            .map(|changed| cli_i18n::shell_enabled(cli_i18n::current_language(), shell, changed)),
         cli::Command::Shell {
             command: cli::ShellCommand::Disable { shell },
-        } => commands::shell_disable(cli.config_dir.as_deref(), shell).map(|changed| {
-            if changed {
-                format!("已禁用 {shell} 集成")
-            } else {
-                format!("{shell} 集成已禁用")
-            }
-        }),
+        } => commands::shell_disable(config_dir, shell)
+            .map(|changed| cli_i18n::shell_disabled(cli_i18n::current_language(), shell, changed)),
         cli::Command::Shell {
             command: cli::ShellCommand::Install { shell },
-        } => commands::shell_install(cli.config_dir.as_deref(), shell).map(|changed| {
-            if changed {
-                format!("已安装 {shell} loader")
-            } else {
-                format!("{shell} loader 已存在")
-            }
+        } => commands::shell_install(config_dir, shell).map(|changed| {
+            cli_i18n::shell_loader_installed(cli_i18n::current_language(), shell, changed)
         }),
         cli::Command::Shell {
             command: cli::ShellCommand::Uninstall { shell },
-        } => commands::shell_uninstall(cli.config_dir.as_deref(), shell).map(|changed| {
-            if changed {
-                format!("已移除 {shell} loader")
-            } else {
-                format!("{shell} loader 不存在")
-            }
+        } => commands::shell_uninstall(config_dir, shell).map(|changed| {
+            cli_i18n::shell_loader_removed(cli_i18n::current_language(), shell, changed)
         }),
         cli::Command::Import { file, yes, no_sync } => {
-            commands::import_file_with_sync(cli.config_dir.as_deref(), file, *yes, *no_sync).map(
-                |report| {
-                    for warning in &report.warnings {
-                        eprintln!("warning: {warning}");
-                    }
-                    commands::import_summary(&report)
-                },
-            )
+            commands::import_file_with_sync(config_dir, file, *yes, *no_sync).map(|report| {
+                for warning in &report.warnings {
+                    eprintln!(
+                        "{}: {warning}",
+                        cli_i18n::warning_prefix(cli_i18n::current_language())
+                    );
+                }
+                commands::import_summary(&report)
+            })
         }
-        cli::Command::Export { file } => commands::export_file(cli.config_dir.as_deref(), file)
-            .map(|_| format!("exported to {file}")),
+        cli::Command::Export { file } => commands::export_file(config_dir, file)
+            .map(|_| cli_i18n::exported_to(cli_i18n::current_language(), file)),
         cli::Command::Uninstall { purge_aliases, .. } => {
-            commands::uninstall(cli.config_dir.as_deref(), *purge_aliases)
-                .map(|_| "uninstall completed".into())
+            commands::uninstall(config_dir, *purge_aliases)
+                .map(|_| messages::uninstall_completed().to_string())
         }
+        cli::Command::Language { language } => match language {
+            Some(requested) => {
+                commands::write_language(config_dir, requested.code()).map(|selected| {
+                    // Output follows the newly selected language.
+                    cli_i18n::set_current_language(selected);
+                    cli_i18n::language_set(selected, selected.code())
+                })
+            }
+            None => commands::read_language(config_dir)
+                .map(|current| cli_i18n::language_current(current, current.code())),
+        },
         cli::Command::Tui => unreachable!("TUI is dispatched before the output-based match"),
     };
     match result {
@@ -162,7 +170,10 @@ fn main() {
             }
         }
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!(
+                "{}",
+                cli_i18n::error_message(cli_i18n::current_language(), &error)
+            );
             std::process::exit(exit_code::exit_code(&error));
         }
     }
@@ -174,7 +185,10 @@ fn run_tui(config_dir: Option<&str>) {
     match result {
         Ok(()) => {}
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!(
+                "{}",
+                cli_i18n::error_message(cli_i18n::current_language(), &error)
+            );
             std::process::exit(exit_code::exit_code(&error));
         }
     }
@@ -185,6 +199,9 @@ fn run_tui(_config_dir: Option<&str>) {
     let error = aliasmgr_core::error::AliasError::Config(
         "TUI support is not compiled in; rebuild aliasmgr with the default `tui` feature".into(),
     );
-    eprintln!("{error}");
+    eprintln!(
+        "{}",
+        cli_i18n::error_message(cli_i18n::current_language(), &error)
+    );
     std::process::exit(exit_code::exit_code(&error));
 }

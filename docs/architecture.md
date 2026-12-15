@@ -8,6 +8,14 @@ SQLite with the bundled feature is the configuration source of truth. Shell file
 
 CLI, the TUI (`crates/aliasmgr-tui`) and the Tauri GUI resolve the configuration root through the same `AppPaths::discover` and open the same `<config-root>/aliases.db`. No frontend keeps its own database or a second copy of record state; there is exactly one SQLite file per configuration root.
 
+## Language mode
+
+`runtime.language` in the shared `config.toml` is the only persisted language mode; the default is `en` and the supported values are `en` and `zh`. `aliasmgr-core` owns `default_language()` and `normalize_language()`: a configuration written before the key existed loads as `en`, and an unsupported persisted value is normalized to `en` during `load_config` (validation still rejects unsupported values constructed in memory before a save). No environment variable or registry value is used.
+
+The CLI (`crates/aliasmgr-cli/src/cli_i18n.rs`) implements scheme B: before clap parses, it scans raw arguments for `--config-dir <PATH>`/`--config-dir=<PATH>` (last wins), else a non-empty `ALIASMGR_CONFIG_DIR`, else the platform default through `AppPaths::discover`; it reads the configuration permissively and falls back to `en` on any error. Help text is localized by walking the clap command tree built by the derive macros and overriding presentation strings by stable command path and argument id; command/argument ids, value parsers, parsing behavior, and exit codes are unchanged. CLI user messages and CLI-generated errors come from the same `cli_i18n` table, keyed by the selected mode.
+
+The GUI and TUI read and write the same `runtime.language` value through shared `AppConfig`; their language packs are frontend-owned and may differ from the CLI pack. The GUI defaults to `en` and normalizes unknown values to `en`. The TUI's own interface strings remain English in this part while its settings editor already edits the shared field; the full TUI pack and footer redesign are a later part.
+
 ## TUI layer
 
 `crates/aliasmgr-tui` is an optional dependency of `aliasmgr-cli` behind the

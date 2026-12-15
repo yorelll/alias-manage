@@ -54,10 +54,10 @@ fn lifecycle_success_messages_match_their_commands() {
                 "bash",
             ],
         ),
-        "别名已添加。",
+        "Alias added.",
     );
-    assert_message(run(&root, &["enable", "gs"]), "别名已启用。");
-    assert_message(run(&root, &["disable", "gs"]), "别名已禁用。");
+    assert_message(run(&root, &["enable", "gs"]), "Alias enabled.");
+    assert_message(run(&root, &["disable", "gs"]), "Alias disabled.");
     assert_message(
         run(
             &root,
@@ -69,15 +69,15 @@ fn lifecycle_success_messages_match_their_commands() {
                 "changed",
             ],
         ),
-        "别名已更新。",
+        "Alias updated.",
     );
-    assert_message(run(&root, &["rename", "gs", "gs2"]), "别名已改名。");
+    assert_message(run(&root, &["rename", "gs", "gs2"]), "Alias renamed.");
 
     // Audit the remaining success messages rather than relying on a code read.
     assert_message(run(&root, &["sync"]), "synced 1 shell results");
     assert_message(
         run(&root, &["reload"]),
-        "当前已打开的 Shell 不会自动更新，请执行 reload 命令。",
+        "The current shell is not updated automatically; run the reload command.",
     );
     let reload = run(&root, &["reload", "--print", "--shell", "bash"]);
     assert!(reload.status.success());
@@ -94,7 +94,7 @@ fn lifecycle_success_messages_match_their_commands() {
         &format!("exported to {export_arg}"),
     );
 
-    assert_message(run(&root, &["remove", "gs2", "--yes"]), "别名已删除。");
+    assert_message(run(&root, &["remove", "gs2", "--yes"]), "Alias removed.");
 
     let _ = std::fs::remove_dir_all(root);
 }

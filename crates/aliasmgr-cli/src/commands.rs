@@ -1,5 +1,6 @@
 use crate::cli::{AddArgs, Command, RestrictionModeArg, UpdateArgs};
-use crate::messages::NON_INTERACTIVE;
+use crate::cli_i18n::{self, CliLanguage};
+use crate::messages;
 use aliasmgr_core::transfer::{ConflictStrategy, ImportReport};
 use aliasmgr_core::{
     config::AppPaths,
@@ -29,7 +30,7 @@ pub fn requires_confirmation(command: &Command) -> bool {
 }
 pub fn ensure_interactive(command: &Command, is_tty: bool) -> Result<(), AliasError> {
     if requires_confirmation(command) && !is_tty {
-        eprintln!("{NON_INTERACTIVE}");
+        eprintln!("{}", messages::non_interactive());
         return Err(AliasError::ConfirmationRequired);
     }
     Ok(())
@@ -43,6 +44,30 @@ fn database(config_dir: Option<&str>) -> Result<Database, AliasError> {
 
 fn paths_for(config_dir: Option<&str>) -> AppPaths {
     AppPaths::discover(config_dir.map(Path::new))
+}
+
+/// Reads the shared language mode, normalizing legacy/corrupt values to `en`.
+pub fn read_language(config_dir: Option<&str>) -> Result<CliLanguage, AliasError> {
+    let paths = paths_for(config_dir);
+    let config = paths.load_config()?;
+    Ok(cli_i18n::normalize_language(&config.runtime.language))
+}
+
+/// Persists the shared language mode atomically, preserving every other field
+/// and unknown key through the shared `AppConfig` load/save path.
+pub fn write_language(config_dir: Option<&str>, value: &str) -> Result<CliLanguage, AliasError> {
+    let language = cli_i18n::parse_language(value).ok_or_else(|| {
+        AliasError::Config(cli_i18n::unsupported_language(
+            cli_i18n::current_language(),
+            value,
+        ))
+    })?;
+    let paths = paths_for(config_dir);
+    let mut config = paths.load_config()?;
+    config.runtime.language = language.code().to_owned();
+    config.validate()?;
+    config.save(&paths)?;
+    Ok(language)
 }
 
 fn canonical_supported(shells: &[ShellKind]) -> Vec<ShellKind> {
@@ -80,12 +105,14 @@ fn preflight_target_shells(
         .join("; ");
     if allow_missing_loader {
         eprintln!(
-            "warning: saving to the database, but the alias will not take effect yet: {detail}. Run `aliasmgr doctor`."
+            "{}",
+            cli_i18n::preflight_warning(cli_i18n::current_language(), &detail)
         );
         return Ok(());
     }
-    Err(AliasError::ShellNotReady(format!(
-        "{detail}. Run `aliasmgr doctor` to enable shells and install integration, or pass --allow-missing-loader to save anyway."
+    Err(AliasError::ShellNotReady(cli_i18n::shell_not_ready(
+        cli_i18n::current_language(),
+        &detail,
     )))
 }
 
@@ -106,29 +133,28 @@ fn sync_after_write(
         return Ok(());
     }
     let paths = paths_for(config_dir);
+    let language = cli_i18n::current_language();
     let config = match paths.load_config() {
         Ok(config) => config,
         Err(error) => {
-            return Err(AliasError::PartialSync(format!(
-                "database changes were saved, but the configuration could not be read: {error}"
-            )))
+            return Err(AliasError::PartialSync(
+                cli_i18n::partial_sync_config_unreadable(language, &error),
+            ))
         }
     };
     if !config.runtime.auto_sync {
         return Ok(());
     }
     let run = aliasmgr_core::sync::sync_shells(&paths.root, &shells).map_err(|error| {
-        AliasError::PartialSync(format!(
-            "database changes were saved, but sync failed: {error}. Run `aliasmgr sync` or `aliasmgr doctor`."
-        ))
+        AliasError::PartialSync(cli_i18n::partial_sync_failed(language, &error))
     })?;
     let failures = run.failure_summary();
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(AliasError::PartialSync(format!(
-            "database changes were saved, but these shells failed to sync: {}. Run `aliasmgr sync` or `aliasmgr doctor`.",
-            failures.join("; ")
+        Err(AliasError::PartialSync(cli_i18n::partial_sync_shells(
+            language,
+            &failures.join("; "),
         )))
     }
 }
@@ -144,26 +170,26 @@ fn shell_kind(value: &str) -> Option<ShellKind> {
 }
 
 fn parse_shells(values: &[String]) -> Result<Vec<ShellKind>, AliasError> {
+    let language = cli_i18n::current_language();
     values
         .iter()
         .map(|value| {
             shell_kind(value)
-                .ok_or_else(|| AliasError::Config(format!("unsupported shell: {value}")))
+                .ok_or_else(|| AliasError::Config(cli_i18n::unsupported_shell(language, value)))
         })
         .collect()
 }
 
 fn parse_environment(values: &[String]) -> Result<BTreeMap<String, String>, AliasError> {
+    let language = cli_i18n::current_language();
     let mut environment = BTreeMap::new();
     for value in values {
         let (key, item) = value.split_once('=').ok_or_else(|| {
-            AliasError::Config(format!(
-                "invalid environment entry (expected KEY=VALUE): {value}"
-            ))
+            AliasError::Config(cli_i18n::invalid_environment(language, value, false))
         })?;
         if key.is_empty() {
-            return Err(AliasError::Config(format!(
-                "invalid environment entry (empty key): {value}"
+            return Err(AliasError::Config(cli_i18n::invalid_environment(
+                language, value, true,
             )));
         }
         environment.insert(key.to_string(), item.to_string());
@@ -180,11 +206,13 @@ fn new_alias_restriction(
     paths: &[String],
 ) -> Result<Option<PathRestriction>, AliasError> {
     let paths = trimmed_restriction_paths(paths);
+    let language = cli_i18n::current_language();
     match mode {
         Some(mode) => {
             if paths.is_empty() {
                 return Err(AliasError::Config(
-                    "--restrict requires at least one --restrict-path".into(),
+                    cli_i18n::restrict_error(language, cli_i18n::RestrictError::RequiresPath)
+                        .into(),
                 ));
             }
             Ok(Some(PathRestriction {
@@ -195,7 +223,11 @@ fn new_alias_restriction(
         None => {
             if !paths.is_empty() {
                 return Err(AliasError::Config(
-                    "--restrict-path requires --restrict".into(),
+                    cli_i18n::restrict_error(
+                        language,
+                        cli_i18n::RestrictError::PathRequiresRestrict,
+                    )
+                    .into(),
                 ));
             }
             Ok(None)
@@ -214,6 +246,7 @@ fn apply_update_restriction(
         return Ok(());
     }
     let paths = trimmed_restriction_paths(raw_paths);
+    let language = cli_i18n::current_language();
     match (mode, paths.is_empty()) {
         (Some(mode), false) => {
             alias.restriction = Some(PathRestriction {
@@ -221,26 +254,32 @@ fn apply_update_restriction(
                 paths,
             });
         }
-        (Some(mode), true) => {
-            match alias.restriction.as_ref() {
-                Some(existing) => {
-                    alias.restriction = Some(PathRestriction {
-                        mode: mode.into(),
-                        paths: existing.paths.clone(),
-                    });
-                }
-                None => return Err(AliasError::Config(
-                    "--restrict requires at least one --restrict-path when no restriction exists"
-                        .into(),
-                )),
+        (Some(mode), true) => match alias.restriction.as_ref() {
+            Some(existing) => {
+                alias.restriction = Some(PathRestriction {
+                    mode: mode.into(),
+                    paths: existing.paths.clone(),
+                });
             }
-        }
+            None => {
+                return Err(AliasError::Config(
+                    cli_i18n::restrict_error(
+                        language,
+                        cli_i18n::RestrictError::RequiresPathWhenNoRestriction,
+                    )
+                    .into(),
+                ))
+            }
+        },
         (None, false) => match alias.restriction.as_mut() {
             Some(existing) => existing.paths = paths,
             None => {
                 return Err(AliasError::Config(
-                    "--restrict-path requires an existing restriction; pass --restrict as well"
-                        .into(),
+                    cli_i18n::restrict_error(
+                        language,
+                        cli_i18n::RestrictError::PathRequiresExisting,
+                    )
+                    .into(),
                 ))
             }
         },
@@ -301,8 +340,9 @@ fn search_field(value: Option<&str>) -> Result<aliasmgr_core::search::SearchFiel
         "tags" => Ok(aliasmgr_core::search::SearchField::Tags),
         "shells" => Ok(aliasmgr_core::search::SearchField::Shells),
         "target_type" => Ok(aliasmgr_core::search::SearchField::TargetType),
-        other => Err(AliasError::Config(format!(
-            "unsupported search field: {other}"
+        other => Err(AliasError::Config(cli_i18n::unsupported_search_field(
+            cli_i18n::current_language(),
+            other,
         ))),
     }
 }
@@ -313,8 +353,9 @@ fn sort_field(value: Option<&str>) -> Result<aliasmgr_core::search::SortField, A
         "created_at" => Ok(aliasmgr_core::search::SortField::CreatedAt),
         "target_type" => Ok(aliasmgr_core::search::SortField::TargetType),
         "enabled" => Ok(aliasmgr_core::search::SortField::Enabled),
-        other => Err(AliasError::Config(format!(
-            "unsupported sort field: {other}"
+        other => Err(AliasError::Config(cli_i18n::unsupported_sort_field(
+            cli_i18n::current_language(),
+            other,
         ))),
     }
 }
@@ -554,7 +595,12 @@ pub fn reload_shell(explicit: Option<&str>) -> Result<String, AliasError> {
     match explicit {
         Some(value) => shell_kind(value)
             .map(|kind| shell_cli_name(&kind).to_string())
-            .ok_or_else(|| AliasError::Config(format!("unsupported shell: {value}"))),
+            .ok_or_else(|| {
+                AliasError::Config(cli_i18n::unsupported_shell(
+                    cli_i18n::current_language(),
+                    value,
+                ))
+            }),
         None => Ok(detected_shell_name()),
     }
 }
@@ -570,7 +616,10 @@ pub fn sync(config_dir: Option<&str>, dry_run: bool) -> Result<String, AliasErro
     if !failures.is_empty() {
         return Err(AliasError::PartialSync(failures.join("; ")));
     }
-    Ok(format!("synced {} shell results", run.results.len()))
+    Ok(cli_i18n::synced_shell_results(
+        cli_i18n::current_language(),
+        run.results.len(),
+    ))
 }
 pub fn reload_print(config_dir: Option<&str>, shell: &str) -> String {
     let root = AppPaths::discover(config_dir.map(Path::new)).root;
@@ -737,29 +786,27 @@ fn sync_after_import(
         return Ok(());
     }
     let paths = paths_for(config_dir);
+    let language = cli_i18n::current_language();
     let config = match paths.load_config() {
         Ok(config) => config,
         Err(error) => {
-            return Err(AliasError::PartialSync(format!(
-                "imported records were saved, but the configuration could not be read: {error}"
+            return Err(AliasError::PartialSync(cli_i18n::import_config_unreadable(
+                language, &error,
             )))
         }
     };
     if !config.runtime.auto_sync {
         return Ok(());
     }
-    let run = aliasmgr_core::sync::sync_config_dir(&paths.root).map_err(|error| {
-        AliasError::PartialSync(format!(
-            "imported records were saved, but sync failed: {error}. Run `aliasmgr sync` or `aliasmgr doctor`."
-        ))
-    })?;
+    let run = aliasmgr_core::sync::sync_config_dir(&paths.root)
+        .map_err(|error| AliasError::PartialSync(cli_i18n::import_sync_failed(language, &error)))?;
     let failures = run.failure_summary();
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(AliasError::PartialSync(format!(
-            "imported records were saved, but these shells failed to sync: {}. Run `aliasmgr sync` or `aliasmgr doctor`.",
-            failures.join("; ")
+        Err(AliasError::PartialSync(cli_i18n::import_sync_shells(
+            language,
+            &failures.join("; "),
         )))
     }
 }
@@ -767,12 +814,12 @@ fn sync_after_import(
 /// Renders the CLI summary for an import preview or confirmation. Warnings are
 /// counted here and printed line by line on stderr by the binary.
 pub fn import_summary(report: &ImportReport) -> String {
-    format!(
-        "imported={} skipped={} unsupported={} warnings={}",
+    cli_i18n::import_summary(
+        cli_i18n::current_language(),
         report.imported.len(),
         report.skipped.len(),
         report.unsupported.len(),
-        report.warnings.len()
+        report.warnings.len(),
     )
 }
 pub fn uninstall(config_dir: Option<&str>, purge: bool) -> Result<(), AliasError> {
@@ -1187,7 +1234,7 @@ pub fn doctor_interactive_line(
         break;
     }
     if summary.is_empty() {
-        Ok("doctor: no changes".into())
+        Ok(messages::doctor_no_changes().into())
     } else {
         Ok(summary.join("\n"))
     }

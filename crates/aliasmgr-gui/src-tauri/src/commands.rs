@@ -487,18 +487,18 @@ pub struct ImportPreviewDto {
 }
 
 fn default_language() -> String {
-    "zh".to_owned()
+    "en".to_owned()
 }
 
 fn default_auto_sync() -> bool {
     true
 }
 
-/// Normalize a persisted language value, falling back to the Chinese default.
+/// Normalize a persisted language value, falling back to the English default.
 fn normalized_language(value: &str) -> String {
     match value.trim() {
-        "en" => "en".to_owned(),
-        _ => "zh".to_owned(),
+        "zh" => "zh".to_owned(),
+        _ => "en".to_owned(),
     }
 }
 
@@ -2762,13 +2762,13 @@ mod tests {
     }
 
     #[test]
-    fn config_get_defaults_to_chinese_language() {
+    fn config_get_defaults_to_english_language() {
         let _guard = ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let _config = TempConfig::new("config-language-default");
         let loaded = config_get().unwrap();
-        assert_eq!(loaded.language, "zh");
+        assert_eq!(loaded.language, "en");
         assert!(loaded.auto_sync);
     }
 
@@ -2802,7 +2802,7 @@ mod tests {
         let mut app_config = aliasmgr_core::config::AppConfig::default();
         app_config.runtime.language = "fr".into();
         app_config.save(&paths).unwrap();
-        assert_eq!(config_get().unwrap().language, "zh");
+        assert_eq!(config_get().unwrap().language, "en");
     }
 
     fn configure_powershell_profiles(root: &Path) {

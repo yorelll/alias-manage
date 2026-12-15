@@ -25,6 +25,25 @@ Every command that touches configuration resolves one root through `AppPaths::di
 
 The database, generated files, backups, journal, loader paths, `sync`, `reload --print`, and `uninstall` all use this same root. There is no separate current-directory database fallback.
 
+## Language mode and CLI localization
+
+`runtime.language` in the shared `config.toml` is the single source of truth for the UI language mode. Supported values are `en` and `zh`; the default is **`en`**. A configuration written before `language` existed loads as `en`, and an unsupported persisted value is normalized to `en` when the configuration is loaded. Saving `language` is atomic and preserves every other field, shell path override, and unknown top-level key. No environment variable or registry value is written.
+
+- `aliasmgr language`: prints the current language in the current language, for example `Current language: en (English)` or `当前语言: zh（中文）`. Reading the default does not create `config.toml`.
+- `aliasmgr language en|zh`: validates the value, updates `runtime.language`, atomically saves the shared configuration, and prints the confirmation in the newly selected language (`Language set to zh (中文).` / `语言已设置为 zh（中文）。`). `--config-dir` and `ALIASMGR_CONFIG_DIR` select the same shared configuration root as every other command.
+- An invalid value (for example `fr`, `EN`, or an empty string) is a clap usage error with exit code 2 and writes nothing. A malformed `config.toml` keeps the configuration-error mapping (exit 1); a save failure keeps the existing I/O mapping (exit 13).
+- The CLI, GUI, and TUI share this mode through the same configuration root, but each frontend may implement its own language packs. The CLI help and message packs are complete for the surface listed below; the full TUI language pack is a later part.
+
+CLI help uses scheme B, so it is localized without changing command or argument ids, parsing, or exit codes:
+
+1. **Before clap parses**, the binary scans raw arguments for `--config-dir <PATH>` or `--config-dir=<PATH>` (last occurrence wins), falling back to a non-empty `ALIASMGR_CONFIG_DIR`, then the platform default through `AppPaths::discover`. The scan does not change option-position rules: `--config-dir` is still a root-level option that must precede the subcommand.
+2. It reads that configuration permissively and selects the `en` or `zh` pack. Missing, unreadable, malformed, or unsupported configurations fall back to `en`.
+3. It builds the clap command with `about`/`long_about`/`after_help`, every subcommand's help, every argument's help/value name/default presentation, section headings, and the auto-generated `help` subcommand localized. `-h`, `--help`, `help <COMMAND>`, `language -h`, and `language --help` all use the selected pack.
+
+Localized user messages and CLI-generated errors cover the alias lifecycle (`add`/`remove`/`enable`/`disable`/`update`/`rename`), `sync`, `reload`, `import`/`export` summary and warnings, `uninstall`, shell enable/disable/install/uninstall output, preflight/`--allow-missing-loader` warnings, `language` output, and CLI-generated parsing/configuration/sync errors. Exit codes and behavior do not depend on the language mode.
+
+**Partial-localization boundary:** the following remain English in both modes in this part, and are documented in [limitations.md](limitations.md): core Doctor finding messages and actions; payload detail originating in core validation, sync, database, or I/O errors; clap-generated usage-error text (for example `invalid value`); interactive line-mode Doctor prompts in `--no-default-features` builds; `list` table headers and JSON field names (stable machine contracts); and the TUI's own user-interface strings (its language pack is a later part). `aliasmgr doctor --format json` keeps its stable English code fields; only CLI wrappers around the report are localized.
+
 ## Shell integration and save-is-done
 
 The user's intent is stored in `config.toml`; loader validity is detected on every run and is never persisted as a fact:

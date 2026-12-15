@@ -1,8 +1,46 @@
-pub const RELOAD_REQUIRED: &str = "当前已打开的 Shell 不会自动更新，请执行 reload 命令。";
-pub const NON_INTERACTIVE: &str = "当前操作需要交互确认；非交互环境请使用 --yes。";
-pub const ALIAS_ADDED: &str = "别名已添加。";
-pub const ALIAS_REMOVED: &str = "别名已删除。";
-pub const ALIAS_ENABLED: &str = "别名已启用。";
-pub const ALIAS_DISABLED: &str = "别名已禁用。";
-pub const ALIAS_UPDATED: &str = "别名已更新。";
-pub const ALIAS_RENAMED: &str = "别名已改名。";
+//! Common CLI user messages, rendered in the detected language mode.
+//!
+//! The translation table lives in [`crate::cli_i18n`]; this module keeps the
+//! call sites readable.
+
+use crate::cli_i18n::{self, Msg};
+
+pub fn reload_required() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::ReloadRequired)
+}
+
+pub fn non_interactive() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::NonInteractive)
+}
+
+pub fn alias_added() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::AliasAdded)
+}
+
+pub fn alias_removed() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::AliasRemoved)
+}
+
+pub fn alias_enabled() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::AliasEnabled)
+}
+
+pub fn alias_disabled() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::AliasDisabled)
+}
+
+pub fn alias_updated() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::AliasUpdated)
+}
+
+pub fn alias_renamed() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::AliasRenamed)
+}
+
+pub fn uninstall_completed() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::UninstallCompleted)
+}
+
+pub fn doctor_no_changes() -> &'static str {
+    cli_i18n::msg(cli_i18n::current_language(), Msg::DoctorNoChanges)
+}

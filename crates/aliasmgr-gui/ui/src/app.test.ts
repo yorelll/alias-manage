@@ -9,9 +9,11 @@ test("approved sidebar navigation is ordered and complete in both languages", ()
 });
 
 test("status drawer summary covers loading, error, and detected shell", () => {
-  assert.equal(statusSummaryText(null, false), "正在加载…");
-  assert.equal(statusSummaryText(null, true), "状态不可用");
-  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: "bash", detection_source: "shell_env", config_directory: "/tmp" }, false), "v0.1.0 · bash");
+  assert.equal(statusSummaryText(null, false, "zh"), "正在加载…");
+  assert.equal(statusSummaryText(null, true, "zh"), "状态不可用");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: "bash", detection_source: "shell_env", config_directory: "/tmp" }, false, "zh"), "v0.1.0 · bash");
+  assert.equal(statusSummaryText(null, false), "Loading…");
+  assert.equal(statusSummaryText(null, true), "status unavailable");
   assert.equal(statusSummaryText(null, false, "en"), "Loading…");
   assert.equal(statusSummaryText(null, true, "en"), "status unavailable");
 });
