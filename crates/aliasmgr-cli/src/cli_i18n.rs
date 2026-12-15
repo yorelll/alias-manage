@@ -88,8 +88,10 @@ fn config_dir_from_raw_args(args: &[OsString]) -> Option<PathBuf> {
                 continue;
             }
         } else if let Some(value) = text.strip_prefix("--config-dir=") {
-            // Lossy conversion only affects language selection; clap still
-            // parses the original OsString and keeps non-UTF-8 paths intact.
+            // Lossy conversion only affects this pre-parse help-language
+            // attempt. clap's `Cli.config_dir` field is a `String`, so a
+            // non-UTF-8 `--config-dir` is ultimately a clap invalid-UTF-8
+            // usage error (exit 2) before any command runs.
             found = Some(PathBuf::from(value));
         }
         index += 1;
@@ -132,7 +134,8 @@ fn localize_command_zh(command: Command, path: &str) -> Command {
             .about(text.about)
             .long_about(text.long_about)
             .help_template(ZH_HELP_TEMPLATE)
-            .subcommand_help_heading("命令");
+            .subcommand_help_heading("命令")
+            .subcommand_value_name("命令");
         if let Some(after_help) = text.after_help {
             command = command.after_help(after_help);
         }
@@ -173,6 +176,9 @@ fn localize_command_zh(command: Command, path: &str) -> Command {
                     arg = arg.value_name(value_name);
                 }
             }
+            // The Chinese help text above already contains the complete
+            // localized value list/descriptions and default; suppress clap's
+            // compile-time English markers so they are not duplicated.
             if has_default {
                 arg = arg.hide_default_value(true);
             }
@@ -347,6 +353,23 @@ fn command_zh(path: &str) -> Option<CommandZh> {
     Some(text)
 }
 
+// Clap's derived `ValueEnum` help and `[default: ...]` markers are compile-time
+// English. In the Chinese pack the auto-generated markers are suppressed and
+// each enum argument carries these complete localized lines instead: every
+// valid value, its description, and the default where one exists.
+const ZH_FORMAT_HELP: &str =
+    "list 和 find 的输出格式。可选值: table（人类可读表格）、json（机器可读 JSON）。默认: table。";
+const ZH_DOCTOR_FORMAT_HELP: &str =
+    "输出格式。可选值: table（文本报告）、json（机器可读 JSON）；传入后禁用交互界面。";
+const ZH_RESTRICT_HELP: &str = "按目录限制执行。可选值: whitelist（仅允许在列出的目录内执行）、blacklist（拒绝在列出的目录内执行）。需要 --restrict-path。";
+const ZH_UPDATE_RESTRICT_HELP: &str = "更改限制模式。可选值: whitelist（仅允许在列出的目录内执行）、blacklist（拒绝在列出的目录内执行）。除非同时传入 --restrict-path，否则保留现有路径。";
+const ZH_TARGET_TYPE_HELP: &str = "目标类型元数据。可选值: native_executable（直接运行可执行文件，默认）、python_script（分类为 Python；仍直接运行可执行文件）、powershell_script（分类为 PowerShell；仍直接运行可执行文件）、batch（运行 .bat/.cmd 目标，并增加元字符检查）、shell_script（分类为 Shell 脚本；仍直接运行可执行文件）、java_jar（分类为 Java JAR；仍直接运行可执行文件）、cmdlet（分类为 PowerShell cmdlet；仍直接运行可执行文件）、change_directory（切换调用目录而不是运行工具）。";
+const ZH_UPDATE_TARGET_TYPE_HELP: &str = "替换目标类型。可选值: native_executable（直接运行可执行文件，默认）、python_script（分类为 Python；仍直接运行可执行文件）、powershell_script（分类为 PowerShell；仍直接运行可执行文件）、batch（运行 .bat/.cmd 目标，并增加元字符检查）、shell_script（分类为 Shell 脚本；仍直接运行可执行文件）、java_jar（分类为 Java JAR；仍直接运行可执行文件）、cmdlet（分类为 PowerShell cmdlet；仍直接运行可执行文件）、change_directory（切换调用目录而不是运行工具）。";
+const ZH_PATH_MODE_HELP: &str = "路径模式。可选值: absolute（将可执行文件视为绝对路径或 PATH 查找，默认）、relative_to_working_directory（相对于工作目录解释可执行文件）。";
+const ZH_UPDATE_PATH_MODE_HELP: &str = "替换路径模式。可选值: absolute（将可执行文件视为绝对路径或 PATH 查找）、relative_to_working_directory（相对于工作目录解释可执行文件）。";
+const ZH_LANGUAGE_ARG_HELP: &str =
+    "要设置的语言。可选值: en（English）、zh（中文）；省略则显示当前语言。";
+
 /// Chinese help for one argument. `None` leaves the English text in place.
 /// Every localizable argument must have an entry; the help tests enforce this.
 fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> {
@@ -355,10 +378,7 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
     }
     let value = match (path, id) {
         ("aliasmgr", "config_dir") => ("配置根目录（优先于 ALIASMGR_CONFIG_DIR）。", Some("路径")),
-        ("aliasmgr", "format") => (
-            "list 和 find 的输出格式：table 或 json（默认: table）。",
-            Some("格式"),
-        ),
+        ("aliasmgr", "format") => (ZH_FORMAT_HELP, Some("格式")),
         ("aliasmgr", "no_color") => ("禁用彩色输出（当前为保留的空操作）。", None),
         ("aliasmgr", "verbose") => ("输出额外诊断信息（当前为保留的空操作）。", None),
         ("aliasmgr", "quiet") => ("抑制成功输出；错误仍写入 stderr。", None),
@@ -386,23 +406,14 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
         ),
         ("aliasmgr add", "tags") => ("附加标签；可重复。", Some("标签")),
         ("aliasmgr add", "description") => ("自由格式描述或备注。", Some("文本")),
-        ("aliasmgr add", "restrict") => (
-            "按目录限制执行：whitelist 或 blacklist；需要 --restrict-path。",
-            Some("模式"),
-        ),
+        ("aliasmgr add", "restrict") => (ZH_RESTRICT_HELP, Some("模式")),
         ("aliasmgr add", "restrict_paths") => (
             "限制用的绝对目录；可重复；需要 --restrict。见 docs/restrictions.md。",
             Some("路径"),
         ),
         ("aliasmgr add", "no_pass_args") => ("不转发用户参数（默认: 转发）。", None),
-        ("aliasmgr add", "target_type") => (
-            "目标类型元数据：native_executable、python_script、powershell_script、batch、shell_script、java_jar、cmdlet、change_directory。",
-            Some("类型"),
-        ),
-        ("aliasmgr add", "path_mode") => (
-            "路径模式：absolute（默认）或 relative_to_working_directory。",
-            Some("模式"),
-        ),
+        ("aliasmgr add", "target_type") => (ZH_TARGET_TYPE_HELP, Some("类型")),
+        ("aliasmgr add", "path_mode") => (ZH_PATH_MODE_HELP, Some("模式")),
         ("aliasmgr add", "no_sync") => (
             "保存后不同步受影响的 Shell（覆盖 runtime.auto_sync）。",
             None,
@@ -442,10 +453,7 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
             "替换描述；空字符串会清除它。",
             Some("文本"),
         ),
-        ("aliasmgr update", "restrict") => (
-            "更改限制模式；除非同时传入 --restrict-path，否则保留现有路径。",
-            Some("模式"),
-        ),
+        ("aliasmgr update", "restrict") => (ZH_UPDATE_RESTRICT_HELP, Some("模式")),
         ("aliasmgr update", "restrict_paths") => (
             "替换限制路径列表；可重复；需要已有限制或 --restrict。",
             Some("路径"),
@@ -453,14 +461,8 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
         ("aliasmgr update", "clear_restriction") => ("完全移除执行限制。", None),
         ("aliasmgr update", "no_pass_args") => ("停止转发用户参数。", None),
         ("aliasmgr update", "pass_args") => ("开始转发用户参数。", None),
-        ("aliasmgr update", "target_type") => (
-            "替换目标类型；取值与 add 相同。",
-            Some("类型"),
-        ),
-        ("aliasmgr update", "path_mode") => (
-            "替换路径模式：absolute 或 relative_to_working_directory。",
-            Some("模式"),
-        ),
+        ("aliasmgr update", "target_type") => (ZH_UPDATE_TARGET_TYPE_HELP, Some("类型")),
+        ("aliasmgr update", "path_mode") => (ZH_UPDATE_PATH_MODE_HELP, Some("模式")),
         ("aliasmgr update", "no_sync") => (
             "保存后不同步受影响的 Shell（覆盖 runtime.auto_sync）。",
             None,
@@ -527,10 +529,7 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
             Some("Shell"),
         ),
 
-        ("aliasmgr doctor", "format") => (
-            "输出格式：table（文本报告）或 json；传入后禁用交互界面。",
-            Some("格式"),
-        ),
+        ("aliasmgr doctor", "format") => (ZH_DOCTOR_FORMAT_HELP, Some("格式")),
 
         ("aliasmgr shell enable", "shell") => (
             "要启用的 Shell：bash、zsh、powershell5、powershell7。",
@@ -570,10 +569,7 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
         ),
         ("aliasmgr uninstall", "yes") => ("跳过清除操作的交互确认提示。", None),
 
-        ("aliasmgr language", "language") => (
-            "要设置的语言：en 或 zh；省略则显示当前语言。",
-            Some("语言"),
-        ),
+        ("aliasmgr language", "language") => (ZH_LANGUAGE_ARG_HELP, Some("语言")),
 
         ("aliasmgr help", "command") => (
             "要显示帮助的子命令。",
@@ -709,6 +705,17 @@ pub fn warning_prefix(language: CliLanguage) -> &'static str {
         "警告"
     } else {
         "warning"
+    }
+}
+
+/// Detail for the `--no-default-features` `tui` rejection. It originates in the
+/// CLI binary rather than core, so it follows the selected language mode.
+#[cfg_attr(feature = "tui", allow(dead_code))]
+pub fn tui_not_compiled(language: CliLanguage) -> &'static str {
+    if language.is_zh() {
+        "未编译 TUI 支持；请使用默认 `tui` feature 重新构建 aliasmgr"
+    } else {
+        "TUI support is not compiled in; rebuild aliasmgr with the default `tui` feature"
     }
 }
 
@@ -1111,6 +1118,56 @@ mod tests {
     }
 
     #[test]
+    fn chinese_help_lists_every_possible_value_for_enum_arguments() {
+        fn walk(command: &Command, path: &str) {
+            for arg in command.get_arguments() {
+                let id = arg.get_id().as_str();
+                if id == "help" || id == "version" {
+                    continue;
+                }
+                let takes_values = arg
+                    .get_num_args()
+                    .map(|range| range.takes_values())
+                    .unwrap_or(false);
+                if !takes_values {
+                    continue;
+                }
+                let names = arg
+                    .get_possible_values()
+                    .iter()
+                    .map(|value| value.get_name().to_owned())
+                    .collect::<Vec<_>>();
+                let defaults = arg
+                    .get_default_values()
+                    .iter()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                if names.is_empty() && defaults.is_empty() {
+                    continue;
+                }
+                let (help, _) = zh_arg(path, id)
+                    .unwrap_or_else(|| panic!("missing Chinese help for `{path} {id}`"));
+                for name in names {
+                    assert!(
+                        help.contains(&name),
+                        "`{path} {id}` localized help omits possible value `{name}`: {help}"
+                    );
+                }
+                for default in defaults {
+                    assert!(
+                        help.contains(&default),
+                        "`{path} {id}` localized help omits default `{default}`: {help}"
+                    );
+                }
+            }
+            for sub in command.get_subcommands() {
+                walk(sub, &format!("{path} {}", sub.get_name()));
+            }
+        }
+        walk(&localized_command(CliLanguage::Zh), "aliasmgr");
+    }
+
+    #[test]
     fn chinese_help_covers_every_command_and_argument() {
         let command = localized_command(CliLanguage::Zh);
         let root_about = command_zh("aliasmgr").expect("root text");
@@ -1263,6 +1320,8 @@ mod tests {
             }
             let output = render(CliLanguage::Zh, &["aliasmgr", name, "--help"]);
             assert!(output.contains("用法:"), "{name}:\n{output}");
+            assert!(!output.contains("Possible values"), "{name}:\n{output}");
+            assert!(!output.contains("[default:"), "{name}:\n{output}");
         }
         let short = render(CliLanguage::Zh, &["aliasmgr", "-h"]);
         assert!(short.contains("跨平台命令别名管理器"), "{short}");
@@ -1297,7 +1356,7 @@ mod tests {
         ] {
             let output = render(CliLanguage::Zh, &argv);
             for expected in [
-                "要设置的语言：en 或 zh",
+                "要设置的语言。可选值: en（English）、zh（中文）",
                 "用法:",
                 "示例",
                 "aliasmgr language zh",
@@ -1321,6 +1380,132 @@ mod tests {
                 "missing {expected} in:\n{shell_install}"
             );
         }
+    }
+
+    #[test]
+    fn chinese_help_renders_localized_possible_values_descriptions_and_defaults() {
+        let root = render(CliLanguage::Zh, &["aliasmgr", "--help"]);
+        for expected in [
+            "table（人类可读表格）",
+            "json（机器可读 JSON）",
+            "默认: table",
+            "<命令>",
+        ] {
+            assert!(root.contains(expected), "missing {expected} in:\n{root}");
+        }
+        for leaked in ["Possible values", "[default: table]"] {
+            assert!(!root.contains(leaked), "English leaked `{leaked}`:\n{root}");
+        }
+
+        let add = render(CliLanguage::Zh, &["aliasmgr", "add", "--help"]);
+        for expected in [
+            "whitelist（仅允许在列出的目录内执行）",
+            "blacklist（拒绝在列出的目录内执行）",
+            "native_executable（直接运行可执行文件，默认）",
+            "python_script（分类为 Python；仍直接运行可执行文件）",
+            "powershell_script（分类为 PowerShell；仍直接运行可执行文件）",
+            "batch（运行 .bat/.cmd 目标，并增加元字符检查）",
+            "shell_script（分类为 Shell 脚本；仍直接运行可执行文件）",
+            "java_jar（分类为 Java JAR；仍直接运行可执行文件）",
+            "cmdlet（分类为 PowerShell cmdlet；仍直接运行可执行文件）",
+            "change_directory（切换调用目录而不是运行工具）",
+            "absolute（将可执行文件视为绝对路径或 PATH 查找，默认）",
+            "relative_to_working_directory（相对于工作目录解释可执行文件）",
+            "<名称>",
+        ] {
+            assert!(add.contains(expected), "missing {expected} in:\n{add}");
+        }
+        assert!(!add.contains("Possible values"), "{add}");
+        assert!(!add.contains("[default:"), "{add}");
+
+        let update = render(CliLanguage::Zh, &["aliasmgr", "update", "--help"]);
+        for expected in [
+            "whitelist（仅允许在列出的目录内执行）",
+            "blacklist（拒绝在列出的目录内执行）",
+            "native_executable（直接运行可执行文件，默认）",
+            "python_script（分类为 Python；仍直接运行可执行文件）",
+            "powershell_script（分类为 PowerShell；仍直接运行可执行文件）",
+            "batch（运行 .bat/.cmd 目标，并增加元字符检查）",
+            "shell_script（分类为 Shell 脚本；仍直接运行可执行文件）",
+            "java_jar（分类为 Java JAR；仍直接运行可执行文件）",
+            "cmdlet（分类为 PowerShell cmdlet；仍直接运行可执行文件）",
+            "change_directory（切换调用目录而不是运行工具）",
+            "absolute（将可执行文件视为绝对路径或 PATH 查找）",
+            "relative_to_working_directory（相对于工作目录解释可执行文件）",
+            "<名称>",
+        ] {
+            assert!(
+                update.contains(expected),
+                "missing {expected} in:\n{update}"
+            );
+        }
+        assert!(!update.contains("Possible values"), "{update}");
+
+        // Short `-h` carries the same localized value/default lines as `--help`.
+        let update_short = render(CliLanguage::Zh, &["aliasmgr", "update", "-h"]);
+        for expected in [
+            "blacklist（拒绝在列出的目录内执行）",
+            "change_directory（切换调用目录而不是运行工具）",
+            "relative_to_working_directory（相对于工作目录解释可执行文件）",
+        ] {
+            assert!(
+                update_short.contains(expected),
+                "missing {expected} in:\n{update_short}"
+            );
+        }
+        assert!(!update_short.contains("Possible values"), "{update_short}");
+        assert!(!update_short.contains("[default:"), "{update_short}");
+
+        let doctor = render(CliLanguage::Zh, &["aliasmgr", "doctor", "--help"]);
+        for expected in ["table（文本报告）", "json（机器可读 JSON）"] {
+            assert!(
+                doctor.contains(expected),
+                "missing {expected} in:\n{doctor}"
+            );
+        }
+        assert!(!doctor.contains("Possible values"), "{doctor}");
+
+        let language = render(CliLanguage::Zh, &["aliasmgr", "language", "--help"]);
+        for expected in ["en（English）", "zh（中文）", "[语言]"] {
+            assert!(
+                language.contains(expected),
+                "missing {expected} in:\n{language}"
+            );
+        }
+        assert!(!language.contains("Possible values"), "{language}");
+    }
+
+    #[test]
+    fn chinese_usage_placeholders_and_help_topics_are_localized() {
+        let root = render(CliLanguage::Zh, &["aliasmgr", "--help"]);
+        assert!(root.contains("用法: aliasmgr [OPTIONS] <命令>"), "{root}");
+
+        let shell = render(CliLanguage::Zh, &["aliasmgr", "shell", "--help"]);
+        assert!(shell.contains("用法: aliasmgr shell <命令>"), "{shell}");
+
+        let help_help = render(CliLanguage::Zh, &["aliasmgr", "help", "help"]);
+        assert!(
+            help_help.contains("用法: aliasmgr help [命令]"),
+            "help help usage was not localized:\n{help_help}"
+        );
+        assert!(help_help.contains("命令:"), "{help_help}");
+
+        let nested_help = render(CliLanguage::Zh, &["aliasmgr", "help", "shell", "help"]);
+        assert!(
+            nested_help.contains("用法: aliasmgr shell help [命令]"),
+            "nested help usage was not localized:\n{nested_help}"
+        );
+        let shell_help_help = render(CliLanguage::Zh, &["aliasmgr", "shell", "help", "help"]);
+        assert!(
+            shell_help_help.contains("用法: aliasmgr shell help [命令]"),
+            "mirrored nested help usage was not localized:\n{shell_help_help}"
+        );
+
+        let english_help_help = render(CliLanguage::En, &["aliasmgr", "help", "help"]);
+        assert!(
+            english_help_help.contains("help [COMMAND]"),
+            "{english_help_help}"
+        );
     }
 
     #[test]
@@ -1375,5 +1560,8 @@ mod tests {
             confidence.to_string()
         );
         assert!(error_message(CliLanguage::Zh, &confidence).contains("需要确认"));
+
+        assert!(tui_not_compiled(CliLanguage::En).contains("TUI support is not compiled in"));
+        assert!(tui_not_compiled(CliLanguage::Zh).contains("未编译 TUI 支持"));
     }
 }

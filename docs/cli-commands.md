@@ -38,7 +38,7 @@ CLI help uses scheme B, so it is localized without changing command or argument 
 
 1. **Before clap parses**, the binary scans raw arguments for `--config-dir <PATH>` or `--config-dir=<PATH>` (last occurrence wins), falling back to a non-empty `ALIASMGR_CONFIG_DIR`, then the platform default through `AppPaths::discover`. The scan does not change option-position rules: `--config-dir` is still a root-level option that must precede the subcommand.
 2. It reads that configuration permissively and selects the `en` or `zh` pack. Missing, unreadable, malformed, or unsupported configurations fall back to `en`.
-3. It builds the clap command with `about`/`long_about`/`after_help`, every subcommand's help, every argument's help/value name/default presentation, section headings, and the auto-generated `help` subcommand localized. `-h`, `--help`, `help <COMMAND>`, `language -h`, and `language --help` all use the selected pack.
+3. It builds the clap command with `about`/`long_about`/`after_help`, every subcommand's help, every argument's help/value name, complete localized default and possible-value lines (including per-value descriptions for every enum argument; clap's auto-generated English list and default marker are suppressed), section headings, localized usage placeholders (`<命令>`/`[命令]`), and the auto-generated `help` subcommand with its mirrored help topics localized. `-h`, `--help`, `help <COMMAND>`, `help help`, `help shell help`, `language -h`, and `language --help` all use the selected pack.
 
 Localized user messages and CLI-generated errors cover the alias lifecycle (`add`/`remove`/`enable`/`disable`/`update`/`rename`), `sync`, `reload`, `import`/`export` summary and warnings, `uninstall`, shell enable/disable/install/uninstall output, preflight/`--allow-missing-loader` warnings, `language` output, and CLI-generated parsing/configuration/sync errors. Exit codes and behavior do not depend on the language mode.
 
@@ -86,7 +86,9 @@ bash = "C:\\Program Files\\Git\\bin\\bash.exe"
   - Requires an interactive stdin and stdout. In a pipe or CI session it exits
     with a `Config` error (exit 1) and does not enter raw mode.
   - The `tui` feature is on by default. A `--no-default-features` build rejects
-    the command with a clear "TUI support is not compiled in" message (exit 1).
+    the command with a clear message (exit 1), localized by the current
+    language mode: "TUI support is not compiled in; rebuild aliasmgr with the
+    default `tui` feature" / "未编译 TUI 支持；请使用默认 `tui` feature 重新构建 aliasmgr".
   - The TUI reads/writes the same `<config-root>/aliases.db`, runs the same
     sync/doctor/loader core helpers, uses the same `transfer` import/export
     code and `AppConfig`/`config.toml` semantics, and never reloads the current

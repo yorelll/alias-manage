@@ -396,7 +396,7 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    // Default stays Chinese when config cannot be read.
+    // Default stays English when config cannot be read.
     tauriInvoke("config_get")
       .then((value) => {
         if (!cancelled) setLanguage(normalizeSettings(value as Settings).language);

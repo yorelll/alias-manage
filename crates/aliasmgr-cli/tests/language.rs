@@ -391,6 +391,7 @@ fn help_commands_are_localized_and_keep_exit_codes() {
         "用法:",
         "命令:",
         "选项:",
+        "<命令>",
         "显示或设置共享的界面语言",
     ] {
         assert!(text.contains(expected), "missing {expected} in:\n{text}");
@@ -434,6 +435,94 @@ fn help_commands_are_localized_and_keep_exit_codes() {
     assert!(stdout(&run(&zh, &["add", "--help"])).contains("创建新的别名记录"));
     assert!(stdout(&run(&zh, &["help", "language"])).contains("不带参数时打印"));
     assert!(stdout(&run(&zh, &["language", "-h"])).contains("显示或设置共享的界面语言"));
+
+    // Possible values, per-value descriptions, defaults and usage placeholders
+    // are localized in rendered help, not merely present in a lookup table.
+    let add_help = stdout(&run(&zh, &["add", "--help"]));
+    for expected in [
+        "whitelist（仅允许在列出的目录内执行）",
+        "blacklist（拒绝在列出的目录内执行）",
+        "native_executable（直接运行可执行文件，默认）",
+        "python_script（分类为 Python；仍直接运行可执行文件）",
+        "batch（运行 .bat/.cmd 目标，并增加元字符检查）",
+        "change_directory（切换调用目录而不是运行工具）",
+        "absolute（将可执行文件视为绝对路径或 PATH 查找，默认）",
+        "relative_to_working_directory（相对于工作目录解释可执行文件）",
+        "默认: bash",
+        "<名称>",
+    ] {
+        assert!(
+            add_help.contains(expected),
+            "missing {expected} in:\n{add_help}"
+        );
+    }
+    assert!(!add_help.contains("Possible values"), "{add_help}");
+    assert!(!add_help.contains("[default:"), "{add_help}");
+
+    let update_help = stdout(&run(&zh, &["update", "--help"]));
+    for expected in [
+        "whitelist（仅允许在列出的目录内执行）",
+        "blacklist（拒绝在列出的目录内执行）",
+        "python_script（分类为 Python；仍直接运行可执行文件）",
+        "change_directory（切换调用目录而不是运行工具）",
+        "relative_to_working_directory（相对于工作目录解释可执行文件）",
+    ] {
+        assert!(
+            update_help.contains(expected),
+            "missing {expected} in:\n{update_help}"
+        );
+    }
+    assert!(!update_help.contains("Possible values"), "{update_help}");
+
+    let doctor_help = stdout(&run(&zh, &["doctor", "--help"]));
+    for expected in ["table（文本报告）", "json（机器可读 JSON）"] {
+        assert!(
+            doctor_help.contains(expected),
+            "missing {expected} in:\n{doctor_help}"
+        );
+    }
+    let language_help_zh = stdout(&run(&zh, &["language", "--help"]));
+    for expected in ["en（English）", "zh（中文）", "[语言]"] {
+        assert!(
+            language_help_zh.contains(expected),
+            "missing {expected} in:\n{language_help_zh}"
+        );
+    }
+
+    // Auto-generated help topics and usage placeholders are localized too.
+    let help_help = run(&zh, &["help", "help"]);
+    assert_eq!(help_help.status.code(), Some(0), "{}", stderr(&help_help));
+    let help_help_text = stdout(&help_help);
+    assert!(
+        help_help_text.contains("用法:") && help_help_text.contains("help [命令]"),
+        "help help usage was not localized:\n{help_help_text}"
+    );
+    let nested_help = run(&zh, &["help", "shell", "help"]);
+    assert_eq!(
+        nested_help.status.code(),
+        Some(0),
+        "{}",
+        stderr(&nested_help)
+    );
+    assert!(
+        stdout(&nested_help).contains("shell help [命令]"),
+        "{}",
+        stdout(&nested_help)
+    );
+    let shell_help = run(&zh, &["shell", "--help"]);
+    assert_eq!(shell_help.status.code(), Some(0), "{}", stderr(&shell_help));
+    assert!(
+        stdout(&shell_help).contains("<命令>"),
+        "{}",
+        stdout(&shell_help)
+    );
+    // English keeps its original auto-generated placeholders.
+    let english_help_help = run(&en, &["help", "help"]);
+    assert!(
+        stdout(&english_help_help).contains("help [COMMAND]"),
+        "{}",
+        stdout(&english_help_help)
+    );
 
     // Usage errors remain exit 2 in both modes.
     for root in [&zh, &en] {
@@ -648,4 +737,36 @@ fn doctor_command_keeps_behavior_in_chinese_mode() {
     // wording is documented as an English boundary in docs/limitations.md.
     assert!(!stdout(&output).is_empty());
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(not(feature = "tui"))]
+#[test]
+fn no_default_build_reports_localized_tui_unavailable() {
+    let zh = temp_root("no-default-tui-zh");
+    write_config(&zh, Some("zh"));
+    let output = run(&zh, &["tui"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("未编译 TUI 支持"),
+        "Chinese TUI rejection was not localized: {}",
+        stderr(&output)
+    );
+    assert!(stderr(&output).contains("配置错误:"), "{}", stderr(&output));
+
+    let en = temp_root("no-default-tui-en");
+    let output = run(&en, &["tui"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("TUI support is not compiled in"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("configuration error:"),
+        "{}",
+        stderr(&output)
+    );
+
+    let _ = std::fs::remove_dir_all(zh);
+    let _ = std::fs::remove_dir_all(en);
 }

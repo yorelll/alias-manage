@@ -196,12 +196,9 @@ fn run_tui(config_dir: Option<&str>) {
 
 #[cfg(not(feature = "tui"))]
 fn run_tui(_config_dir: Option<&str>) {
-    let error = aliasmgr_core::error::AliasError::Config(
-        "TUI support is not compiled in; rebuild aliasmgr with the default `tui` feature".into(),
-    );
-    eprintln!(
-        "{}",
-        cli_i18n::error_message(cli_i18n::current_language(), &error)
-    );
+    let language = cli_i18n::current_language();
+    let error =
+        aliasmgr_core::error::AliasError::Config(cli_i18n::tui_not_compiled(language).into());
+    eprintln!("{}", cli_i18n::error_message(language, &error));
     std::process::exit(exit_code::exit_code(&error));
 }

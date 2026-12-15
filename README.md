@@ -17,7 +17,7 @@ SQLite 是唯一事实来源，各 Shell 的生成脚本是可重建的派生文
 - 统一终端 UI（`aliasmgr tui`）：列表/搜索/标签过滤/排序、创建/编辑/重命名/启用/禁用/删除、结构化参数编辑、生成预览、后台同步、Doctor、导入/导出与共享 `config.toml` 编辑；Bash/Zsh/PowerShell 5.1/PowerShell 7 共用一个 TUI
 - 保存即完成：`add`/`update`/`remove`/`rename`/`enable`/`disable` 成功后自动同步受影响的 Shell；`--no-sync` 关闭单次自动同步，`runtime.auto_sync = false` 全局关闭
 - 首次 Shell 集成：交互式 `aliasmgr doctor`、TUI 首次启动与 GUI 首次启动都检测四个 Shell、勾选启用、预览并安装 loader、执行同步并显示 reload 命令；TUI 后续启动只检查已启用 Shell 的失效并与一次性新 Shell 提示，正常时保持静默；非 TTY `doctor` 保留文本/JSON 输出
-- 共享语言模式（默认 `en`，可切换 `zh`）：`aliasmgr language` 读取，`aliasmgr language en|zh` 原子写入共享 `config.toml` 的 `runtime.language`；CLI 的 `--help`/子命令帮助/参数说明与用户消息、CLI 生成错误随当前模式本地化，解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR`；CLI/GUI/TUI 共用同一模式，语言包可各自实现
+- 共享语言模式（默认 `en`，可切换 `zh`）：`aliasmgr language` 读取，`aliasmgr language en|zh` 原子写入共享 `config.toml` 的 `runtime.language`；CLI 的 `--help`/子命令帮助/参数说明（含默认值与可选值说明）与用户消息、CLI 生成错误随当前模式本地化，解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR`；CLI/GUI/TUI 共用同一模式，语言包可各自实现
 - Tauri 2 GUI（预发布）
 
 ## 构建要求
@@ -90,7 +90,7 @@ bash = "C:\\Program Files\\Git\\bin\\bash.exe"
 
 - `enabled` 默认空；加载旧配置不会自动启用任何 Shell，只有用户在 `doctor`/设置中确认后才写入。**升级提示**：已有安装的 `shells.enabled` 为空，`add`/`update` 会以 `ShellNotReady`（退出码 12）拒绝保存，直到运行一次 `aliasmgr doctor` 完成启用；这是有意为之，不会自动启用。
 - `runtime.auto_sync` 默认 `true`。`add`/`update`/`remove`/`rename`/`enable`/`disable` 成功后只同步一次受影响的 Shell；`import --yes` 成功后也同步一次（`import --no-sync` 关闭）。任一 Shell 同步失败时数据库已保存，命令以 `PartialSync`（退出码 10）返回并列出失败 Shell。`--no-sync` 跳过本次自动同步；`runtime.auto_sync = false` 全局关闭。
-- `runtime.language` 默认 `en`（旧配置缺少该字段时也按 `en` 解释；不支持的值读取时归一为 `en`）。用 `aliasmgr language` 查看、`aliasmgr language en|zh` 切换；值保存在共享 `config.toml`，不写环境变量或注册表。CLI 的 `--help`、`help <COMMAND>`、用户消息和 CLI 生成错误跟随该模式，设置命令的确认消息使用新选择的语言；CLI、GUI 与 TUI 共用同一模式，但语言包可以不同。CLI 帮助本地化采用解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR` 的方式；配置损坏或缺失时回退英文。局部边界见 [docs/limitations.md](docs/limitations.md)。
+- `runtime.language` 默认 `en`（旧配置缺少该字段时也按 `en` 解释；不支持的值读取时归一为 `en`）。用 `aliasmgr language` 查看、`aliasmgr language en|zh` 切换；值保存在共享 `config.toml`，不写环境变量或注册表。CLI 的 `--help`、`help <COMMAND>`（含默认值与可选值说明）、用户消息和 CLI 生成错误跟随该模式，设置命令的确认消息使用新选择的语言；CLI、GUI 与 TUI 共用同一模式，但语言包可以不同。CLI 帮助本地化采用解析前预读 `--config-dir`/`ALIASMGR_CONFIG_DIR` 的方式；配置损坏或缺失时回退英文。局部边界见 [docs/limitations.md](docs/limitations.md)。
 - Bash/Zsh 的默认 profile 是用户主目录的 `~/.bashrc` / `~/.zshrc`（Windows 为 `%USERPROFILE%\.bashrc` / `.zshrc`），不是配置根目录；旧版本写在配置根目录的 loader 仍会被 `uninstall` 清理。
 - 手动填写的 executable/profile 覆盖必须是绝对路径；交互提示中前导 `~/`（Windows 也支持 `~\`）会展开为主目录，相对路径会被拒绝并给出错误。`config.toml` 中的前导 `~` 在加载时展开。
 - 检测来源：`PATH`、Windows 已知安装路径（PS5 系统路径、PS7 Program Files/WindowsApps、Git Bash、MSYS2/Cygwin Zsh）、Unix `/bin`、`/usr/bin`、`/usr/local/bin`，以及 `shells.executables` 手动路径（最高优先级）。版本探测有约 2 秒超时；失败只表示版本未知，不表示未安装。

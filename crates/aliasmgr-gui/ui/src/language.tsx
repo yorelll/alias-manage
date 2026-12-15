@@ -9,7 +9,7 @@ export interface I18nContextValue {
 }
 
 /**
- * Default context keeps components renderable in isolation: Chinese until the
+ * Default context keeps components renderable in isolation: English until the
  * application shell loads the persisted setting from `config_get`.
  */
 export const I18nContext = createContext<I18nContextValue>({
