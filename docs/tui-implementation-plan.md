@@ -336,6 +336,8 @@
 
 ## 10. Round 2：Phase 5 扩展（A3 → B3 → C3）
 
+> R2.5 状态：已完成（`b64be4e` + `2410e41`；B3l NO FINDINGS；C3l PASS：headless 14/14×2、NSIS/MSI 构建/静态检查、verify 脚本、测试通过；真实 VM 安装/卸载为 manual）。至此 R2.0–R2.5 全部完成（R2.0 已发布 `v0.1.0-ci.20261104-2-prerelease`）。
+
 > R2.4 状态：已完成（`15ac714` + `477df22` + `1502eb4`；B3k NO FINDINGS；C3k PASS：CLI 22/22×2、TUI 46/46×2、GUI/verify 通过）。
 
 > R2.3 状态：已完成（`618228c` + `57cb971`；B3j NO FINDINGS；C3j PASS：Win/Linux 各 36/36、CLI/GUI 测试通过）。
