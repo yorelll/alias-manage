@@ -6212,6 +6212,49 @@ mod tests {
         out
     }
 
+    /// Compact wrap-tolerant view used for path assertions: strips border
+    /// glyphs and rule-only rows, trims each row, and concatenates the rows
+    /// without inserting spaces so a long path broken across wrapped rows is
+    /// reconstructed exactly (unlike `normalized_screen`, which preserves word
+    /// boundaries for prose).
+    fn compact_screen(rendered: &str) -> String {
+        let mut out = String::new();
+        for line in rendered.lines() {
+            let content: String = line
+                .trim()
+                .chars()
+                .filter(|ch| {
+                    !matches!(
+                        ch,
+                        '│' | '|'
+                            | '╭'
+                            | '╮'
+                            | '╰'
+                            | '╯'
+                            | '─'
+                            | '┌'
+                            | '┐'
+                            | '└'
+                            | '┘'
+                            | '═'
+                            | '║'
+                            | '╔'
+                            | '╗'
+                            | '╚'
+                            | '╝'
+                            | '+'
+                    )
+                })
+                .collect();
+            let trimmed = content.trim();
+            if trimmed.is_empty() || trimmed.chars().all(|ch| ch == '-' || ch.is_whitespace()) {
+                continue;
+            }
+            out.push_str(trimmed);
+        }
+        out
+    }
+
     fn press_key(app: &mut App, code: crossterm::event::KeyCode) {
         app.handle_key(crossterm::event::KeyEvent::new(
             code,
@@ -6278,7 +6321,14 @@ mod tests {
         ] {
             assert!(en_text.contains(token), "missing `{token}` in:\n{en}");
         }
-        assert!(en_text.contains("bashrc"), "{en}");
+        assert!(
+            en_text.contains("bash: managed block will be removed"),
+            "configured loader state missing:\n{en}"
+        );
+        assert!(
+            compact_screen(&en).contains(&profile.display().to_string()),
+            "configured profile path missing after wrap compaction:\n{en}"
+        );
 
         // 80x24 stays readable and keeps the essential key bar visible.
         let narrow = render_string(&mut app, 80, 24);
@@ -6511,6 +6561,10 @@ mod tests {
             "long profile path unexpectedly fit on one row:\n{narrow}"
         );
         let narrow_text = normalized_screen(&narrow);
+        assert!(
+            compact_screen(&narrow).contains(&profile.display().to_string()),
+            "wrapped long profile path was not reconstructed by compact_screen:\n{narrow}"
+        );
         for token in [
             "Blocked — resolve these before uninstalling",
             "unpaired, duplicated or out-of-order markers; fix them by hand",
