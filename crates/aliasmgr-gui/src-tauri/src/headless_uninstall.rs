@@ -33,7 +33,7 @@ Usage:
 
 Modes:
   --retain          Remove marked loader blocks and keep all alias data (default).
-  --purge-aliases   Also delete generated/*, aliases.db and operation.journal.
+  --purge-aliases   Also delete generated/*, aliases.db, aliases.db.open.lock and operation.journal.
                     Requires --yes; backups, config.toml and referenced target
                     files are never deleted. --purge is accepted as an alias.
 
@@ -72,7 +72,7 @@ pub const EXIT_CONFIRMATION_REQUIRED: i32 = 14;
 const LOG_FILE_NAME: &str = "aliasmgr-uninstall.log";
 const RESIDUAL_LOCATIONS: &str = "\
 - shell profiles: check Bash/Zsh/PowerShell profile files for leftover Alias Manager markers
-- alias data: %LOCALAPPDATA%\\alias-manager (aliases.db, generated\\, operation.journal)
+- alias data: %LOCALAPPDATA%\\alias-manager (aliases.db, aliases.db.open.lock, generated\\, operation.journal)
 - kept on purpose: config.toml, backups\\ and every referenced target file";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,6 +599,7 @@ mod tests {
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(&target, "print('keep')\n").unwrap();
         fs::write(root.join("aliases.db"), "db\n").unwrap();
+        fs::write(root.join("aliases.db.open.lock"), "pid=1\n").unwrap();
         fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
         fs::write(root.join("config.toml"), "[runtime]\n").unwrap();
         fs::create_dir_all(root.join("backups/rc")).unwrap();
@@ -815,7 +816,7 @@ mod tests {
         assert!(text.contains("event=result mode=retain status=ok"));
         assert!(text.contains("loader_blocks_removed=4"));
         assert!(text.contains("files_removed=0"));
-        assert!(text.contains("files_retained=6"));
+        assert!(text.contains("files_retained=7"));
         assert!(text.contains("config_retained=true"));
         assert!(text.contains("targets_untouched=true"));
         assert!(!text.contains(&temp.path.to_string_lossy().to_string()));
@@ -837,6 +838,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "print('keep')\n");
         assert!(root.join("config.toml").exists());
         assert!(root.join("aliases.db").exists());
+        assert!(root.join("aliases.db.open.lock").exists());
         assert!(root.join("operation.journal").exists());
         assert!(root.join("backups/rc/old.bak").exists());
         assert!(root.join("backups/db/old.db").exists());
@@ -876,7 +878,7 @@ mod tests {
         assert_eq!(run_request(&req, &mut out, &mut no_notify), 0);
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("event=result mode=purge status=ok"));
-        assert!(text.contains("files_removed=6"));
+        assert!(text.contains("files_removed=7"));
         assert!(text.contains("files_retained=0"));
         assert!(text.contains("config_retained=true"));
         assert!(text.contains("targets_untouched=true"));
@@ -887,6 +889,7 @@ mod tests {
             "generated/powershell5.ps1",
             "generated/powershell7.ps1",
             "aliases.db",
+            "aliases.db.open.lock",
             "operation.journal",
         ] {
             assert!(!root.join(relative).exists(), "{relative} purged");

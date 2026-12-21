@@ -6307,7 +6307,7 @@ mod tests {
             "[ ] Purge",
             "Loader blocks:",
             "will be removed",
-            "Retained data files (3):",
+            "Retained data files (4):",
             "aliases.db",
             "Retained backups:",
             "Retained config:",
@@ -6324,6 +6324,10 @@ mod tests {
         assert!(
             en_text.contains("bash: managed block will be removed"),
             "configured loader state missing:\n{en}"
+        );
+        assert!(
+            compact_screen(&en).contains("aliases.db.open.lock"),
+            "retained lock file missing:\n{en}"
         );
         assert!(
             compact_screen(&en).contains(&profile.display().to_string()),
@@ -6345,6 +6349,10 @@ mod tests {
         assert!(purge_text.contains("[ ] Retain (default)"), "{purge}");
         assert!(purge_text.contains("[x] Purge"), "{purge}");
         assert!(purge_text.contains("Files deleted by purge ("), "{purge}");
+        assert!(
+            compact_screen(&purge).contains("aliases.db.open.lock"),
+            "purge deletion list missing lock file:\n{purge}"
+        );
         assert!(purge_text.contains("aliases.db"), "{purge}");
         assert!(purge_text.contains("operation.journal"), "{purge}");
         assert!(

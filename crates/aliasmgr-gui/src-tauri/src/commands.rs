@@ -3574,6 +3574,7 @@ mod tests {
         std::fs::create_dir_all(config.root.join("generated")).unwrap();
         std::fs::write(config.root.join("generated/bash.sh"), "generated\n").unwrap();
         std::fs::write(config.root.join("aliases.db"), "db\n").unwrap();
+        std::fs::write(config.root.join("aliases.db.open.lock"), "pid=1\n").unwrap();
         std::fs::write(config.root.join("operation.journal"), "state=completed\n").unwrap();
         std::fs::create_dir_all(config.root.join("backups/db")).unwrap();
         std::fs::write(config.root.join("backups/db/old.db"), "old\n").unwrap();
@@ -3608,11 +3609,15 @@ mod tests {
 
         let purge = uninstall_preview(true).unwrap();
         assert_eq!(purge.mode, "purge");
-        assert_eq!(purge.purge_deletions.len(), 3);
+        assert_eq!(purge.purge_deletions.len(), 4);
         assert!(purge
             .purge_deletions
             .iter()
             .any(|path| Path::new(path).ends_with("aliases.db")));
+        assert!(purge
+            .purge_deletions
+            .iter()
+            .any(|path| Path::new(path).ends_with("aliases.db.open.lock")));
         assert!(purge
             .purge_deletions
             .iter()
@@ -3625,6 +3630,7 @@ mod tests {
         // The preview must be read-only: profile, data files, backups untouched.
         assert_eq!(std::fs::read_to_string(&profile).unwrap(), content);
         assert!(config.root.join("aliases.db").exists());
+        assert!(config.root.join("aliases.db.open.lock").exists());
         assert!(config.root.join("generated/bash.sh").exists());
         assert!(config.root.join("operation.journal").exists());
         assert!(config.root.join("backups/db/old.db").exists());
@@ -3651,6 +3657,7 @@ mod tests {
         assert_eq!(uninstall_confirm(true).unwrap_err(), "loader_unsafe");
         assert_eq!(std::fs::read_to_string(&profile).unwrap(), malformed);
         assert!(config.root.join("aliases.db").exists());
+        assert!(config.root.join("aliases.db.open.lock").exists());
         assert!(config.root.join("generated/bash.sh").exists());
     }
 
@@ -3664,6 +3671,7 @@ mod tests {
         let target = config.root.join("script.py");
         std::fs::write(&target, "print(1)\n").unwrap();
         std::fs::write(config.root.join("aliases.db"), "db\n").unwrap();
+        std::fs::write(config.root.join("aliases.db.open.lock"), "pid=1\n").unwrap();
         std::fs::write(config.root.join("operation.journal"), "state=completed\n").unwrap();
         std::fs::create_dir_all(config.root.join("generated")).unwrap();
         for file in ["bash.sh", "zsh.sh", "powershell5.ps1", "powershell7.ps1"] {
@@ -3683,6 +3691,7 @@ mod tests {
         assert!(config.root.join("backups/rc/old.bak").exists());
         assert!(config.root.join("config.toml").exists());
         assert!(!config.root.join("aliases.db").exists());
+        assert!(!config.root.join("aliases.db.open.lock").exists());
         assert!(!config.root.join("operation.journal").exists());
         for file in ["bash.sh", "zsh.sh", "powershell5.ps1", "powershell7.ps1"] {
             assert!(!config.root.join("generated").join(file).exists());

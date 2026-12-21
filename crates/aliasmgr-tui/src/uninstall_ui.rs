@@ -840,6 +840,7 @@ mod tests {
         fs::write(&profile, install_loader("user\n", &loader).unwrap()).unwrap();
         fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
         fs::write(root.join("aliases.db"), "db\n").unwrap();
+        fs::write(root.join("aliases.db.open.lock"), "pid=1\n").unwrap();
         fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
         profile
     }
@@ -883,7 +884,12 @@ mod tests {
         );
         assert_eq!(state.mode, UninstallMode::Purge);
         assert_eq!(state.plan.mode, UninstallMode::Purge);
-        assert_eq!(state.plan.purge_deletions.len(), 3);
+        assert_eq!(state.plan.purge_deletions.len(), 4);
+        assert!(state
+            .plan
+            .purge_deletions
+            .iter()
+            .any(|path| path.ends_with("aliases.db.open.lock")));
         assert_eq!(
             state.handle_key(key(KeyCode::Enter), &root),
             UninstallAction::None

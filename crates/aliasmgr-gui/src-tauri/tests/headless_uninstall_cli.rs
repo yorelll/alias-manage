@@ -64,6 +64,7 @@ fn seed_root(root: &Path) -> PathBuf {
     fs::create_dir_all(target.parent().unwrap()).unwrap();
     fs::write(&target, "print('keep')\n").unwrap();
     fs::write(root.join("aliases.db"), "db\n").unwrap();
+    fs::write(root.join("aliases.db.open.lock"), "pid=1\n").unwrap();
     fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
     fs::write(root.join("config.toml"), "[runtime]\n").unwrap();
     fs::create_dir_all(root.join("backups/rc")).unwrap();
@@ -111,7 +112,7 @@ fn helper_retain_and_purge_exit_codes_and_data_boundaries() {
     let text = stdout(&output);
     assert!(text.contains("event=result mode=retain status=ok"));
     assert!(text.contains("loader_blocks_removed=1"));
-    assert!(text.contains("files_retained=6"));
+    assert!(text.contains("files_retained=7"));
     let log_text = fs::read_to_string(&log).unwrap();
     assert_eq!(log_text, text);
     assert!(!text.contains(&temp.path.to_string_lossy().to_string()));
@@ -119,6 +120,7 @@ fn helper_retain_and_purge_exit_codes_and_data_boundaries() {
     let retained = fs::read_to_string(&bash).unwrap();
     assert_eq!(retained, "user before\nuser after\n");
     assert!(root.join("aliases.db").exists());
+    assert!(root.join("aliases.db.open.lock").exists());
     assert!(root.join("generated/bash.sh").exists());
     assert!(root.join("operation.journal").exists());
     assert!(root.join("config.toml").exists());
@@ -157,7 +159,7 @@ fn helper_retain_and_purge_exit_codes_and_data_boundaries() {
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     let text = stdout(&output);
     assert!(text.contains("event=result mode=purge status=ok"));
-    assert!(text.contains("files_removed=6"));
+    assert!(text.contains("files_removed=7"));
     assert!(text.contains("files_retained=0"));
     for relative in [
         "generated/bash.sh",
@@ -165,6 +167,7 @@ fn helper_retain_and_purge_exit_codes_and_data_boundaries() {
         "generated/powershell5.ps1",
         "generated/powershell7.ps1",
         "aliases.db",
+        "aliases.db.open.lock",
         "operation.journal",
     ] {
         assert!(!root.join(relative).exists(), "{relative} must be purged");

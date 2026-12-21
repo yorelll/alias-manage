@@ -22,6 +22,11 @@ const OPEN_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a journal-mode switch or snapshot step retries while another
 /// connection holds the database lock.
 const LOCK_RETRY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Suffix appended to a database path to form its open lock file.
+const OPEN_LOCK_SUFFIX: &str = ".open.lock";
+/// Open lock file inside a config root. Uninstall purge deletes it together
+/// with the database it protects.
+pub const DATABASE_OPEN_LOCK_FILE: &str = "aliases.db.open.lock";
 
 /// One row produced by an override scan. Only metadata is stored; the raw
 /// profile line is deliberately not part of this type.
@@ -791,7 +796,7 @@ impl Database {
 /// on an unlinked lock file.
 fn open_lock_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
-    name.push(".open.lock");
+    name.push(OPEN_LOCK_SUFFIX);
     PathBuf::from(name)
 }
 
@@ -836,6 +841,40 @@ fn next_backup_path(directory: &Path) -> Result<PathBuf, AliasError> {
     }
 }
 
+/// Drives SQLite's backup step loop under one shared deadline. The deadline
+/// is checked on every iteration, not only after Busy/Locked: SQLite restarts
+/// an in-progress backup when another connection commits and then returns
+/// `More` again from the first page, so continuous commits could otherwise keep
+/// this loop (and the open lock) spinning indefinitely.
+fn run_backup_steps(
+    mut step: impl FnMut() -> Result<StepResult, rusqlite::Error>,
+    mut remaining: impl FnMut() -> i32,
+    timeout: Duration,
+) -> Result<(), AliasError> {
+    let started = Instant::now();
+    let mut previous_remaining: Option<i32> = None;
+    loop {
+        if started.elapsed() >= timeout {
+            return Err(AliasError::LockTimeout);
+        }
+        match step()? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => {
+                let remaining = remaining();
+                if previous_remaining.is_some_and(|previous| remaining >= previous) {
+                    // No forward progress since the last step (a restart):
+                    // yield briefly instead of spinning while the deadline runs.
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                previous_remaining = Some(remaining);
+            }
+            // `StepResult` is non-exhaustive: busy/locked (and any future
+            // transient outcome) are retried until the shared deadline.
+            _ => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+}
+
 /// Writes a transactionally consistent snapshot of `conn` into the backup
 /// directory using SQLite's online backup API. A raw file copy misses pages
 /// that are still in the WAL and can capture a half-written file while another
@@ -845,21 +884,11 @@ fn write_database_backup(conn: &Connection, directory: &Path) -> Result<PathBuf,
     let result = (|| -> Result<(), AliasError> {
         let mut destination = Connection::open(sqlite_path(&backup_path))?;
         let backup = Backup::new(conn, &mut destination)?;
-        let started = Instant::now();
-        loop {
-            match backup.step(256)? {
-                StepResult::Done => return Ok(()),
-                StepResult::More => {}
-                // `StepResult` is non-exhaustive: busy/locked (and any future
-                // transient outcome) are retried until the shared deadline.
-                _ => {
-                    if started.elapsed() >= LOCK_RETRY_TIMEOUT {
-                        return Err(AliasError::LockTimeout);
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-            }
-        }
+        run_backup_steps(
+            || backup.step(256),
+            || backup.progress().remaining,
+            LOCK_RETRY_TIMEOUT,
+        )
     })();
     if let Err(error) = result {
         // Do not leave a partial snapshot behind for rotation to retain.
@@ -1368,8 +1397,8 @@ mod tests {
     }
 
     #[test]
-    fn failed_migration_restores_the_existing_database_file() {
-        let root = temp_root("restore");
+    fn open_on_newer_schema_preserves_the_existing_database_file() {
+        let root = temp_root("schema-too-new");
         let path = root.join("aliases.db");
         let database = Database::open(&path).unwrap();
         database
@@ -1381,15 +1410,177 @@ mod tests {
             Database::open(&path),
             Err(AliasError::SchemaTooNew)
         ));
+        let reopened = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            reopened
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            999
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_after_failed_migration_restores_a_partially_migrated_database() {
+        let root = temp_root("restore-partial");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("aliases.db");
+        let backup = root.join("backup.db");
+        {
+            let connection = rusqlite::Connection::open(&backup).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE backup_marker(value TEXT); INSERT INTO backup_marker VALUES ('backup'); PRAGMA user_version = 0;",
+                )
+                .unwrap();
+        }
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE target_marker(value TEXT); INSERT INTO target_marker VALUES ('target'); PRAGMA user_version = 1;",
+                )
+                .unwrap();
+        }
+
+        // backup_version (0) < current (1) < CURRENT_VERSION (2): the only
+        // shape that looks like a failed in-flight upgrade, so restore runs.
+        restore_after_failed_migration(&path, &backup, 0);
+
         let restored = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
             restored
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            999
+            0
+        );
+        let marker: String = restored
+            .query_row("SELECT value FROM backup_marker", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(marker, "backup");
+        assert_eq!(
+            restored
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='target_marker'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0,
+            "restore must replace the target schema with the backup"
         );
         drop(restored);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_after_failed_migration_skips_current_or_newer_databases() {
+        let root = temp_root("restore-skip");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("aliases.db");
+        let backup = root.join("backup.db");
+        {
+            let connection = rusqlite::Connection::open(&backup).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE backup_marker(value TEXT); INSERT INTO backup_marker VALUES ('backup'); PRAGMA user_version = 1;",
+                )
+                .unwrap();
+        }
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE target_marker(value TEXT); INSERT INTO target_marker VALUES ('target'); PRAGMA user_version = 1;",
+                )
+                .unwrap();
+        }
+
+        let assert_target_intact = |expected_version: i64| {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            assert_eq!(
+                connection
+                    .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                expected_version
+            );
+            let marker: String = connection
+                .query_row("SELECT value FROM target_marker", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(marker, "target");
+            assert_eq!(
+                connection
+                    .query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='backup_marker'",
+                        [],
+                        |row| row.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                0
+            );
+        };
+
+        // current == backup_version: the database is still at the snapshot's
+        // version, so there is nothing a restore could recover.
+        restore_after_failed_migration(&path, &backup, 1);
+        assert_target_intact(1);
+
+        // current == CURRENT_VERSION: another connection completed the
+        // migration; restoring the old backup would clobber it.
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection.execute_batch("PRAGMA user_version = 2").unwrap();
+        drop(connection);
+        restore_after_failed_migration(&path, &backup, 0);
+        assert_target_intact(2);
+
+        // Newer schemas are never overwritten either.
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch("PRAGMA user_version = 999")
+            .unwrap();
+        drop(connection);
+        restore_after_failed_migration(&path, &backup, 0);
+        assert_target_intact(999);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_step_loop_deadline_bounds_endless_restarts() {
+        let started = std::time::Instant::now();
+        let result = run_backup_steps(
+            || Ok(StepResult::More),
+            || 256, // a restart puts the remaining page count back at full
+            Duration::from_millis(40),
+        );
+        assert!(matches!(result, Err(AliasError::LockTimeout)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "backup loop must stop at the deadline even while steps return More"
+        );
+
+        let mut steps = [
+            StepResult::Busy,
+            StepResult::More,
+            StepResult::Locked,
+            StepResult::Done,
+        ]
+        .into_iter();
+        run_backup_steps(
+            || Ok(steps.next().expect("scripted step")),
+            || 0,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn open_lock_path_matches_the_manifest_deleted_by_purge() {
+        assert_eq!(
+            open_lock_path(Path::new("aliases.db")),
+            PathBuf::from(DATABASE_OPEN_LOCK_FILE)
+        );
     }
 
     #[test]

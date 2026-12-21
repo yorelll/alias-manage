@@ -187,10 +187,11 @@ fn concurrent_open_of_fresh_database_succeeds_and_migrates_once() {
             match handle.join().expect("open thread panicked") {
                 Ok((version, journal, synchronous, busy_timeout, foreign_keys)) => {
                     assert_eq!(version, CURRENT_VERSION, "round {round}");
-                    assert_eq!(
-                        journal.to_ascii_lowercase(),
-                        "wal",
-                        "round {round}: WAL preference must hold"
+                    // WAL is preferred, with the documented DELETE fallback on
+                    // filesystems where SQLite cannot enable it.
+                    assert!(
+                        matches!(journal.to_ascii_lowercase().as_str(), "wal" | "delete"),
+                        "round {round}: unexpected journal mode {journal}"
                     );
                     assert_eq!(synchronous, 2, "round {round}");
                     assert_eq!(busy_timeout, 5000, "round {round}");
@@ -444,11 +445,15 @@ fn reopen_backup_captures_wal_only_committed_data() {
     let root = TempDir::new("wal-backup");
     let path = root.path.join("aliases.db");
     let writer = Database::open(&path).unwrap();
-    assert_eq!(
-        writer.journal_mode().unwrap().to_ascii_lowercase(),
-        "wal",
-        "file databases must prefer WAL"
-    );
+    let journal = writer.journal_mode().unwrap().to_ascii_lowercase();
+    if journal != "wal" {
+        // WAL is preferred but not required (for example SMB/NFS temp roots
+        // fall back to DELETE); the WAL-only premise only exists in WAL mode.
+        eprintln!(
+            "skipping reopen_backup_captures_wal_only_committed_data: journal_mode={journal}"
+        );
+        return;
+    }
     let alias = checked_alias("wal-only");
     writer.insert_alias(&alias).unwrap();
 
@@ -564,7 +569,10 @@ fn concurrent_reopens_rotate_backups_without_losing_snapshots() {
 #[test]
 fn reopen_and_backup_work_for_long_paths() {
     let base = TempDir::new("long-path");
-    let root = base.path.join("d".repeat(90)).join("e".repeat(90));
+    // Two 120-char components stay below the 255-char component limit while
+    // pushing both the database and backup paths past 260 chars even when the
+    // ambient temp directory is as short as `C:\tmp`.
+    let root = base.path.join("d".repeat(120)).join("e".repeat(120));
     fs::create_dir_all(&root).unwrap();
     let path = root.join("aliases.db");
     if cfg!(windows) {

@@ -281,7 +281,7 @@ aliasmgr uninstall [--retain | --purge-aliases] [--yes]
 ```
 
 - `--retain`（默认）：移除 loader 标记块，保留 `aliases.db`、`generated/`、`operation.journal`、备份与 `config.toml`。
-- `--purge-aliases`：额外删除 `generated/bash.sh`、`zsh.sh`、`powershell5.ps1`、`powershell7.ps1`、`aliases.db`、`operation.journal`；保留备份、`config.toml` 与所有用户目标文件。
+- `--purge-aliases`：额外删除 `generated/bash.sh`、`zsh.sh`、`powershell5.ps1`、`powershell7.ps1`、`aliases.db`、`aliases.db.open.lock`、`operation.journal`；保留备份、`config.toml` 与所有用户目标文件。
 - 两者互斥；purge 非交互缺少 `--yes` 返回 14。畸形/不可读 profile 会阻止并在写入前中止；正常清理前会备份。
 - 完整语义见第 9 节。
 
@@ -369,6 +369,7 @@ GUI 不支持 `--allow-missing-loader`；目标 Shell 未启用/loader 无效时
 配置根内容：
 
 - `aliases.db`：SQLite 唯一事实来源。
+- `aliases.db.open.lock`：数据库打开锁文件，用于跨线程/跨进程串行化打开、迁移与备份；purge 时随 `aliases.db` 一并删除。
 - `generated/bash.sh`、`zsh.sh`、`powershell5.ps1`、`powershell7.ps1`：派生文件，可重建。
 - `config.toml`：共享设置（`runtime.auto_sync`、`runtime.language`、`runtime.default_shell`、`runtime.allow_relative_paths`、`backups.*`、`logs.*`、`shells.enabled`、`shells.seen`、`shells.executables`、profile 路径覆盖）。
 - `backups/`：RC、生成文件、数据库备份；保留策略由 `backups.rc_keep`/`generated_keep`/`db_keep` 控制（RC 新建备份始终保留 1 份）。
@@ -430,6 +431,7 @@ JSON/TOML 信封：
 | loader 标记块 | 移除 | 移除 |
 | `generated/*` | 保留 | 删除 |
 | `aliases.db` | 保留 | 删除 |
+| `aliases.db.open.lock`（与数据库一起清理） | 保留 | 删除 |
 | `operation.journal` | 保留 | 删除 |
 | 备份、`config.toml` | 保留 | 保留 |
 | 用户引用的目标文件 | 不删除 | 不删除 |

@@ -7687,6 +7687,7 @@ mod tests {
         assert!(!app.jobs.is_busy());
         assert!(!app.database_detached);
         assert!(root.join("aliases.db").exists());
+        assert!(root.join("aliases.db.open.lock").exists());
         assert!(root.join("generated/bash.sh").exists());
         assert!(root.join("operation.journal").exists());
         assert!(root.join("backups/rc/old.bak").exists());
@@ -7704,7 +7705,7 @@ mod tests {
         assert_eq!(report.removed_loader_blocks, vec![profile.clone()]);
         assert!(!report.profile_backups.is_empty());
         assert!(report.removed_files.is_empty());
-        assert_eq!(report.retained_files.len(), 3);
+        assert_eq!(report.retained_files.len(), 4);
         assert!(app.status.text.contains("Uninstall completed"));
 
         app.handle_key(key(KeyCode::Esc));
@@ -7769,6 +7770,7 @@ mod tests {
         assert!(!app.jobs.is_busy());
         assert!(app.database_detached, "purged DB stays detached on result");
         assert!(!root.join("aliases.db").exists());
+        assert!(!root.join("aliases.db.open.lock").exists());
         assert!(!root.join("generated/bash.sh").exists());
         assert!(!root.join("operation.journal").exists());
         assert!(target.exists(), "target files are never deleted");

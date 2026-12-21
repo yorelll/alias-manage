@@ -8,7 +8,8 @@
 //! - Retain (default) removes only marked loader blocks; the database,
 //!   generated files, journal, config and backups are kept.
 //! - Purge additionally deletes only the managed generated files,
-//!   `aliases.db` and `operation.journal`.
+//!   `aliases.db`, its open lock file `aliases.db.open.lock` and
+//!   `operation.journal`.
 //! - Referenced target executables/files, backups, `config.toml` and unrelated
 //!   files are never deleted or modified.
 //! - Malformed (unsafe), unreadable or otherwise failing loader profiles are
@@ -20,6 +21,7 @@ use crate::{
     error::AliasError,
     integration,
     shells::common::{self, LoaderPosition},
+    storage::DATABASE_OPEN_LOCK_FILE,
 };
 use std::{
     fs,
@@ -29,12 +31,13 @@ use std::{
 
 /// Managed files that purge may delete, relative to the config root. This is
 /// the complete whitelist: backups, config and target files are not included.
-pub const PURGE_FILES: [&str; 6] = [
+pub const PURGE_FILES: [&str; 7] = [
     "generated/bash.sh",
     "generated/zsh.sh",
     "generated/powershell5.ps1",
     "generated/powershell7.ps1",
     "aliases.db",
+    DATABASE_OPEN_LOCK_FILE,
     "operation.journal",
 ];
 
@@ -202,6 +205,10 @@ impl UninstallPlan {
         let mut files = self.generated_files.clone();
         if self.database_exists {
             files.push(self.database.clone());
+        }
+        let lock = self.root.join(DATABASE_OPEN_LOCK_FILE);
+        if lock.exists() {
+            files.push(lock);
         }
         if self.journal_exists {
             files.push(self.journal.clone());
@@ -701,6 +708,7 @@ mod tests {
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(&target, "print('keep')\n").unwrap();
         fs::write(root.join("aliases.db"), "db\n").unwrap();
+        fs::write(root.join(DATABASE_OPEN_LOCK_FILE), "pid=1\n").unwrap();
         fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
         fs::write(root.join("config.toml"), "[runtime]\n").unwrap();
         fs::create_dir_all(root.join("backups/rc")).unwrap();
@@ -755,7 +763,10 @@ mod tests {
             bash.backup_dir.as_deref(),
             Some(root.join("backups/rc").as_path())
         );
-        assert_eq!(retain.retained_data_files().len(), 6);
+        assert_eq!(retain.retained_data_files().len(), 7);
+        assert!(retain
+            .retained_data_files()
+            .contains(&root.join(DATABASE_OPEN_LOCK_FILE)));
         assert!(retain
             .warnings
             .iter()
@@ -773,8 +784,11 @@ mod tests {
 
         let purge = plan_uninstall(&paths(&root), &config, UninstallMode::Purge);
         assert_eq!(purge.mode, UninstallMode::Purge);
-        assert_eq!(purge.purge_deletions.len(), 6);
+        assert_eq!(purge.purge_deletions.len(), 7);
         assert!(purge.purge_deletions.contains(&root.join("aliases.db")));
+        assert!(purge
+            .purge_deletions
+            .contains(&root.join(DATABASE_OPEN_LOCK_FILE)));
         assert!(purge
             .purge_deletions
             .contains(&root.join("generated/bash.sh")));
@@ -819,7 +833,11 @@ mod tests {
         assert_eq!(report.profile_backups.len(), 1);
         assert!(report.profile_backups[0].starts_with(root.join("backups/rc")));
         assert!(report.removed_files.is_empty());
-        assert_eq!(report.retained_files.len(), 6);
+        assert_eq!(report.retained_files.len(), 7);
+        assert!(report.retained_files.contains(&root.join("aliases.db")));
+        assert!(report
+            .retained_files
+            .contains(&root.join(DATABASE_OPEN_LOCK_FILE)));
         assert!(report.config_retained);
         assert!(report.target_files_never_deleted);
         assert_eq!(
@@ -859,8 +877,11 @@ mod tests {
         let report = apply_uninstall(&paths(&root), &config, UninstallMode::Purge).unwrap();
         assert!(report.is_success());
         assert!(report.loader_removed);
-        assert_eq!(report.removed_files.len(), 6);
+        assert_eq!(report.removed_files.len(), 7);
         assert_eq!(report.retained_files.len(), 0);
+        assert!(report
+            .removed_files
+            .contains(&root.join(DATABASE_OPEN_LOCK_FILE)));
         for relative in PURGE_FILES {
             assert!(!root.join(relative).exists(), "{relative} must be purged");
         }

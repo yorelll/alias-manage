@@ -63,12 +63,17 @@ fn uninstall_modes_preserve_referenced_targets() {
     let target = root.join("script.py");
     std::fs::write(&target, "print(1)\n").unwrap();
     std::fs::write(root.join("aliases.db"), "db").unwrap();
+    std::fs::write(root.join("aliases.db.open.lock"), "pid=1\n").unwrap();
     let report =
         apply_uninstall_for(&AppPaths { root: root.clone() }, UninstallMode::Purge).unwrap();
     assert!(report.is_success());
     assert!(report.removed_files.contains(&root.join("aliases.db")));
+    assert!(report
+        .removed_files
+        .contains(&root.join("aliases.db.open.lock")));
     assert!(target.exists());
     assert!(!root.join("aliases.db").exists());
+    assert!(!root.join("aliases.db.open.lock").exists());
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -298,6 +303,7 @@ fn cli_explicit_retain_and_purge_flags_have_stable_exit_codes() {
     config.shells.powershell7_profile_path = Some(root.join("ps7.ps1"));
     config.save(&AppPaths { root: root.clone() }).unwrap();
     std::fs::write(root.join("aliases.db"), "db\n").unwrap();
+    std::fs::write(root.join("aliases.db.open.lock"), "pid=1\n").unwrap();
     std::fs::write(root.join("generated/bash.sh"), "generated\n").unwrap();
     std::fs::write(root.join("operation.journal"), "state=completed\n").unwrap();
 
@@ -313,6 +319,7 @@ fn cli_explicit_retain_and_purge_flags_have_stable_exit_codes() {
         .unwrap()
         .contains("user before"));
     assert!(root.join("aliases.db").exists());
+    assert!(root.join("aliases.db.open.lock").exists());
     assert!(root.join("generated/bash.sh").exists());
     assert!(root.join("operation.journal").exists());
     assert!(target.exists());
@@ -331,6 +338,7 @@ fn cli_explicit_retain_and_purge_flags_have_stable_exit_codes() {
         String::from_utf8_lossy(&purged.stderr)
     );
     assert!(!root.join("aliases.db").exists());
+    assert!(!root.join("aliases.db.open.lock").exists());
     assert!(!root.join("generated/bash.sh").exists());
     assert!(!root.join("operation.journal").exists());
     assert!(target.exists(), "target files are never deleted");
