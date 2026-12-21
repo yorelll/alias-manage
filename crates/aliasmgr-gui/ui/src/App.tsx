@@ -116,7 +116,9 @@ export function StatusDrawer({ status, error }: StatusDrawerProps) {
 
 /** Scroll a Settings section into view and move focus to its heading. */
 function revealSettingsSection(id: string) {
-  const heading = document.getElementById(id);
+  // While Settings is still loading (or failed to load), the Shell section is
+  // not mounted yet; land on the Settings heading instead of ignoring the link.
+  const heading = document.getElementById(id) ?? document.getElementById("settings-title");
   if (!heading) return;
   heading.scrollIntoView?.({ block: "start" });
   if (heading instanceof HTMLElement) heading.focus({ preventScroll: true });

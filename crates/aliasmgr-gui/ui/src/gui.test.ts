@@ -2209,6 +2209,7 @@ test("C11: Settings page exposes sticky in-page section links without remounting
   for (const fragment of [
     "const SETTINGS_SECTIONS = [",
     "revealSettingsSection",
+    'const heading = document.getElementById(id) ?? document.getElementById("settings-title");',
     "scrollIntoView?.({ block: \"start\" })",
     "focus({ preventScroll: true })",
     'className="page-section-nav"',
@@ -2220,6 +2221,11 @@ test("C11: Settings page exposes sticky in-page section links without remounting
   ]) {
     assert.ok(app.includes(fragment), `App is missing ${fragment}`);
   }
+  assert.ok(
+    app.indexOf('document.getElementById(id) ?? document.getElementById("settings-title")')
+      < app.indexOf("heading.scrollIntoView?.({ block: \"start\" })"),
+    "a missing section heading falls back to the Settings heading before scrolling",
+  );
   const navStart = app.indexOf('className="page-section-nav"');
   const settingsStart = app.indexOf("<SettingsPanel", navStart);
   const uninstallStart = app.indexOf("<UninstallPanel", settingsStart);
