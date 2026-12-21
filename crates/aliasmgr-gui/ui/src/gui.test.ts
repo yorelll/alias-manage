@@ -833,9 +833,10 @@ test("accessibility styles provide focus-visible, horizontal table scroll, and r
   assert.ok(css.includes(":focus-visible"));
   assert.ok(css.includes("overflow-x: auto"));
   assert.ok(css.includes("min-width: 640px"));
-  assert.ok(css.includes("@media (max-width: 940px)"));
+  assert.ok(css.includes("@media (max-width: 980px)"));
   assert.equal(css.includes("min-width: 940px"), false, "the 940px floor must not reintroduce default-window overflow");
   assert.equal(css.includes("@media (max-width: 760px)"), false, "the 760px breakpoint is below the 860px minimum window");
+  assert.equal(css.includes("@media (max-width: 940px)"), false, "the compact breakpoint must cover the 660px table plus sidebar");
   assert.ok(css.includes("visually-hidden"));
 });
 
