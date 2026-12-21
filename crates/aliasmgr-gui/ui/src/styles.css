@@ -141,15 +141,18 @@ h4 { font-size: var(--font-md); }
 .page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-5); }
 .page-title { margin: 0; }
 .btn-add-alias, .btn-primary, .btn-secondary, .btn-danger { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; }
-.btn-add-alias { padding: var(--space-1-5) var(--space-3-5); border: 1px solid var(--accent-strong); border-radius: var(--radius-sm); color: var(--text-on-accent); background: var(--accent); cursor: pointer; }
+.btn-add-alias { gap: var(--space-1-5); padding: var(--space-1-5) var(--space-3-5); border: 1px solid var(--accent-strong); border-radius: var(--radius-sm); color: var(--text-on-accent); background: var(--accent); cursor: pointer; }
+.icon { display: inline-block; flex: 0 0 auto; vertical-align: -0.125em; }
 .alias-list { margin: var(--space-7) 0; padding: 0; list-style: none; }
 .alias-list-empty { display: grid; justify-items: center; gap: var(--space-3); padding: 80px var(--space-6); border: 1px dashed var(--border-dashed); border-radius: var(--radius-2xl); color: var(--text-muted); background: var(--surface-raised); }
 .placeholder-page { display: grid; min-height: 240px; place-items: center; color: var(--text-muted); }
 .status-drawer { position: sticky; bottom: 0; z-index: 2; flex: 0 0 auto; border-top: 1px solid var(--border-strong); background: var(--surface-raised); }
 .status-drawer-header { display: flex; align-items: center; justify-content: space-between; padding: var(--space-2-5) var(--space-5); cursor: pointer; }
 .status-drawer-summary { color: var(--text-muted); font-size: var(--font-sm); }
-.status-drawer-toggle { padding: var(--space-0-5) var(--space-1); border: 0; border-radius: var(--radius-xs); color: var(--text-muted); background: transparent; }
+.status-drawer-toggle { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-0-5) var(--space-1); border: 0; border-radius: var(--radius-xs); color: var(--text-muted); background: transparent; }
 .status-drawer-body { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-5); padding: var(--space-3-5) var(--space-5) var(--space-4-5); border-top: 1px solid var(--border-subtle); font-size: var(--font-sm); }
+.status-drawer-body dd { margin: 0; }
+.status-drawer-body > p { grid-column: 1 / -1; margin: 0; }
 .status-label { color: var(--text-muted); font-weight: 600; }
 .status-value { overflow-wrap: anywhere; }
 .status-unavailable { grid-column: 1 / -1; color: var(--danger); }
@@ -226,7 +229,7 @@ button:disabled,
   :where(button:hover:not(:disabled):not([aria-disabled="true"])) { background: var(--accent-soft); }
   .sidebar-nav-item:hover { color: var(--text-on-accent); background: var(--surface-sidebar-hover); }
   .sidebar-nav-item.active:hover { color: var(--text-on-accent); background: var(--surface-sidebar-active); }
-  .status-drawer-toggle:hover { background: var(--surface-chip); }
+  .status-drawer-header:hover .status-drawer-toggle { background: var(--surface-chip); }
   .tag-facet button.selected:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-strong); }
   .tag-chip-list button:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-soft-hover); border-color: var(--border-control); }
   .btn-add-alias:hover:not(:disabled):not([aria-disabled="true"]), .btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-strong); }
@@ -319,7 +322,7 @@ label.check-row { flex-direction: row; }
 .tag-input > label { flex: 0 0 100%; font-size: var(--font-sm); font-weight: 600; color: var(--text-subtle); }
 .tag-input input { flex: 1 1 180px; min-width: 0; }
 .tag-chip-list { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
-input[readonly] { color: var(--text-subtle); background: var(--surface-chip); cursor: not-allowed; }
+input[readonly] { color: var(--text-subtle); background: var(--surface-chip); cursor: default; }
 [data-testid="aliases-page"]:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
 .finding-title { font-weight: 600; }
 .advanced-toggle { margin: var(--space-4) 0 0; }

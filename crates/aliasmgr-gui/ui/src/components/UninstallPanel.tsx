@@ -94,7 +94,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
         </label>
       </fieldset>
 
-      <div className="risk-summary" aria-label={t("uninstall.riskSummary")}>
+      <div className="risk-summary" role="group" aria-label={t("uninstall.riskSummary")}>
         <div className="risk-column">
           <h4>{t("uninstall.kept")}</h4>
           <ul>{risk.kept.map((item) => <li key={item}>{item}</li>)}</ul>

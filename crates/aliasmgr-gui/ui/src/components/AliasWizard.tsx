@@ -582,7 +582,7 @@ export function AliasWizard({
         <div className="preview-header">
           <h3>{t("wizard.preview")}</h3>
           <button type="button" onClick={runPreview} disabled={previewing}>
-            {previewing ? t("wizard.rendering") : t("wizard.preview")}
+            {previewing ? t("wizard.rendering") : t("wizard.renderPreview")}
           </button>
         </div>
         <p className="visually-hidden" role="status" data-testid="wizard-preview-status">{previewStatus}</p>

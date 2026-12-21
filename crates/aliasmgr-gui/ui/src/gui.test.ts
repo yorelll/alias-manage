@@ -2111,3 +2111,65 @@ test("C5: long paths and messages wrap inside panels, findings, shell results, n
   // Tables keep their own opt-out so short cells are not letter-wrapped.
   assert.ok(css.includes(".alias-table th, .alias-table td { overflow-wrap: normal; }"), "tables keep their own opt-out");
 });
+test("C6: glyph symbols used as icons are replaced by inline SVG icons", async () => {
+  const icon = await source("Icon");
+  for (const fragment of [
+    "<svg", 'aria-hidden="true"', 'focusable="false"', 'viewBox="0 0 16 16"',
+    '"chevron-up"', '"chevron-down"', '"terminal"', '"plus"', '"x"', '"upload"',
+  ]) {
+    assert.ok(icon.includes(fragment), `Icon is missing ${fragment}`);
+  }
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const tagInput = await source("TagInput");
+  for (const glyph of ["☰", "▲", "▼", "×"]) {
+    assert.equal(app.includes(glyph), false, `App must not draw the ${glyph} glyph`);
+    assert.equal(tagInput.includes(glyph), false, `TagInput must not draw the ${glyph} glyph`);
+  }
+  assert.ok(app.includes('<Icon name="terminal"'));
+  assert.ok(app.includes('<Icon name="plus"'));
+  assert.ok(app.includes('<Icon name={expanded ? "chevron-up" : "chevron-down"}'));
+  assert.ok(tagInput.includes('<Icon name="x"'));
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".icon {"), /display:\s*inline-block;/);
+});
+
+test("C8: status drawer avoids nested interactive controls and uses description-list semantics", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const start = app.indexOf("export function StatusDrawer");
+  const end = app.indexOf("type WizardState", start);
+  assert.ok(start >= 0 && end > start, "StatusDrawer source must be present");
+  const drawer = app.slice(start, end);
+  assert.equal(drawer.includes('<button className="status-drawer-toggle"'), false,
+    "a role=button header must not contain a nested button");
+  assert.ok(drawer.includes('<span className="status-drawer-toggle" aria-hidden="true">'));
+  for (const fragment of [
+    'role="button"',
+    "aria-expanded={expanded}",
+    "aria-controls=\"status-drawer-body\"",
+    'tabIndex={0}',
+    '<dl id="status-drawer-body" className="status-drawer-body" data-testid="status-drawer-body">',
+    '<dt className="status-label">',
+    '<dd className="status-value">',
+    '<p className="status-unavailable" role="alert">',
+  ]) {
+    assert.ok(drawer.includes(fragment), `StatusDrawer is missing ${fragment}`);
+  }
+  const doctor = await source("DoctorPanel");
+  assert.ok(doctor.includes('<div className="severity-summary" role="group" aria-label={t("doctor.severityCounts")}>'));
+  const uninstall = await source("UninstallPanel");
+  assert.ok(uninstall.includes('<div className="risk-summary" role="group" aria-label={t("uninstall.riskSummary")}>'));
+  const facet = await source("TagFacet");
+  assert.ok(facet.includes('role="group"'));
+  assert.ok(facet.includes('aria-label={t("aliases.tagFilters")}'));
+});
+
+test("C9: wizard preview heading and action have distinct names; readonly cursor is neutral", async () => {
+  const wizard = await source("AliasWizard");
+  assert.ok(wizard.includes('<h3>{t("wizard.preview")}</h3>'));
+  assert.ok(wizard.includes('t("wizard.renderPreview")'));
+  assert.equal(wizard.includes('{previewing ? t("wizard.rendering") : t("wizard.preview")}'), false,
+    "the preview action must not share its label with the preview heading");
+  const css = await stylesText();
+  assert.match(ruleBody(css, "input[readonly] {"), /cursor:\s*default;/);
+  assert.equal(ruleBody(css, "input[readonly] {").includes("not-allowed"), false);
+});

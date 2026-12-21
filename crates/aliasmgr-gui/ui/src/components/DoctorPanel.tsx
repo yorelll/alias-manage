@@ -213,7 +213,7 @@ export function DoctorPanel() {
       {error && <p className="form-error" role="alert">{t("doctor.loadError", { error })}</p>}
 
       {severities.length > 0 && (
-        <div className="severity-summary" aria-label={t("doctor.severityCounts")}>
+        <div className="severity-summary" role="group" aria-label={t("doctor.severityCounts")}>
           {severities.map((severity) => (
             <span className={severityClass(severity)} key={severity}>{severityLabel(severity, language)}: {counts[severity]}</span>
           ))}

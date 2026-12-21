@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { normalizeTags } from "../lib";
 import { useI18n } from "../language";
+import { Icon } from "./Icon";
 
 interface TagInputProps {
   tags: string[];
@@ -37,7 +38,8 @@ export function TagInput({ tags, suggestions, onChange, label, id }: TagInputPro
             aria-label={`${t("common.remove")} ${tag}`}
             onClick={() => onChange(tags.filter((current) => current !== tag))}
           >
-            {tag} ×
+            {tag}
+            <Icon name="x" size={12} />
           </button>
         ))}
       </div>

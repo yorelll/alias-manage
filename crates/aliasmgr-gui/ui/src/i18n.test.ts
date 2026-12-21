@@ -290,3 +290,27 @@ test("tier B busy and search copy exists in both languages", () => {
     assert.notEqual(t("en", key), t("zh", key), `${key} must be translated`);
   }
 });
+
+test("tier C copy is translated, action-oriented, and free of icon glyphs", () => {
+  for (const key of [
+    "aliases.add",
+    "status.collapse",
+    "status.expand",
+    "wizard.preview",
+    "wizard.renderPreview",
+  ] as const) {
+    const enValue = t("en", key);
+    const zhValue = t("zh", key);
+    assert.ok(enValue.trim().length > 0, `en:${key} is empty`);
+    assert.ok(zhValue.trim().length > 0, `zh:${key} is empty`);
+    assert.notEqual(enValue, zhValue, `${key} is not translated`);
+  }
+  assert.equal(t("en", "wizard.renderPreview"), "Render preview");
+  assert.equal(t("zh", "wizard.renderPreview"), "渲染预览");
+  assert.equal(t("en", "aliases.add").includes("+"), false, "the add action draws its own icon");
+  for (const language of ["en", "zh"] as const) {
+    for (const key of translationKeys()) {
+      assert.equal(/[☰▲▼×]/.test(t(language, key)), false, `${language}:${key} still embeds an icon glyph`);
+    }
+  }
+});

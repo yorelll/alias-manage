@@ -11,6 +11,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellSetupWizard } from "./components/ShellSetupWizard";
 import { ShellStartupBanner } from "./components/ShellStartupBanner";
 import { UninstallPanel } from "./components/UninstallPanel";
+import { Icon } from "./components/Icon";
 import type { AliasDto, AliasRowAction, AutoSyncNotice, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
 import {
   type StartupStatus,
@@ -81,22 +82,27 @@ export function StatusDrawer({ status, error }: StatusDrawerProps) {
         <span className="status-drawer-summary" data-testid="status-summary">
           {summaryText}
         </span>
-        <button className="status-drawer-toggle" tabIndex={-1} aria-hidden="true">
-          {expanded ? t("status.collapse") : t("status.expand")}
-        </button>
+        <span className="status-drawer-toggle" aria-hidden="true">
+          <Icon name={expanded ? "chevron-up" : "chevron-down"} size={14} />
+          <span>{expanded ? t("status.collapse") : t("status.expand")}</span>
+        </span>
       </div>
       {expanded && (
-        <div id="status-drawer-body" className="status-drawer-body" data-testid="status-drawer-body">
-          {error ? (
+        error ? (
+          <div id="status-drawer-body" className="status-drawer-body" data-testid="status-drawer-body">
             <p className="status-unavailable" role="alert">{t("status.startupUnavailable")}</p>
-          ) : status ? (
-            <>
-              <span className="status-label">{t("status.version")}</span><span className="status-value">{status.version}</span>
-              <span className="status-label">{t("status.shell")}</span><span className="status-value">{statusShellText(status, language)}</span>
-              <span className="status-label">{t("status.configDir")}</span><span className="status-value">{status.config_directory}</span>
-            </>
-          ) : <span className="status-value">{t("common.loading")}</span>}
-        </div>
+          </div>
+        ) : status ? (
+          <dl id="status-drawer-body" className="status-drawer-body" data-testid="status-drawer-body">
+            <dt className="status-label">{t("status.version")}</dt><dd className="status-value">{status.version}</dd>
+            <dt className="status-label">{t("status.shell")}</dt><dd className="status-value">{statusShellText(status, language)}</dd>
+            <dt className="status-label">{t("status.configDir")}</dt><dd className="status-value">{status.config_directory}</dd>
+          </dl>
+        ) : (
+          <div id="status-drawer-body" className="status-drawer-body" data-testid="status-drawer-body">
+            <p className="status-value">{t("common.loading")}</p>
+          </div>
+        )
       )}
     </div>
   );
@@ -313,7 +319,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
           {onOpenImport && (
             <button type="button" className="btn-secondary" onClick={onOpenImport}>{t("aliases.import")}</button>
           )}
-          <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setWizard({ mode: "create" }); }}>{t("aliases.add")}</button>
+          <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setWizard({ mode: "create" }); }}><Icon name="plus" size={16} />{t("aliases.add")}</button>
         </div>
       </div>
       {error && (
@@ -388,7 +394,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
         error ? null : filtered ? (
           <ul className="alias-list" aria-busy={searching || undefined}><li className="alias-list-empty"><span>{t("aliases.noMatches")}</span></li></ul>
         ) : (
-          <ul className="alias-list" aria-busy={searching || undefined}><li className="alias-list-empty"><span aria-hidden="true">☰</span><span>{t("aliases.empty")}</span></li></ul>
+          <ul className="alias-list" aria-busy={searching || undefined}><li className="alias-list-empty"><Icon name="terminal" size={24} /><span>{t("aliases.empty")}</span></li></ul>
         )
       ) : (
         <>
