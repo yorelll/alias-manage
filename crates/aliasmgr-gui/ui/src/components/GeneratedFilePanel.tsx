@@ -27,6 +27,7 @@ export function GeneratedFilePanel() {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [busy, setBusy] = useState<RunKind | null>(null);
   const [syncRun, setSyncRun] = useState<SyncRun | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -38,6 +39,7 @@ export function GeneratedFilePanel() {
   useEffect(() => {
     setCopied(null);
     setCopiedKey(null);
+    setCopyError(null);
     setError(null);
     setSyncMessage(null);
     setSyncError(null);
@@ -51,6 +53,7 @@ export function GeneratedFilePanel() {
     setError(null);
     setCopied(null);
     setCopiedKey(null);
+    setCopyError(null);
     setBusy(null);
   };
 
@@ -60,6 +63,7 @@ export function GeneratedFilePanel() {
     setError(null);
     setCopied(null);
     setCopiedKey(null);
+    setCopyError(null);
     try {
       const result = String(await tauriInvoke(command, { shell }));
       if (requestToken.current !== token) return;
@@ -84,6 +88,7 @@ export function GeneratedFilePanel() {
     setSyncMessage(null);
     setCopied(null);
     setCopiedKey(null);
+    setCopyError(null);
     try {
       const result = normalizeSyncRun(await tauriInvoke("sync_aliases", syncAliasesArgs()));
       setSyncRun(result);
@@ -107,6 +112,7 @@ export function GeneratedFilePanel() {
 
   const copy = async (text: string, label: string, key: string) => {
     setError(null);
+    setCopyError(null);
     setCopied(null);
     setCopiedKey(key);
     try {
@@ -114,11 +120,14 @@ export function GeneratedFilePanel() {
       setCopied(t("generated.copied", { label }));
     } catch (reason) {
       setCopied(null);
-      setError(String(reason));
+      setCopyError(t("generated.copyFailed", { label, error: String(reason) }));
     }
   };
   const copyFeedback = (key: string) => (
-    copied && copiedKey === key ? <span className="hint" role="status">{copied}</span> : null
+    <>
+      {copiedKey === key && copyError && <span className="form-error" role="alert">{copyError}</span>}
+      {copiedKey === key && copied && <span className="hint" role="status">{copied}</span>}
+    </>
   );
 
   return (

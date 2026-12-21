@@ -145,6 +145,8 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
   const [reloadToken, setReloadToken] = useState(0);
   const [busyAliases, setBusyAliases] = useState<Record<string, AliasRowAction>>({});
   const [searching, setSearching] = useState(false);
+  const [loadingReason, setLoadingReason] = useState<"search" | "refresh" | null>(null);
+  const lastFilters = useRef({ query, fuzzy, selectedTags });
   const [errorFocusToken, setErrorFocusToken] = useState(0);
   const deleteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasLoaded = useRef(false);
@@ -178,8 +180,15 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
 
   useEffect(() => {
     let cancelled = false;
+    const filtersChanged = lastFilters.current.query !== query
+      || lastFilters.current.fuzzy !== fuzzy
+      || lastFilters.current.selectedTags !== selectedTags;
+    lastFilters.current = { query, fuzzy, selectedTags };
     if (!hasLoaded.current) setLoading(true);
-    else setSearching(true);
+    else {
+      setSearching(true);
+      setLoadingReason(filtersChanged ? "search" : "refresh");
+    }
     const load = async () => {
       try {
         const result = usesFilteredSearch(query, selectedTags)
@@ -196,6 +205,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
           hasLoaded.current = true;
           setLoading(false);
           setSearching(false);
+          setLoadingReason(null);
         }
       }
     };
@@ -393,7 +403,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
         </button>
       </div>
       <p className="visually-hidden" role="status" data-testid="alias-search-status">
-        {searching ? t("aliases.searching") : ""}
+        {searching ? t(loadingReason === "search" ? "aliases.searching" : "aliases.refreshing") : ""}
       </p>
       {wizard && (
         <AliasWizard

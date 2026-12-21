@@ -278,6 +278,8 @@ test("tier A polish copy is present and translated in both languages", () => {
 test("tier B busy and search copy exists in both languages", () => {
   for (const key of [
     "aliases.searching",
+    "aliases.refreshing",
+    "generated.copyFailed",
     "table.updating",
     "table.deleting",
     "shellSetup.reenabling",

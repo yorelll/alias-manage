@@ -1946,8 +1946,13 @@ test("B5: rows disable actions, show busy copy and focus the shared error", asyn
     'if (!claimRowBusy(alias.id, "toggle")) return;',
     'if (!claimRowBusy(alias.id, "delete")) return;',
     "if (busyAliasesRef.current[alias.id]) return;",
-    "else setSearching(true);",
+    "const [loadingReason, setLoadingReason] = useState<\"search\" | \"refresh\" | null>(null);",
+    "lastFilters",
+    "filtersChanged",
+    "setSearching(true);",
+    "setLoadingReason(filtersChanged ? \"search\" : \"refresh\");",
     "setSearching(false);",
+    "setLoadingReason(null);",
     "busyAliases={busyAliases}",
     "searching={searching}",
     'data-testid="alias-search-status"',
@@ -2392,4 +2397,43 @@ test("wizard target-type hint moved out of the narrow type column into a full-wi
   assert.ok(hintIndex > targetStart && targetClose > targetStart && hintIndex > targetClose,
     "the hint renders as its own full-width row after the target field");
   assert.ok(wizard.includes('const targetTypeHint = targetTypeExplanation(language);'));
+});
+test("refresh and search announce distinct status copy", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    "const lastFilters = useRef({ query, fuzzy, selectedTags });",
+    "lastFilters.current.query !== query",
+    "lastFilters.current.fuzzy !== fuzzy",
+    "lastFilters.current.selectedTags !== selectedTags",
+    "lastFilters.current = { query, fuzzy, selectedTags };",
+    'loadingReason === "search" ? "aliases.searching" : "aliases.refreshing"',
+    "setLoadingReason(null);",
+  ]) {
+    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
+  }
+  assert.equal(app.includes('{searching ? t("aliases.searching") : ""}'), false,
+    "refreshes must not be announced as searches");
+});
+
+test("GeneratedFilePanel keeps copy failures next to the trigger", async () => {
+  const generated = await source("GeneratedFilePanel");
+  for (const fragment of [
+    "const [copyError, setCopyError] = useState<string | null>(null);",
+    'setCopyError(t("generated.copyFailed", { label, error: String(reason) }));',
+    "copiedKey === key && copyError",
+    'className="form-error" role="alert">{copyError}',
+    "copiedKey === key && copied",
+  ]) {
+    assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
+  }
+  const copyStart = generated.indexOf("const copy = async");
+  const copyEnd = generated.indexOf("const copyFeedback", copyStart);
+  assert.ok(copyStart > 0 && copyEnd > copyStart);
+  const copyBody = generated.slice(copyStart, copyEnd);
+  assert.ok(copyBody.includes('setCopyError(t("generated.copyFailed"'));
+  assert.equal(copyBody.includes("setError(String(reason))"), false,
+    "copy errors must not travel to the panel-top error region");
+  assert.ok(generated.indexOf("const copyFeedback = (key: string)") >= copyEnd && copyEnd > 0);
+  // Other failures still use the panel-level error state.
+  assert.ok(generated.includes("setError("));
 });
