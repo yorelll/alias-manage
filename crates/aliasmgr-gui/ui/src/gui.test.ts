@@ -84,6 +84,7 @@ import {
   uninstallRetainedDataFiles,
   uninstallRiskSummary,
   validateAliasDraft,
+  wizardEnterSubmits,
 } from "./lib.ts";
 
 function baseAlias() {
@@ -2226,4 +2227,62 @@ test("C11: Settings page exposes sticky in-page section links without remounting
   assert.match(nav, /background:\s*var\(--surface-raised\);/);
   assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: 64px; \}/);
   assert.match(ruleBody(css, ".page-section-nav a {"), /text-decoration:\s*none;/);
+});
+test("C10: Enter submits from plain wizard inputs only", () => {
+  const input = (type = "text", inEditor = false) => ({ tagName: "INPUT", type, inEditor });
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: input() }), true);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: input("search") }), true);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: input("email") }), true);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: input("password") }), true);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: input("number") }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: input("checkbox") }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: input("radio") }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: input("file") }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: input("text", true) }), false,
+    "row editors, tag input and preview blocks own Enter");
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: { tagName: "TEXTAREA", type: "" } }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: { tagName: "SELECT", type: "" } }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: { tagName: "BUTTON", type: "button" } }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: null }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", shiftKey: true, target: input() }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", defaultPrevented: true, target: input() }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", isComposing: true, target: input() }), false);
+  assert.equal(wizardEnterSubmits({ key: "a", target: input() }), false);
+  assert.equal(wizardEnterSubmits({ key: "Escape", target: input() }), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", target: { tagName: "INPUT" } }), true,
+    "missing type defaults to a plain text input");
+});
+
+test("C10: wizard fields live in a form whose Enter submit respects inner editors", async () => {
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    '<form',
+    'className="alias-wizard-form"',
+    "noValidate",
+    "onSubmit={(event) => {",
+    "event.preventDefault();",
+    "void save();",
+    "onKeyDown={handleFormKeyDown}",
+    "const handleFormKeyDown = (event: KeyboardEvent<HTMLFormElement>)",
+    "wizardEnterSubmits({",
+    'target?.closest(".row-editor, .tag-input, .preview-block")',
+    "isComposing: event.nativeEvent.isComposing",
+    "if (saving) return;",
+    'event.key === "Escape"',
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  assert.match(wizard, /onClick=\{save\} disabled=\{saving\} aria-busy=\{saving\}/);
+  const saveStart = wizard.indexOf("const save = async");
+  assert.ok(saveStart > 0 && wizard.indexOf("if (saving) return;", saveStart) < wizard.indexOf("const finalized", saveStart),
+    "a save already in flight must not run twice");
+  const formStart = wizard.indexOf("<form");
+  const formEnd = wizard.indexOf("</form>", formStart);
+  assert.ok(formStart > 0 && formEnd > formStart);
+  const formSource = wizard.slice(formStart, formEnd);
+  const buttons = [...formSource.matchAll(/<button\b([^>]*)>/g)].map((match) => match[1]);
+  assert.ok(buttons.length >= 10, "the wizard form should still expose its controls");
+  for (const attrs of buttons) {
+    assert.match(attrs, /type="button"/, `form buttons must not implicitly submit: ${attrs.slice(0, 60)}`);
+  }
 });

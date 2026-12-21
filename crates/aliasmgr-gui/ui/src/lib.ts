@@ -178,6 +178,27 @@ export function shouldCancelDeleteConfirm(options: {
     && !options.defaultPrevented;
 }
 
+/**
+ * Enter commits the alias wizard only from plain single-line text inputs that
+ * are not inside a row editor, tag input or preview block, and only when no
+ * widget already handled the key (IME composition, Shift+Enter, preventDefault).
+ */
+export interface WizardEnterInput {
+  key: string;
+  shiftKey?: boolean;
+  defaultPrevented?: boolean;
+  isComposing?: boolean;
+  target: { tagName?: string; type?: string; inEditor?: boolean } | null;
+}
+
+export function wizardEnterSubmits(input: WizardEnterInput): boolean {
+  if (input.key !== "Enter" || input.shiftKey || input.defaultPrevented || input.isComposing) return false;
+  const target = input.target;
+  if (!target || target.tagName !== "INPUT" || target.inEditor) return false;
+  const type = target.type ?? "text";
+  return ["text", "search", "url", "tel", "email", "password"].includes(type);
+}
+
 export function emptyAliasDraft(): AliasDto {
   return {
     id: NEW_ALIAS_ID,

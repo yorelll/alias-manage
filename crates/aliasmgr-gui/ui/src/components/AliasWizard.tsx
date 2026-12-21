@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import type {
   AliasDraftField,
   AliasDto,
@@ -38,6 +39,7 @@ import {
   tauriInvoke,
   toggleShell,
   validateAliasDraft,
+  wizardEnterSubmits,
 } from "../lib";
 import { useI18n } from "../language";
 import { TagInput } from "./TagInput";
@@ -163,6 +165,7 @@ export function AliasWizard({
   };
 
   const save = async () => {
+    if (saving) return;
     const finalized = finalizeAliasDraft(currentDraft());
     const issues = aliasDraftIssues(finalized, language);
     if (issues.length > 0) {
@@ -187,6 +190,22 @@ export function AliasWizard({
       setErrorFocusTarget(focusTarget);
       setErrorFocusToken((value) => value + 1);
     }
+  };
+
+  // Enter in a plain text field submits the form; editors that already own
+  // Enter (tag input, row editors, preview and textareas) opt out.
+  const handleFormKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
+    const target = event.target instanceof HTMLInputElement ? event.target : null;
+    const inEditor = Boolean(target?.closest(".row-editor, .tag-input, .preview-block"));
+    if (!wizardEnterSubmits({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      defaultPrevented: event.defaultPrevented,
+      isComposing: event.nativeEvent.isComposing,
+      target: target ? { tagName: target.tagName, type: target.type, inEditor } : null,
+    })) return;
+    event.preventDefault();
+    void save();
   };
 
   const runPreview = async () => {
@@ -240,6 +259,15 @@ export function AliasWizard({
         }
       }}
     >
+      <form
+        className="alias-wizard-form"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+        onKeyDown={handleFormKeyDown}
+      >
       <h2 id="alias-wizard-title">{initial ? t("wizard.editTitle", { name: initial.name }) : t("wizard.addTitle")}</h2>
 
       {error && (
@@ -607,6 +635,7 @@ export function AliasWizard({
           {saving ? t("common.saving") : t("common.save")}
         </button>
       </div>
+      </form>
     </section>
   );
 }
