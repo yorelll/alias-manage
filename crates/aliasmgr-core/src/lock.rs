@@ -10,11 +10,32 @@ use std::{
 pub struct FileLock {
     file: File,
     path: PathBuf,
+    remove_on_drop: bool,
 }
 
 impl FileLock {
     pub fn acquire(path: impl AsRef<Path>, timeout: Duration) -> Result<Self, AliasError> {
-        let path = path.as_ref().to_path_buf();
+        Self::acquire_inner(path.as_ref(), timeout, true)
+    }
+
+    /// Like [`FileLock::acquire`], but keeps the lock file on disk after the
+    /// lock is released. Deleting a lock file while another process is waiting
+    /// on it lets a third process create a fresh file and hold a second lock
+    /// at the same time. Coordination files for long-lived resources (such as
+    /// the database open lock) must therefore never be unlinked.
+    pub fn acquire_persistent(
+        path: impl AsRef<Path>,
+        timeout: Duration,
+    ) -> Result<Self, AliasError> {
+        Self::acquire_inner(path.as_ref(), timeout, false)
+    }
+
+    fn acquire_inner(
+        path: &Path,
+        timeout: Duration,
+        remove_on_drop: bool,
+    ) -> Result<Self, AliasError> {
+        let path = path.to_path_buf();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -36,7 +57,11 @@ impl FileLock {
                     );
                     std::io::Write::write_all(&mut &file, owner.as_bytes())?;
                     file.sync_all()?;
-                    return Ok(Self { file, path });
+                    return Ok(Self {
+                        file,
+                        path,
+                        remove_on_drop,
+                    });
                 }
                 Ok(false) if started.elapsed() >= timeout => return Err(AliasError::LockTimeout),
                 Ok(false) => thread::sleep(Duration::from_millis(25)),
@@ -50,7 +75,9 @@ impl FileLock {
 impl Drop for FileLock {
     fn drop(&mut self) {
         let _ = self.file.unlock();
-        let _ = fs::remove_file(&self.path);
+        if self.remove_on_drop {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -73,5 +100,28 @@ mod tests {
         ));
         drop(first);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn persistent_lock_keeps_file_and_can_be_reacquired() {
+        let path = std::env::temp_dir().join(format!(
+            "aliasmgr-lock-persistent-{}.lock",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        let first = FileLock::acquire_persistent(&path, Duration::from_millis(100)).unwrap();
+        assert!(matches!(
+            FileLock::acquire_persistent(&path, Duration::from_millis(25)),
+            Err(AliasError::LockTimeout)
+        ));
+        drop(first);
+        assert!(
+            path.exists(),
+            "persistent lock files must never be unlinked while waiters may hold them"
+        );
+        let second = FileLock::acquire_persistent(&path, Duration::from_millis(100)).unwrap();
+        drop(second);
+        assert!(path.exists());
+        let _ = fs::remove_file(&path);
     }
 }

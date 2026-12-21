@@ -1,16 +1,27 @@
 use crate::{
     error::AliasError,
+    lock::FileLock,
     migrations,
     model::{record_checksum, AliasRecord, PathRestriction, ShellKind},
 };
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{
+    backup::{Backup, StepResult},
+    params, Connection, OptionalExtension, Transaction, TransactionBehavior,
+};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     str::FromStr,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+/// How long `Database::open` waits for the cross-process open lock.
+const OPEN_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a journal-mode switch or snapshot step retries while another
+/// connection holds the database lock.
+const LOCK_RETRY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One row produced by an override scan. Only metadata is stored; the raw
 /// profile line is deliberately not part of this type.
@@ -39,35 +50,47 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let backup = if path.exists() {
-            let directory = path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("backups/db");
+        // Serialize opening, snapshotting, migrating and rotation across
+        // threads and processes. The GUI issues several Tauri commands at once
+        // on startup and the CLI/TUI can open the same file concurrently;
+        // without coordination one connection can snapshot a half-initialized
+        // file, force a journal-mode switch under another connection, or prune
+        // a backup another open just created. SQLite locks still protect the
+        // migration transaction itself (see `migrations::migrate`).
+        let _open_lock = FileLock::acquire_persistent(open_lock_path(path), OPEN_LOCK_TIMEOUT)?;
+
+        // Capture existence before opening: `Connection::open` creates a new
+        // file. A brand-new database has nothing to back up.
+        let existed = path.exists();
+        let conn = Connection::open(sqlite_path(path))?;
+        Self::configure(&conn)?;
+
+        let directory = path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("backups/db");
+        let backup = if existed {
             std::fs::create_dir_all(&directory)?;
-            let backup = directory.join(format!(
-                "aliases-{}.db",
-                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-            ));
-            std::fs::copy(path, &backup)?;
-            Some(backup)
+            Some(write_database_backup(&conn, &directory)?)
         } else {
             None
         };
+        let backup_version = backup.as_ref().and_then(|_| {
+            conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+                .ok()
+        });
 
-        let conn = Connection::open(path)?;
-        Self::configure(&conn)?;
         if let Err(error) = migrations::migrate(&conn) {
             drop(conn);
-            if let Some(backup) = backup {
-                std::fs::copy(backup, path)?;
+            if let (Some(backup), Some(backup_version)) = (backup.as_deref(), backup_version) {
+                restore_after_failed_migration(path, backup, backup_version);
             }
             return Err(error);
         }
         // Rotate only once the new connection has migrated successfully: a
         // corrupt database must not prune the good history it fails to open.
-        if let (Some(backup), Some(parent)) = (backup.as_deref(), path.parent()) {
-            rotate_database_backups(&parent.join("backups/db"), backup, root.as_deref());
+        if let Some(backup) = backup.as_deref() {
+            rotate_database_backups(&directory, backup, root.as_deref());
         }
         Ok(Self { conn, root })
     }
@@ -83,8 +106,10 @@ impl Database {
     /// changes or any other write. Only `busy_timeout` is configured. Used by
     /// read-only paths such as import preview so they cannot mutate storage.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, AliasError> {
-        let conn =
-            Connection::open_with_flags(path.as_ref(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let conn = Connection::open_with_flags(
+            sqlite_path(path.as_ref()),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
         conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
         Ok(Self { conn, root: None })
     }
@@ -100,12 +125,40 @@ impl Database {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL;",
         )?;
-        let journal_mode: String =
-            conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-        if !journal_mode.eq_ignore_ascii_case("wal") {
-            conn.execute_batch("PRAGMA journal_mode = DELETE;")?;
+        Self::prefer_wal(conn)
+    }
+
+    /// Selects WAL when the database supports it while keeping the previous
+    /// DELETE fallback for filesystems that do not. Connections that find the
+    /// database already in WAL only issue a read; requesting the mode switch
+    /// unconditionally needs an exclusive lock and races with other opens.
+    fn prefer_wal(conn: &Connection) -> Result<(), AliasError> {
+        let started = Instant::now();
+        loop {
+            let attempt = (|| -> Result<(), rusqlite::Error> {
+                let current: String =
+                    conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+                if current.eq_ignore_ascii_case("wal") {
+                    return Ok(());
+                }
+                let mode: String =
+                    conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+                if mode.eq_ignore_ascii_case("wal") || mode.eq_ignore_ascii_case("delete") {
+                    return Ok(());
+                }
+                // WAL is unsupported (for example in-memory databases or a
+                // restricted filesystem): explicitly fall back to DELETE.
+                conn.execute_batch("PRAGMA journal_mode = DELETE;")?;
+                Ok(())
+            })();
+            match attempt {
+                Ok(()) => return Ok(()),
+                Err(error) if is_busy(&error) && started.elapsed() < LOCK_RETRY_TIMEOUT => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => return Err(AliasError::Database(error)),
+            }
         }
-        Ok(())
     }
 
     /// Reports storage that cannot guarantee crash-safe behaviour. Databases
@@ -731,6 +784,123 @@ impl Database {
         transaction.commit()?;
         Ok(result)
     }
+}
+
+/// Lock file that serializes `Database::open` for one database path. It is
+/// kept on disk (see [`FileLock::acquire_persistent`]) so waiters never race
+/// on an unlinked lock file.
+fn open_lock_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".open.lock");
+    PathBuf::from(name)
+}
+
+/// SQLite opens files through the Win32 path API, which rejects paths past
+/// MAX_PATH. Rust's filesystem APIs transparently use verbatim (`\\?\`) paths,
+/// so resolve the existing parent directory before handing a long path to
+/// SQLite. Short paths and non-Windows platforms are returned unchanged.
+fn sqlite_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        if path.as_os_str().encode_wide().count() >= 240 {
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                if let Ok(parent) = std::fs::canonicalize(parent) {
+                    return parent.join(name);
+                }
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Reserves a unique backup file name. The name keeps the original
+/// `aliases-<nanos>.db` shape so existing long-path budgets are not exceeded;
+/// collisions within the same clock tick move to the next nanosecond.
+fn next_backup_path(directory: &Path) -> Result<PathBuf, AliasError> {
+    let base = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let mut offset = 0i64;
+    loop {
+        let candidate = directory.join(format!("aliases-{}.db", base.saturating_add(offset)));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                offset = offset.saturating_add(1);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Writes a transactionally consistent snapshot of `conn` into the backup
+/// directory using SQLite's online backup API. A raw file copy misses pages
+/// that are still in the WAL and can capture a half-written file while another
+/// connection is migrating.
+fn write_database_backup(conn: &Connection, directory: &Path) -> Result<PathBuf, AliasError> {
+    let backup_path = next_backup_path(directory)?;
+    let result = (|| -> Result<(), AliasError> {
+        let mut destination = Connection::open(sqlite_path(&backup_path))?;
+        let backup = Backup::new(conn, &mut destination)?;
+        let started = Instant::now();
+        loop {
+            match backup.step(256)? {
+                StepResult::Done => return Ok(()),
+                StepResult::More => {}
+                // `StepResult` is non-exhaustive: busy/locked (and any future
+                // transient outcome) are retried until the shared deadline.
+                _ => {
+                    if started.elapsed() >= LOCK_RETRY_TIMEOUT {
+                        return Err(AliasError::LockTimeout);
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    })();
+    if let Err(error) = result {
+        // Do not leave a partial snapshot behind for rotation to retain.
+        let _ = std::fs::remove_file(&backup_path);
+        return Err(error);
+    }
+    Ok(backup_path)
+}
+
+/// Failed migrations roll back inside their IMMEDIATE transaction, so the file
+/// normally still has `backup_version`. Restore the snapshot only if that
+/// invariant was violated (for example by a future non-transactional step),
+/// and never overwrite a database another connection has already brought to
+/// [`migrations::CURRENT_VERSION`] or a newer schema.
+fn restore_after_failed_migration(path: &Path, backup: &Path, backup_version: i64) {
+    let Ok(mut conn) = Connection::open(sqlite_path(path)) else {
+        return;
+    };
+    let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
+    let Ok(current) = conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)) else {
+        return;
+    };
+    if current >= migrations::CURRENT_VERSION || current == backup_version {
+        return;
+    }
+    let _ = conn.restore(
+        rusqlite::MAIN_DB,
+        sqlite_path(backup),
+        None::<fn(rusqlite::backup::Progress)>,
+    );
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
 }
 
 fn reliability_error_for(reliability: crate::config::FilesystemReliability) -> Option<AliasError> {

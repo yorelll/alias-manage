@@ -2271,6 +2271,74 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_startup_commands_share_one_database_without_errors() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("concurrent-startup");
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 3;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(THREADS));
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let mut errors = Vec::new();
+                    for _ in 0..ROUNDS {
+                        if let Err(error) = list_aliases() {
+                            errors.push(format!("list_aliases: {error}"));
+                        }
+                        if let Err(error) = tag_counts() {
+                            errors.push(format!("tag_counts: {error}"));
+                        }
+                        if let Err(error) = overridden_definitions() {
+                            errors.push(format!("overridden_definitions: {error}"));
+                        }
+                    }
+                    errors
+                })
+            })
+            .collect();
+        let mut errors = Vec::new();
+        for handle in handles {
+            errors.extend(handle.join().expect("startup command thread panicked"));
+        }
+        assert!(
+            errors.is_empty(),
+            "concurrent startup database access failed: {errors:?}"
+        );
+
+        let database = Database::open(config.root.join("aliases.db")).unwrap();
+        assert_eq!(
+            database.schema_version().unwrap(),
+            aliasmgr_core::migrations::CURRENT_VERSION
+        );
+        assert!(database.list_aliases().unwrap().is_empty());
+        let backups: Vec<_> = std::fs::read_dir(config.root.join("backups/db"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .collect();
+        assert!(!backups.is_empty(), "reopens must leave backups");
+        for backup in backups {
+            let snapshot = Database::open_read_only(&backup).unwrap_or_else(|error| {
+                panic!(
+                    "backup {} is not a readable snapshot: {error}",
+                    backup.display()
+                )
+            });
+            assert_eq!(
+                snapshot.schema_version().unwrap(),
+                aliasmgr_core::migrations::CURRENT_VERSION,
+                "backup {} is incomplete",
+                backup.display()
+            );
+        }
+    }
+
+    #[test]
     fn scan_overrides_records_metadata_and_clears_stale_rows() {
         let _guard = ENV_LOCK
             .lock()
