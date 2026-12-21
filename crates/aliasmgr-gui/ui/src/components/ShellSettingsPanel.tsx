@@ -312,13 +312,22 @@ export function ShellSettingsPanel({
                   {t("shellSetup.loaderTarget", { path: status.loader_target })}
                 </p>
               )}
-              {loaderReason && (
+              {!status.loader_target && (
+                <p
+                  id={status.wsl ? undefined : loaderReasonId}
+                  className="hint"
+                  data-testid={status.wsl ? undefined : `shell-loader-reason-${status.shell}`}
+                >
+                  {t("shellSetup.noLoaderTarget")}
+                </p>
+              )}
+              {status.wsl && (
                 <p
                   id={loaderReasonId}
-                  className={`hint${status.wsl ? " warning" : ""}`}
+                  className="hint warning"
                   data-testid={`shell-loader-reason-${status.shell}`}
                 >
-                  {loaderReason}
+                  {t("shellSetup.wslHint")}
                 </p>
               )}
 

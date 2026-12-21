@@ -1004,6 +1004,8 @@ test("C7: shell loader actions keep their disabled reason visible and described"
     "data-testid={`shell-loader-reason-${status.shell}`}",
     "title={loaderReason ?? undefined}",
     "aria-describedby={loaderReason ? loaderReasonId : undefined}",
+    "{!status.loader_target && (",
+    "{status.wsl && (",
   ]) {
     assert.ok(panel.includes(fragment), `shell settings panel is missing ${fragment}`);
   }
