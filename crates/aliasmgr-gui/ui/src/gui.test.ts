@@ -1276,3 +1276,281 @@ test("wizard and settings panels surface the new explanations", async () => {
     assert.ok(settings.includes(fragment), `settings is missing ${fragment}`);
   }
 });
+
+// ── GUI polish (tier A): CSS base, interaction feedback, a11y ─────
+
+async function stylesText(): Promise<string> {
+  return readFile(new URL("./styles.css", import.meta.url), "utf8");
+}
+
+function ruleBody(css: string, selector: string): string {
+  const index = css.indexOf(`\n${selector}`);
+  assert.ok(index >= 0, `styles.css is missing ${selector}`);
+  const open = css.indexOf("{", index);
+  const close = css.indexOf("}", open);
+  assert.ok(open > index && close > open, `styles.css rule for ${selector} is malformed`);
+  return css.slice(open + 1, close);
+}
+
+test("A1: one base button layer styles native controls everywhere", async () => {
+  const css = await stylesText();
+  const base = ruleBody(css, ":where(button) {");
+  assert.match(base, /appearance:\s*none;/);
+  assert.match(base, /cursor:\s*pointer;/);
+  assert.match(base, /border-radius:\s*6px;/);
+  assert.equal(css.includes(".panel button, .alias-wizard button, .alias-table button"), false,
+    "container-scoped button styling must not leave controls outside panels unstyled");
+  assert.equal(css.includes(".panel button:hover"), false);
+  assert.match(ruleBody(css, ".btn-add-alias {"), /cursor:\s*pointer;/);
+  assert.match(ruleBody(css, ".btn-primary {"), /cursor:\s*pointer;/);
+  assert.match(ruleBody(css, ".btn-secondary {"), /cursor:\s*pointer;/);
+  assert.match(ruleBody(css, ".tag-facet button.selected {"), /background:\s*#3269d6;/);
+});
+
+test("A1: tag filters expose a labelled group and pressed state", async () => {
+  const facet = await source("TagFacet");
+  for (const fragment of [
+    'role="group"',
+    'aria-label={t("aliases.tagFilters")}',
+    "aria-pressed={active}",
+    'type="button"',
+    "toggleTag(selected, tag)",
+    "selected.includes(tag)",
+  ]) {
+    assert.ok(facet.includes(fragment), `TagFacet is missing ${fragment}`);
+  }
+});
+
+test("A1: startup banner and retry actions use the shared button variants", async () => {
+  const banner = await source("ShellStartupBanner");
+  assert.ok(banner.includes('className="btn-primary" onClick={onOpenSetup}'));
+  assert.match(banner, /className="btn-secondary"\s+onClick=\{\(\) => onIgnore\(shell\)\}/);
+  assert.match(banner, /className="btn-secondary"\s+onClick=\{\(\) => void disable\(shell\)\}/);
+  assert.match(banner, /className="btn-secondary"\s+onClick=\{\(\) => void ignoreDetected\(\)\}/);
+  assert.match(banner, /className="btn-secondary"\s+onClick=\{acknowledge\}/);
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.match(app, /className="btn-secondary" onClick=\{\(\) => void loadShellState\(\)\}/);
+});
+
+test("A2: every previously ghost class now has a CSS rule", async () => {
+  const css = await stylesText();
+  for (const selector of [
+    ".tag-chip",
+    ".hint.warning",
+    ".sync-results",
+    ".sync-result-list",
+    ".sync-result",
+    ".sync-result-ok",
+    ".sync-result-failed",
+    ".sync-result-header",
+    ".sync-error-detail",
+    ".reload-command-label",
+    ".uninstall-impact",
+    ".restriction-paths",
+    ".shell-settings",
+    ".btn-details",
+    ".copy-feedback",
+    ".discard-confirm",
+  ]) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(css, new RegExp(`${escaped}\\s*[,{]`), `styles.css is missing a rule for ${selector}`);
+  }
+  assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /border-radius:\s*999px;/);
+  const warning = ruleBody(css, ".hint.warning {");
+  assert.match(warning, /color:\s*#7a4a00;/);
+  assert.notEqual(warning.match(/color:\s*(#[0-9a-f]+)/)?.[1], "#63708a");
+});
+
+test("A3: table buttons, headers, status and tags stay on one line", async () => {
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".alias-table th {"), /white-space:\s*nowrap;/);
+  assert.match(ruleBody(css, ".alias-actions {"), /flex-wrap:\s*nowrap;/);
+  assert.match(ruleBody(css, ".status-text {"), /white-space:\s*nowrap;/);
+  assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /white-space:\s*nowrap;/);
+  assert.match(css, /\.alias-table button, \.alias-actions button, \.btn-details \{ white-space: nowrap; \}/);
+  assert.match(css, /\.cell-target-type \{ white-space: nowrap; \}/);
+  assert.match(css, /\.cell-target, \.cell-description \{ overflow-wrap: anywhere; \}/);
+  assert.equal(css.includes(".alias-table td { overflow-wrap: anywhere; }"), false,
+    "anywhere wrapping must be limited to long-text cells");
+  const table = await source("AliasTable");
+  for (const fragment of ["cell-target-type", "cell-shells", 'className="tag-chip-list"', 'className="tag-chip"']) {
+    assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
+  }
+});
+
+test("A4: focus rings, sidebar state and disabled controls meet contrast", async () => {
+  const css = await stylesText();
+  assert.match(css, /--focus-ring-on-dark:\s*#8ab4ff;/);
+  assert.match(css, /\.sidebar :focus-visible \{ outline-color: var\(--focus-ring-on-dark\); \}/);
+  const active = ruleBody(css, ".sidebar-nav-item.active {");
+  assert.match(active, /inset 3px 0 0/);
+  assert.notEqual(active.match(/background:\s*(#[0-9a-f]+)/)?.[1], "#1c2a42",
+    "active navigation state must differ from hover");
+  assert.match(css, /--disabled-bg:\s*#e9edf4;/);
+  assert.match(css, /--disabled-fg:\s*#5f6b7f;/);
+  assert.match(css, /button:disabled,[\s\S]*?opacity:\s*1;/);
+  assert.equal(css.includes("opacity: .55"), false, "disabled buttons must not fade below contrast");
+  assert.equal(css.includes("opacity: .5"), false, "table action disabled state must not use opacity");
+});
+
+test("A5: interaction feedback is short, pointer-gated and reduced-motion aware", async () => {
+  const css = await stylesText();
+  assert.match(css, /--ease-out:\s*cubic-bezier\(0\.23, 1, 0\.32, 1\);/);
+  assert.match(css, /--dur-hover:\s*160ms;/);
+  assert.match(css, /--dur-press:\s*120ms;/);
+  assert.match(css, /@media \(hover: hover\) and \(pointer: fine\) \{/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{/);
+  assert.match(css, /:where\(button\):active:not\(:disabled\) \{ transform: scale\(0\.97\); \}/);
+  assert.match(css, /\.alias-table tbody tr:hover \{ background: #f6f9ff; \}/);
+  assert.match(css, /\.btn-danger:hover:not\(:disabled\)/);
+  assert.equal(css.includes("transition: all"), false);
+  assert.equal(css.includes("animation:"), false);
+  assert.equal(css.includes("@keyframes"), false);
+});
+
+test("A7: Doctor findings draw their own disclosure chevron and flip it open", async () => {
+  const css = await stylesText();
+  assert.match(css, /\.finding summary::before \{/);
+  assert.match(css, /\.finding summary::-webkit-details-marker \{ display: none; \}/);
+  assert.match(css, /\.finding\[open\] > summary::before \{ transform: rotate\(45deg\); \}/);
+});
+
+test("A8: pages share one title scale, start position and header spacing", async () => {
+  const css = await stylesText();
+  assert.match(css, /h1, h2, h3, h4 \{ margin: 0; line-height: 1\.25; \}/);
+  assert.match(css, /h1, \.page-title \{ font-size: 28px; font-weight: 700; \}/);
+  assert.match(css, /\.page-header \{[^}]*padding-top: 20px;/);
+  assert.match(css, /\.page-area > div > \.panel:first-child \{ margin-top: 0; \}/);
+  assert.match(css, /\.shell-startup-banners \{ display: grid; gap: 10px; padding: 16px 32px 0; \}/);
+  const doctor = await source("DoctorPanel");
+  const settings = await source("SettingsPanel");
+  const shellWizard = await source("ShellSetupWizard");
+  assert.match(doctor, /<h1 className="page-title" tabIndex=\{-1\}>/);
+  assert.ok(settings.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>'));
+  assert.match(shellWizard, /<h1 id="shell-setup-title" className="page-title">/);
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.match(app, /<main className="page-area" ref=\{pageAreaRef\}>/);
+  assert.match(app, /<h1 className="page-title" tabIndex=\{-1\}>\{i18n\.t\("sync\.title"\)\}<\/h1>/);
+  assert.ok(app.includes('data-testid="shell-setup-banner"'));
+});
+
+test("A9: each page has a focusable heading and navigation moves focus to it", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    'data-page="aliases"',
+    'data-page="sync"',
+    'data-page="doctor"',
+    'data-page="settings"',
+    "focusPageHeading.current = true",
+    "focusPageHeading.current = false",
+    "pageAreaRef.current?.querySelector",
+    "<main className=\"page-area\"",
+  ]) {
+    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
+  }
+  const aliases = await source("AliasTable");
+  assert.ok(aliases.includes("visually-hidden"));
+});
+
+test("A6: delete confirmation focuses Confirm, explains arming, and cancels on Escape", async () => {
+  const table = await source("AliasTable");
+  for (const fragment of [
+    "pendingConfirmRef.current?.focus()",
+    "aria-disabled={confirmDeleteDisabled}",
+    "aria-describedby={confirmDeleteDisabled ? `delete-arming-${alias.id}` : undefined}",
+    'className="visually-hidden" role="status"',
+    't("table.deleteArming")',
+    't("table.deleteArmingStatus")',
+    'event.key === "Escape"',
+    "returnFocusId.current = alias.id",
+    "returnFocusId.current = pendingDeleteId",
+    "deleteButtons.current.get(id)",
+    "target?.isConnected",
+    "if (!confirmDeleteDisabled) onDelete(alias)",
+    't("table.confirmDelete")',
+  ]) {
+    assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
+  }
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.ok(app.includes("const DELETE_ARM_DELAY_MS = 450;"));
+  assert.ok(app.includes("setDeleteArmed(true)"));
+  assert.ok(app.includes("confirmDeleteDisabled={!deleteArmed}"));
+});
+
+test("A9: alias page errors use the shared error style and the tag input commits on blur", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.ok(app.includes('<p className="form-error" role="alert">{error}</p>'));
+  assert.equal(app.includes('{error && <p role="alert">{error}</p>}'), false);
+  const tagInput = await source("TagInput");
+  assert.ok(tagInput.includes("onBlur={add}"));
+  assert.match(tagInput, /if \(!value\.trim\(\)\) \{\s*setValue\(""\);\s*return;\s*\}/);
+});
+
+test("A9: alias wizard handles Escape, narrows preview announcements, and labels remove controls", async () => {
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    'event.key === "Escape"',
+    "!saving",
+    "onCancel()",
+    "wizard.previewReady",
+    'data-testid="wizard-preview-status"',
+    'className="visually-hidden" role="status"',
+    'className="field-label" htmlFor="alias-target-type"',
+    'id="alias-target-type"',
+    'className="field-label" htmlFor="alias-target"',
+    'id="alias-target"',
+    "wizard.removeRestrictionPathAria",
+    "wizard.removeFixedArgumentAria",
+    "wizard.removeEnvAria",
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  assert.equal(wizard.includes('aria-live="polite"'), false,
+    "the preview code must not be one large live region");
+  assert.equal(/<label className="field">\s*<span title=\{targetTypeHint\}>/.test(wizard), false,
+    "hint text must not be nested inside the target-type label");
+});
+
+test("A9: settings reload and cancel ask before discarding an unsaved draft", async () => {
+  const settings = await source("SettingsPanel");
+  for (const fragment of [
+    "pendingDiscard",
+    "draftDirty",
+    "requestCancel",
+    "requestReload",
+    "confirmDiscard",
+    't("settings.discardConfirm")',
+    't("settings.discardConfirmAction")',
+    'data-testid="settings-discard-confirm"',
+    "onClick={requestCancel}",
+    "onClick={requestReload}",
+    't("common.cancel")',
+    "setDraft({ ...loaded })",
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
+  }
+});
+
+test("A9: the document starts in the default English language", async () => {
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(html, /<html lang="en">/);
+  assert.equal(html.includes('lang="zh-CN"'), false);
+});
+
+test("A10: copy confirmation renders next to its trigger in Doctor and Sync", async () => {
+  const doctor = await source("DoctorPanel");
+  assert.ok(doctor.includes("const copyFeedback = (key: string)"));
+  assert.ok(doctor.includes('className="copy-feedback"'));
+  assert.ok(doctor.includes("copyFeedback(`suggestion-${index}`)"));
+  assert.ok(doctor.includes("copyFeedback(`override-${index}`)"));
+  assert.equal(doctor.includes('<p className="hint" role="status">{copyNotice}</p>'), false,
+    "copy confirmation must not sit at the bottom of the panel");
+  const generated = await source("GeneratedFilePanel");
+  assert.ok(generated.includes("copiedKey"));
+  assert.ok(generated.includes("const copyFeedback = (key: string)"));
+  assert.ok(generated.includes('copyFeedback("preview")'));
+  assert.ok(generated.includes('copyFeedback("reload")'));
+  assert.ok(generated.includes("copyFeedback(`shell-${result.shell}`)"));
+  assert.equal(generated.includes('<p className="hint" role="status">{copied}</p>'), false,
+    "copy confirmation must not sit at the bottom of the panel");
+});

@@ -247,3 +247,30 @@ test("the deferred external-language notice is localized in both languages", () 
   assert.notEqual(en, zh);
   assert.match(zh, /[一-鿿]/);
 });
+
+test("tier A polish copy is present and translated in both languages", () => {
+  const keys = [
+    "sync.title",
+    "table.deleteArming",
+    "table.deleteArmingStatus",
+    "wizard.previewReady",
+    "wizard.removeRestrictionPathAria",
+    "wizard.removeFixedArgumentAria",
+    "wizard.removeEnvAria",
+    "settings.discardConfirm",
+    "settings.discardConfirmAction",
+  ] as const;
+  for (const key of keys) {
+    const enValue = t("en", key);
+    const zhValue = t("zh", key);
+    assert.ok(enValue.trim().length > 0, `en:${key} is empty`);
+    assert.ok(zhValue.trim().length > 0, `zh:${key} is empty`);
+    assert.notEqual(enValue, zhValue, `${key} is not translated`);
+  }
+  assert.equal(t("en", "sync.title"), "Sync");
+  assert.equal(t("zh", "sync.title"), "同步");
+  assert.equal(t("en", "wizard.previewReady", { count: 2 }), "Preview ready: 2 result(s).");
+  assert.equal(t("zh", "table.deleteArming"), "准备中…");
+  assert.equal(t("en", "table.confirmDelete"), "Confirm delete");
+  assert.equal(t("zh", "table.confirmDelete"), "确认删除");
+});
