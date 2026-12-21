@@ -2068,22 +2068,33 @@ test("C1/C2: desktop shell pins navigation and status, scrolls content, and caps
   assert.match(layout, /height:\s*100vh;/);
   assert.match(layout, /overflow:\s*hidden;/);
   const main = ruleBody(css, ".main-content {");
-  assert.match(main, /overflow-y:\s*auto;/);
+  assert.match(main, /overflow:\s*hidden;/);
   assert.match(main, /min-height:\s*0;/);
+  assert.equal(main.includes("overflow-y: auto"), false, "the dialog-safe drawer must not sit inside the scrollport");
+  const scroller = ruleBody(css, ".main-scroll {");
+  assert.match(scroller, /flex:\s*1;/);
+  assert.match(scroller, /min-height:\s*0;/);
+  assert.match(scroller, /overflow-x:\s*hidden;/);
+  assert.match(scroller, /overflow-y:\s*auto;/);
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.match(app, /<div className="main-content">\s*<div className="main-scroll">/);
+  assert.ok(app.indexOf("<StatusDrawer") > app.indexOf("</main>"),
+    "the status drawer sits outside the scrollable main-scroll region");
   const sidebar = ruleBody(css, ".sidebar {");
   assert.match(sidebar, /display:\s*flex;/);
   assert.match(sidebar, /flex-direction:\s*column;/);
   assert.match(sidebar, /overflow-y:\s*auto;/);
   const drawer = ruleBody(css, ".status-drawer {");
-  assert.match(drawer, /position:\s*sticky;/);
-  assert.match(drawer, /bottom:\s*0;/);
+  assert.match(drawer, /flex:\s*0 0 auto;/);
+  assert.equal(drawer.includes("position: sticky"), false, "the drawer reserves flow space instead of covering content");
+  assert.match(ruleBody(css, ".status-drawer-body {"), /margin:\s*0;/);
   assert.match(css, /html, body, #root \{[^}]*height:\s*100%;/);
   assert.match(css, /--content-max:\s*1120px;/);
   const content = ruleBody(css, ".page-area > div {");
   assert.match(content, /max-width:\s*var\(--content-max\);/);
   assert.match(content, /margin-inline:\s*auto;/);
   // Banners share the centered content width instead of spanning maximized windows.
-  assert.match(css, /\.shell-startup-banners \{ max-width: calc\(var\(--content-max\) \+ 2 \* var\(--space-8\)\); margin-inline: auto; \}/);
+  assert.match(css, /\.shell-startup-banners \{ width: 100%; max-width: calc\(var\(--content-max\) \+ 2 \* var\(--space-8\)\); margin-inline: auto; flex: 0 0 auto; \}/);
   // Tables keep their own horizontal scroll and compact windows stack at 980px.
   assert.match(css, /\.table-scroll \{ width: 100%; overflow-x: auto;/);
   const compact = css.slice(css.indexOf("@media (max-width: 980px)"));

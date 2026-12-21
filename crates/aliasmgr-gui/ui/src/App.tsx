@@ -640,6 +640,7 @@ export function App() {
           </ul>
         </nav>
         <div className="main-content">
+          <div className="main-scroll">
           {pendingExternalLanguage && (
             <div className="shell-startup-banners" data-testid="language-deferred-notice">
               <div className="shell-banner shell-banner-warning" role="status">
@@ -721,6 +722,7 @@ export function App() {
               <UninstallPanel onUninstalled={invalidateAliasData} />
             </div>
           </main>
+          </div>
           <StatusDrawer status={status} error={statusError} />
         </div>
       </div>
