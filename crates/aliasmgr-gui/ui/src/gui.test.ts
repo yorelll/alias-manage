@@ -2060,3 +2060,31 @@ test("lib helpers keep their documentation attached to the right declarations", 
     "the focus-trap docs must not attach to the row action type");
   assert.match(lib, /\/\*\* Per-row action tracked[^]*?\*\/\nexport type AliasRowAction/);
 });
+
+test("C1/C2: desktop shell pins navigation and status, scrolls content, and caps wide layouts", async () => {
+  const css = await stylesText();
+  const layout = ruleBody(css, ".app-layout {");
+  assert.match(layout, /height:\s*100vh;/);
+  assert.match(layout, /overflow:\s*hidden;/);
+  const main = ruleBody(css, ".main-content {");
+  assert.match(main, /overflow-y:\s*auto;/);
+  assert.match(main, /min-height:\s*0;/);
+  const sidebar = ruleBody(css, ".sidebar {");
+  assert.match(sidebar, /display:\s*flex;/);
+  assert.match(sidebar, /flex-direction:\s*column;/);
+  assert.match(sidebar, /overflow-y:\s*auto;/);
+  const drawer = ruleBody(css, ".status-drawer {");
+  assert.match(drawer, /position:\s*sticky;/);
+  assert.match(drawer, /bottom:\s*0;/);
+  assert.match(css, /html, body, #root \{[^}]*height:\s*100%;/);
+  assert.match(css, /--content-max:\s*1120px;/);
+  const content = ruleBody(css, ".page-area > div {");
+  assert.match(content, /max-width:\s*var\(--content-max\);/);
+  assert.match(content, /margin-inline:\s*auto;/);
+  // Banners share the centered content width instead of spanning maximized windows.
+  assert.match(css, /\.shell-startup-banners \{ max-width: calc\(var\(--content-max\) \+ 2 \* var\(--space-8\)\); margin-inline: auto; \}/);
+  // Tables keep their own horizontal scroll and compact windows stack at 980px.
+  assert.match(css, /\.table-scroll \{ width: 100%; overflow-x: auto;/);
+  const compact = css.slice(css.indexOf("@media (max-width: 980px)"));
+  assert.match(compact, /\.app-layout \{ flex-direction: column; \}/);
+});
