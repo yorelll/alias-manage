@@ -182,6 +182,14 @@ h4 { font-size: var(--font-md); }
   outline-offset: 2px;
 }
 
+/* Programmatic heading focus targets remain reachable for assistive
+   technology (tabIndex=-1) without painting a block-wide ring around text. */
+h1[tabindex="-1"]:focus-visible,
+h2[tabindex="-1"]:focus-visible,
+h3[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
 /* One base button layer for every native <button>; variant classes below
    override it, so no control falls back to browser chrome outside a panel. */
 :where(button) {

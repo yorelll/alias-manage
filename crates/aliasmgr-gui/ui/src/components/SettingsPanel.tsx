@@ -227,8 +227,7 @@ export function SettingsPanel({
 
   if (!draft) {
     return (
-      <section className="panel">
-        <h1 id="settings-title" className="page-title" tabIndex={-1}>{t("settings.title")}</h1>
+      <section className="panel" aria-labelledby="settings-title">
         <p>{error ? t("settings.loadError", { error }) : t("common.loading")}</p>
       </section>
     );
@@ -236,7 +235,6 @@ export function SettingsPanel({
 
   return (
     <section className="panel" aria-labelledby="settings-title">
-      <h1 id="settings-title" className="page-title" tabIndex={-1}>{t("settings.title")}</h1>
       <p className="hint">{t("settings.hint")}</p>
 
       <div className="settings-grid">

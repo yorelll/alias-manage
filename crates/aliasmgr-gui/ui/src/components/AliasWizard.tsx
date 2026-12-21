@@ -345,7 +345,6 @@ export function AliasWizard({
               {t("wizard.unsupportedType", { type: targetTypeLabel(draft.target_type, language) })}
             </span>
           )}
-          <span className="hint" id="alias-target-type-hint" title={targetTypeHint}>{targetTypeHint}</span>
         </div>
 
         <div className="field field-full">
@@ -375,6 +374,8 @@ export function AliasWizard({
             {t("wizard.argvPreview")}: <code>{JSON.stringify(argvPreview)}</code>
           </span>
         </div>
+
+        <p className="hint field-full" id="alias-target-type-hint" title={targetTypeHint}>{targetTypeHint}</p>
 
         <label className="field field-full">
           <span>{t("wizard.description")}</span>

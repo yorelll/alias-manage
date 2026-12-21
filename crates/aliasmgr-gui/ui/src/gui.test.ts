@@ -1530,11 +1530,13 @@ test("A8: pages share one title scale, start position and header spacing", async
   const settings = await source("SettingsPanel");
   const shellWizard = await source("ShellSetupWizard");
   assert.match(doctor, /<h1 className="page-title" tabIndex=\{-1\}>/);
-  assert.ok(settings.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>'));
+  assert.ok(settings.includes('aria-labelledby="settings-title"'));
+  assert.equal(settings.includes("<h1"), false, "the Settings panel must not render a duplicate page h1");
   assert.match(shellWizard, /<h1 id="shell-setup-title" className="page-title">/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   assert.match(app, /<main className="page-area" ref=\{pageAreaRef\}>/);
   assert.match(app, /<h1 className="page-title" tabIndex=\{-1\}>\{i18n\.t\("sync\.title"\)\}<\/h1>/);
+  assert.ok(app.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>{i18n.t("settings.title")}</h1>'));
   assert.ok(app.includes('data-testid="shell-setup-banner"'));
 });
 
@@ -2238,13 +2240,15 @@ test("C11: Settings page exposes sticky in-page section links without remounting
       < app.indexOf("heading.scrollIntoView?.({ block: \"start\" })"),
     "a missing section heading falls back to the Settings heading before scrolling",
   );
+  const settingsH1 = app.indexOf('<h1 id="settings-title" className="page-title" tabIndex={-1}>');
   const navStart = app.indexOf('className="page-section-nav"');
   const settingsStart = app.indexOf("<SettingsPanel", navStart);
   const uninstallStart = app.indexOf("<UninstallPanel", settingsStart);
-  assert.ok(navStart > 0 && settingsStart > navStart && uninstallStart > settingsStart,
-    "the section nav precedes the same un-reordered Settings panels");
+  assert.ok(settingsH1 > 0 && navStart > settingsH1 && settingsStart > navStart && uninstallStart > settingsStart,
+    "the page title precedes the sticky section nav and the panels keep their mount order");
+  assert.equal((app.match(/id="settings-title"/g) || []).length, 1, "settings-title must stay unique");
   const settings = await source("SettingsPanel");
-  assert.ok(settings.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>'));
+  assert.equal(settings.includes('id="settings-title"'), false, "SettingsPanel must not duplicate the page h1");
   const shellPanel = await source("ShellSettingsPanel");
   assert.ok(shellPanel.includes('<h2 id="shell-settings-title"'));
   assert.ok(shellPanel.includes("tabIndex={-1}"));
@@ -2363,4 +2367,29 @@ test("IME composition is ignored by element-level Enter/Escape handlers", async 
   assert.ok(table.includes("keyCode: event.keyCode"));
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   assert.ok(app.includes("if (isImeComposing(event)) return;"));
+});
+test("heading focus targets suppress the block-wide ring but keep control rings", async () => {
+  const css = await stylesText();
+  assert.match(css, /h1\[tabindex="-1"\]:focus-visible,\s*h2\[tabindex="-1"\]:focus-visible,\s*h3\[tabindex="-1"\]:focus-visible \{\s*outline: none;\s*\}/);
+  assert.match(css, /:where\(button, input, select, textarea, summary, a, \[tabindex\]\):focus-visible \{\s*outline: 3px solid var\(--focus-ring\);\s*outline-offset: 2px;\s*\}/);
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.ok(app.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>'));
+  assert.ok(app.includes('<h1 className="page-title" tabIndex={-1}>{i18n.t("sync.title")}</h1>'));
+});
+
+test("wizard target-type hint moved out of the narrow type column into a full-width row", async () => {
+  const wizard = await source("AliasWizard");
+  const typeStart = wizard.indexOf('<label className="field-label" htmlFor="alias-target-type">');
+  const targetStart = wizard.indexOf('<div className="field field-full">', typeStart);
+  assert.ok(typeStart > 0 && targetStart > typeStart);
+  const typeBlock = wizard.slice(typeStart, targetStart);
+  assert.equal(typeBlock.includes('id="alias-target-type-hint"'), false,
+    "the long hint must not live inside the target-type grid column");
+  assert.ok(typeBlock.includes('aria-describedby={fieldErrors.target_type ? "alias-target-type-error alias-target-type-hint" : "alias-target-type-hint"}'));
+  const hint = '<p className="hint field-full" id="alias-target-type-hint" title={targetTypeHint}>{targetTypeHint}</p>';
+  const hintIndex = wizard.indexOf(hint);
+  const targetClose = wizard.indexOf('<span className="hint" data-testid="argv-preview">');
+  assert.ok(hintIndex > targetStart && targetClose > targetStart && hintIndex > targetClose,
+    "the hint renders as its own full-width row after the target field");
+  assert.ok(wizard.includes('const targetTypeHint = targetTypeExplanation(language);'));
 });

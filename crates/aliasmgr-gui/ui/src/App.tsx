@@ -699,6 +699,9 @@ export function App() {
             </div>
             <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel /></div>
             <div hidden={page !== "settings"} data-page="settings">
+              <div className="page-header">
+                <h1 id="settings-title" className="page-title" tabIndex={-1}>{i18n.t("settings.title")}</h1>
+              </div>
               <nav className="page-section-nav" aria-label={i18n.t("settings.navAria")}>
                 {SETTINGS_SECTIONS.map((section) => (
                   <a
