@@ -79,7 +79,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
 
   return (
     <section className="panel danger-zone" aria-labelledby="uninstall-title">
-      <h2 id="uninstall-title">{t("uninstall.title")}</h2>
+      <h2 id="uninstall-title" tabIndex={-1}>{t("uninstall.title")}</h2>
       <p className="hint">{t("uninstall.hint")}</p>
 
       <fieldset className="field-group">

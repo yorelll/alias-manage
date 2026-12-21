@@ -223,7 +223,7 @@ export function SettingsPanel({
   if (!draft) {
     return (
       <section className="panel">
-        <h1 className="page-title" tabIndex={-1}>{t("settings.title")}</h1>
+        <h1 id="settings-title" className="page-title" tabIndex={-1}>{t("settings.title")}</h1>
         <p>{error ? t("settings.loadError", { error }) : t("common.loading")}</p>
       </section>
     );

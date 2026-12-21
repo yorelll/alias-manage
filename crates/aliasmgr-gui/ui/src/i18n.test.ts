@@ -300,6 +300,10 @@ test("tier C copy is translated, action-oriented, and free of icon glyphs", () =
     "wizard.renderPreview",
     "import.chooseFile",
     "import.noFile",
+    "settings.navAria",
+    "settings.navGeneral",
+    "settings.navShell",
+    "settings.navUninstall",
   ] as const) {
     const enValue = t("en", key);
     const zhValue = t("zh", key);

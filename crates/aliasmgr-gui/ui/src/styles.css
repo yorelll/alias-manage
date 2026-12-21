@@ -239,6 +239,7 @@ button:disabled,
   .alias-table tbody tr.alias-row-pending-delete:hover { background: var(--surface-pending-delete); }
   .alias-table tbody tr.alias-details-row:hover { background: var(--surface-subtle); }
   .finding summary:hover { background: var(--surface-subtle); }
+  .page-section-nav a:hover { color: var(--info-strong); background: var(--surface-chip); }
 }
 
 /* Reduced motion keeps colour feedback but drops movement. */
@@ -411,6 +412,10 @@ input[readonly] { color: var(--text-subtle); background: var(--surface-chip); cu
 
 /* Settings */
 .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-3-5) var(--space-4-5); margin-top: var(--space-3); }
+.page-section-nav { position: sticky; top: var(--space-2); z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1-5); width: fit-content; max-width: 100%; margin-bottom: var(--space-2); padding: var(--space-1-5); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); }
+.page-section-nav a { padding: var(--space-1) var(--space-2-5); border-radius: var(--radius-xs); color: var(--text-subtle); font-size: var(--font-sm); font-weight: 600; text-decoration: none; }
+.page-section-nav a:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+#settings-title, #shell-settings-title, #uninstall-title { scroll-margin-top: 64px; }
 
 /* Uninstall */
 .danger-zone { border: 1px solid var(--danger-border-soft); background: var(--surface-danger-subtle); }

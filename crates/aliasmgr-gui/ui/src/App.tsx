@@ -48,6 +48,12 @@ export { NAV_ITEMS, statusSummaryText };
 export { tauriInvoke, setTauriInvoke } from "./lib";
 
 const SEARCH_LIMIT = 200;
+/** In-page anchors for the long Settings page; order matches panel mount order. */
+const SETTINGS_SECTIONS = [
+  { id: "settings-title", labelKey: "settings.navGeneral" },
+  { id: "shell-settings-title", labelKey: "settings.navShell" },
+  { id: "uninstall-title", labelKey: "settings.navUninstall" },
+] as const;
 /** Stable empty identity so status-sharing effects do not refetch every render. */
 const EMPTY_SHELL_STATUSES: ShellStatus[] = [];
 /** Grace period before "Confirm delete" can fire, so a double-click cannot delete. */
@@ -106,6 +112,14 @@ export function StatusDrawer({ status, error }: StatusDrawerProps) {
       )}
     </div>
   );
+}
+
+/** Scroll a Settings section into view and move focus to its heading. */
+function revealSettingsSection(id: string) {
+  const heading = document.getElementById(id);
+  if (!heading) return;
+  heading.scrollIntoView?.({ block: "start" });
+  if (heading instanceof HTMLElement) heading.focus({ preventScroll: true });
 }
 
 type WizardState = { mode: "create" } | { mode: "edit"; alias: AliasDto };
@@ -680,6 +694,20 @@ export function App() {
             </div>
             <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel /></div>
             <div hidden={page !== "settings"} data-page="settings">
+              <nav className="page-section-nav" aria-label={i18n.t("settings.navAria")}>
+                {SETTINGS_SECTIONS.map((section) => (
+                  <a
+                    key={section.id}
+                    href={`#${section.id}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      revealSettingsSection(section.id);
+                    }}
+                  >
+                    {i18n.t(section.labelKey)}
+                  </a>
+                ))}
+              </nav>
               <SettingsPanel
                 focusShellsToken={shellPanelToken}
                 onShellsChanged={refreshShellState}

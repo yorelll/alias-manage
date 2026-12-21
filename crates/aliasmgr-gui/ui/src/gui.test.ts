@@ -2192,3 +2192,38 @@ test("C4: ImportPanel styles a visible picker button around the real file input"
   assert.match(disabled, /cursor:\s*not-allowed;/);
   assert.match(disabled, /background:\s*var\(--disabled-bg\);/);
 });
+test("C11: Settings page exposes sticky in-page section links without remounting panels", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    "const SETTINGS_SECTIONS = [",
+    "revealSettingsSection",
+    "scrollIntoView?.({ block: \"start\" })",
+    "focus({ preventScroll: true })",
+    'className="page-section-nav"',
+    'aria-label={i18n.t("settings.navAria")}',
+    "event.preventDefault()",
+    '{ id: "settings-title", labelKey: "settings.navGeneral" }',
+    '{ id: "shell-settings-title", labelKey: "settings.navShell" }',
+    '{ id: "uninstall-title", labelKey: "settings.navUninstall" }',
+  ]) {
+    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
+  }
+  const navStart = app.indexOf('className="page-section-nav"');
+  const settingsStart = app.indexOf("<SettingsPanel", navStart);
+  const uninstallStart = app.indexOf("<UninstallPanel", settingsStart);
+  assert.ok(navStart > 0 && settingsStart > navStart && uninstallStart > settingsStart,
+    "the section nav precedes the same un-reordered Settings panels");
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>'));
+  const shellPanel = await source("ShellSettingsPanel");
+  assert.ok(shellPanel.includes('<h2 id="shell-settings-title"'));
+  assert.ok(shellPanel.includes("tabIndex={-1}"));
+  const uninstall = await source("UninstallPanel");
+  assert.ok(uninstall.includes('<h2 id="uninstall-title" tabIndex={-1}>'));
+  const css = await stylesText();
+  const nav = ruleBody(css, ".page-section-nav {");
+  assert.match(nav, /position:\s*sticky;/);
+  assert.match(nav, /background:\s*var\(--surface-raised\);/);
+  assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: 64px; \}/);
+  assert.match(ruleBody(css, ".page-section-nav a {"), /text-decoration:\s*none;/);
+});
