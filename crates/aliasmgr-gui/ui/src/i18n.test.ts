@@ -304,6 +304,7 @@ test("tier C copy is translated, action-oriented, and free of icon glyphs", () =
     "settings.navGeneral",
     "settings.navShell",
     "settings.navUninstall",
+    "settings.discardConfirmKeep",
   ] as const) {
     const enValue = t("en", key);
     const zhValue = t("zh", key);

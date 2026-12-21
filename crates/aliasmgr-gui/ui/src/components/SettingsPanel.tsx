@@ -54,16 +54,18 @@ export function SettingsPanel({
   const [exampleError, setExampleError] = useState<string | null>(null);
   const [pendingDiscard, setPendingDiscard] = useState<"cancel" | "reload" | null>(null);
   const discardConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const keepEditingRef = useRef<HTMLButtonElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const reloadButtonRef = useRef<HTMLButtonElement | null>(null);
   const returnFocusRef = useRef<"cancel" | "reload" | null>(null);
   const exampleCommand = configDirExampleCommand(platform);
 
-  // Opening the discard confirmation moves focus into it; closing returns it
-  // to the trigger that opened it (or the main Cancel after discarding).
+  // Opening the discard confirmation focuses the safe "Keep editing" action;
+  // closing returns focus to the trigger that opened it (or the main Cancel
+  // after discarding).
   useEffect(() => {
     if (pendingDiscard) {
-      discardConfirmRef.current?.focus();
+      keepEditingRef.current?.focus();
       return;
     }
     const target = returnFocusRef.current;
@@ -167,6 +169,9 @@ export function SettingsPanel({
   const confirmDiscard = () => {
     const target = pendingDiscard;
     if (target === "reload") {
+      // Land on the reload trigger as soon as the confirmation closes so a slow
+      // config reload never leaves focus on <body> in between.
+      returnFocusRef.current = "reload";
       setPendingDiscard(null);
       void load().then(() => {
         // Slow reloads must not pull focus away if the user moved on.
@@ -328,7 +333,9 @@ export function SettingsPanel({
         <div className="discard-confirm" data-testid="settings-discard-confirm">
           <p className="hint warning" role="alert">{t("settings.discardConfirm")}</p>
           <div className="form-actions">
-            <button type="button" onClick={dismissDiscard} disabled={busy}>{t("common.cancel")}</button>
+            <button type="button" ref={keepEditingRef} onClick={dismissDiscard} disabled={busy}>
+              {t("settings.discardConfirmKeep")}
+            </button>
             <button type="button" ref={discardConfirmRef} className="btn-danger" onClick={confirmDiscard} disabled={busy}>
               {t("settings.discardConfirmAction")}
             </button>

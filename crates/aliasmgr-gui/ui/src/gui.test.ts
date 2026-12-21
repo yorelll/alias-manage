@@ -1669,11 +1669,12 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
   const settings = await source("SettingsPanel");
   for (const fragment of [
     "const discardConfirmRef = useRef<HTMLButtonElement | null>(null);",
+    "const keepEditingRef = useRef<HTMLButtonElement | null>(null);",
     "const cancelButtonRef = useRef<HTMLButtonElement | null>(null);",
     "const reloadButtonRef = useRef<HTMLButtonElement | null>(null);",
     "const returnFocusRef = useRef<\"cancel\" | \"reload\" | null>(null);",
     "if (pendingDiscard) {",
-    "discardConfirmRef.current?.focus();",
+    "keepEditingRef.current?.focus();",
     "if (target === \"cancel\") cancelButtonRef.current?.focus();",
     "else if (target === \"reload\") reloadButtonRef.current?.focus();",
     "const dismissDiscard = () => {",
@@ -1684,10 +1685,19 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
     "const focusWasLost = !active || active === document.body || !active.isConnected;",
     "if (focusWasLost) reloadButtonRef.current?.focus();",
     "returnFocusRef.current = \"cancel\";",
+    "returnFocusRef.current = \"reload\";",
   ]) {
     assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
   }
   assert.match(settings, /ref=\{discardConfirmRef\} className="btn-danger" onClick=\{confirmDiscard\}/);
+  assert.equal(settings.includes("discardConfirmRef.current?.focus();"), false,
+    "opening the destructive confirmation must not focus the destructive action");
+  assert.match(settings, /ref=\{keepEditingRef\} onClick=\{dismissDiscard\} disabled=\{busy\}>\s*\{t\("settings\.discardConfirmKeep"\)\}/);
+  const dismissStart = settings.indexOf("onClick={dismissDiscard}");
+  const dismissButton = settings.slice(settings.lastIndexOf("<button", dismissStart), settings.indexOf("</button>", dismissStart));
+  assert.ok(dismissButton.includes('t("settings.discardConfirmKeep")'),
+    "the confirmation close action uses its own label, not a second Cancel");
+  assert.equal(dismissButton.includes('t("common.cancel")'), false);
 });
 
 test("A9: alias page errors use the shared error style and the tag input commits on blur", async () => {
@@ -1734,6 +1744,7 @@ test("A9: settings reload and cancel ask before discarding an unsaved draft", as
     "requestReload",
     "confirmDiscard",
     't("settings.discardConfirm")',
+    't("settings.discardConfirmKeep")',
     't("settings.discardConfirmAction")',
     'data-testid="settings-discard-confirm"',
     "onClick={requestCancel}",
