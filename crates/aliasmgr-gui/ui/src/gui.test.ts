@@ -1375,8 +1375,9 @@ test("A3: table buttons, status and tags stay on one line without widening the t
   assert.match(ruleBody(css, ".status-text {"), /white-space:\s*nowrap;/);
   assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /white-space:\s*nowrap;/);
   assert.match(css, /\.alias-table button, \.alias-actions button, \.btn-details \{ white-space: nowrap; \}/);
-  assert.match(css, /\.alias-actions button \{ padding: 4px 6px; min-height: 28px; font-size: 14px; \}/,
-    "compact action buttons keep the confirm state from widening the table");
+  assert.match(css, /\.alias-actions button \{ min-width: 56px; padding: 4px 6px; min-height: 28px; font-size: 14px; \}/,
+    "action buttons never fit three or two-in-one-row differently between locales",
+  );
   assert.match(css, /\.alias-table \.cell-name, \.alias-table \.cell-target, \.alias-table \.cell-description \{ overflow-wrap: anywhere; \}/,
     "long-text cells must beat the table-wide overflow-wrap: normal rule");
   assert.equal(css.includes(".cell-target, .cell-description { overflow-wrap: anywhere; }"), false,
@@ -1599,7 +1600,8 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
     "onClick={dismissDiscard}",
     "ref={cancelButtonRef} onClick={requestCancel}",
     "ref={reloadButtonRef} onClick={requestReload}",
-    "void load().then(() => reloadButtonRef.current?.focus());",
+    "const focusWasLost = !active || active === document.body || !active.isConnected;",
+    "if (focusWasLost) reloadButtonRef.current?.focus();",
     "returnFocusRef.current = \"cancel\";",
   ]) {
     assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);

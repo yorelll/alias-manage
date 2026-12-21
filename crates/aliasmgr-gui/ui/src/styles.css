@@ -158,7 +158,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; }
 .alias-table { min-width: 940px; }
 .alias-table th, .alias-table td { overflow-wrap: normal; }
 .alias-table button, .alias-actions button, .btn-details { white-space: nowrap; }
-.alias-actions button { padding: 4px 6px; min-height: 28px; font-size: 14px; }
+.alias-actions button { min-width: 56px; padding: 4px 6px; min-height: 28px; font-size: 14px; }
 .cell-name { font-weight: 600; }
 .cell-target-type { white-space: normal; }
 .cell-target, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }

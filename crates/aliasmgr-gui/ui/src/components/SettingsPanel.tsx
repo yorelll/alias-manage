@@ -168,7 +168,12 @@ export function SettingsPanel({
     const target = pendingDiscard;
     if (target === "reload") {
       setPendingDiscard(null);
-      void load().then(() => reloadButtonRef.current?.focus());
+      void load().then(() => {
+        // Slow reloads must not pull focus away if the user moved on.
+        const active = document.activeElement;
+        const focusWasLost = !active || active === document.body || !active.isConnected;
+        if (focusWasLost) reloadButtonRef.current?.focus();
+      });
       return;
     }
     if (target === "cancel") {
