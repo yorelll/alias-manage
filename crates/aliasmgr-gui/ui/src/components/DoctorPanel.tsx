@@ -39,6 +39,7 @@ export function DoctorPanel() {
   const [overridesLoading, setOverridesLoading] = useState(false);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -49,6 +50,7 @@ export function DoctorPanel() {
   useEffect(() => {
     setCopyNotice(null);
     setCopyError(null);
+    setCopiedKey(null);
     setActionNotice(null);
     setActionError(null);
   }, [language]);
@@ -80,8 +82,10 @@ export function DoctorPanel() {
     return () => { cancelled = true; };
   }, [reloadToken]);
 
-  const copy = useCallback(async (text: string, label: string) => {
+  const copy = useCallback(async (text: string, label: string, key: string) => {
     setCopyError(null);
+    setCopyNotice(null);
+    setCopiedKey(key);
     try {
       await navigator.clipboard.writeText(text);
       setCopyNotice(t("doctor.copied", { label }));
@@ -178,11 +182,18 @@ export function DoctorPanel() {
 
   const counts = severityCounts(findings);
   const severities = orderedSeverities(counts);
+  // Copy feedback renders next to the button that produced it.
+  const copyFeedback = (key: string) => (
+    <>
+      {copiedKey === key && copyError && <span className="form-error" role="alert">{copyError}</span>}
+      {copiedKey === key && copyNotice && <span className="hint" role="status">{copyNotice}</span>}
+    </>
+  );
 
   return (
     <section className="panel">
       <div className="panel-header">
-        <h1>{t("doctor.title")}</h1>
+        <h1 className="page-title" tabIndex={-1}>{t("doctor.title")}</h1>
         <button type="button" onClick={() => setReloadToken((value) => value + 1)} disabled={loading}>
           {loading ? t("doctor.scanning") : t("doctor.rescan")}
         </button>
@@ -226,9 +237,12 @@ export function DoctorPanel() {
                 {text.action && (
                   <div className="finding-action">
                     <p><strong>{t("doctor.suggestedAction")}</strong> {text.action}</p>
-                    <button type="button" onClick={() => void copy(text.action ?? "", t("doctor.labelSuggestion"))}>
-                      {t("doctor.copySuggestion")}
-                    </button>
+                    <span className="copy-feedback">
+                      <button type="button" onClick={() => void copy(text.action ?? "", t("doctor.labelSuggestion"), `suggestion-${index}`)}>
+                        {t("doctor.copySuggestion")}
+                      </button>
+                      {copyFeedback(`suggestion-${index}`)}
+                    </span>
                   </div>
                 )}
                 {action && (
@@ -281,18 +295,18 @@ export function DoctorPanel() {
                     })}
                   </p>
                   <pre className="code-block">{metadata}</pre>
-                  <button type="button" onClick={() => void copy(metadata, t("doctor.labelOverrideMetadata"))}>
-                    {t("doctor.copyMetadata")}
-                  </button>
+                  <div className="copy-feedback">
+                    <button type="button" onClick={() => void copy(metadata, t("doctor.labelOverrideMetadata"), `override-${index}`)}>
+                      {t("doctor.copyMetadata")}
+                    </button>
+                    {copyFeedback(`override-${index}`)}
+                  </div>
                 </li>
               );
             })}
           </ul>
         )}
       </section>
-
-      {copyError && <p className="form-error" role="alert">{copyError}</p>}
-      {copyNotice && <p className="hint" role="status">{copyNotice}</p>}
     </section>
   );
 }

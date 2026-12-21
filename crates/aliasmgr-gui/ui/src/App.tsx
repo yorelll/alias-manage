@@ -249,7 +249,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
   return (
     <div data-testid="aliases-page" tabIndex={-1}>
       <div className="page-header">
-        <h1 className="page-title">{t("aliases.title")}</h1>
+        <h1 className="page-title" tabIndex={-1}>{t("aliases.title")}</h1>
         <div className="page-actions">
           {onOpenImport && (
             <button type="button" className="btn-secondary" onClick={onOpenImport}>{t("aliases.import")}</button>
@@ -257,7 +257,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
           <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setWizard({ mode: "create" }); }}>{t("aliases.add")}</button>
         </div>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
       {syncNotice && syncNotice.tone !== "none" && (
         <div
           className={`auto-sync-notice auto-sync-${syncNotice.tone}`}
@@ -363,7 +363,9 @@ export function App() {
   const [ignoredShellWarnings, setIgnoredShellWarnings] = useState<string[]>([]);
   const [shellPanelToken, setShellPanelToken] = useState(0);
   const syncPageRef = useRef<HTMLDivElement | null>(null);
+  const pageAreaRef = useRef<HTMLElement | null>(null);
   const focusSyncAfterNavigation = useRef(false);
+  const focusPageHeading = useRef(false);
 
   const invalidateAliasData = () => setDataVersion((value) => nextDataVersion(value));
 
@@ -490,10 +492,17 @@ export function App() {
   useEffect(() => {
     if (page === "sync" && focusSyncAfterNavigation.current) {
       focusSyncAfterNavigation.current = false;
+      focusPageHeading.current = false;
       const fileInput = document.getElementById("import-file-input") as HTMLInputElement | null;
       if (fileInput && !fileInput.disabled) fileInput.focus();
       else syncPageRef.current?.focus();
+      return;
     }
+    if (!focusPageHeading.current) return;
+    focusPageHeading.current = false;
+    // Sidebar navigation moves focus to the new page's heading.
+    const heading = pageAreaRef.current?.querySelector<HTMLElement>(`[data-page="${page}"] h1`);
+    heading?.focus();
   }, [page]);
 
   useEffect(() => {
@@ -531,7 +540,7 @@ export function App() {
         <nav className="sidebar" aria-label={i18n.t("nav.aria")}>
           <span className="sidebar-title">{i18n.t("app.title")}</span>
           <ul className="sidebar-nav">
-            {NAV_ITEMS.map(({ id, labelKey }) => <li key={id}><button className={`sidebar-nav-item${page === id ? " active" : ""}`} onClick={() => setPage(id)} aria-current={page === id ? "page" : undefined}>{i18n.t(labelKey)}</button></li>)}
+            {NAV_ITEMS.map(({ id, labelKey }) => <li key={id}><button className={`sidebar-nav-item${page === id ? " active" : ""}`} onClick={() => { focusPageHeading.current = true; setPage(id); }} aria-current={page === id ? "page" : undefined}>{i18n.t(labelKey)}</button></li>)}
           </ul>
         </nav>
         <div className="main-content">
@@ -543,15 +552,17 @@ export function App() {
             </div>
           )}
           {showShellWizard && (
-            <ShellSetupWizard
-              statuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
-              loading={shellStateLoading}
-              error={shellStateError}
-              firstRun
-              onRescan={() => void loadShellState()}
-              onClose={() => { setShowShellWizard(false); void loadShellState(); }}
-              onApplied={() => void loadShellState()}
-            />
+            <div className="shell-startup-banners" data-testid="shell-setup-banner">
+              <ShellSetupWizard
+                statuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
+                loading={shellStateLoading}
+                error={shellStateError}
+                firstRun
+                onRescan={() => void loadShellState()}
+                onClose={() => { setShowShellWizard(false); void loadShellState(); }}
+                onApplied={() => void loadShellState()}
+              />
+            </div>
           )}
           {!showShellWizard && shellState && (
             <ShellStartupBanner
@@ -569,19 +580,24 @@ export function App() {
                   <strong>{i18n.t("shellSetup.startupErrorTitle")}</strong>
                   <p className="hint">{i18n.t("shellSetup.wizardFailed", { error: shellStateError })}</p>
                 </div>
-                <button type="button" onClick={() => void loadShellState()}>
+                <button type="button" className="btn-secondary" onClick={() => void loadShellState()}>
                   {i18n.t("shellSetup.retry")}
                 </button>
               </div>
             </div>
           )}
-          <div className="page-area">
+          <main className="page-area" ref={pageAreaRef}>
             {/* Pages stay mounted so drafts survive navigation; inactive pages
                 are hidden from layout, the accessibility tree, and tab order. */}
-            <div hidden={page !== "aliases"}><AliasesPage refreshToken={dataVersion} onOpenImport={openImportPage} onOpenShellSetup={openShellSetup} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} /></div>
-            <div hidden={page !== "sync"} ref={syncPageRef} tabIndex={-1}><ImportPanel onImported={invalidateAliasData} /><GeneratedFilePanel /></div>
-            <div hidden={page !== "doctor"}><DoctorPanel /></div>
-            <div hidden={page !== "settings"}>
+            <div hidden={page !== "aliases"} data-page="aliases"><AliasesPage refreshToken={dataVersion} onOpenImport={openImportPage} onOpenShellSetup={openShellSetup} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} /></div>
+            <div hidden={page !== "sync"} data-page="sync" ref={syncPageRef} tabIndex={-1}>
+              <div className="page-header">
+                <h1 className="page-title" tabIndex={-1}>{i18n.t("sync.title")}</h1>
+              </div>
+              <ImportPanel onImported={invalidateAliasData} /><GeneratedFilePanel />
+            </div>
+            <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel /></div>
+            <div hidden={page !== "settings"} data-page="settings">
               <SettingsPanel
                 focusShellsToken={shellPanelToken}
                 onShellsChanged={refreshShellState}
@@ -594,7 +610,7 @@ export function App() {
               />
               <UninstallPanel onUninstalled={invalidateAliasData} />
             </div>
-          </div>
+          </main>
           <StatusDrawer status={status} error={statusError} />
         </div>
       </div>

@@ -26,6 +26,7 @@ export function GeneratedFilePanel() {
   const [reload, setReload] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [busy, setBusy] = useState<RunKind | null>(null);
   const [syncRun, setSyncRun] = useState<SyncRun | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -36,6 +37,7 @@ export function GeneratedFilePanel() {
   // stale message cannot survive a switch.
   useEffect(() => {
     setCopied(null);
+    setCopiedKey(null);
     setError(null);
     setSyncMessage(null);
     setSyncError(null);
@@ -48,6 +50,7 @@ export function GeneratedFilePanel() {
     setReload("");
     setError(null);
     setCopied(null);
+    setCopiedKey(null);
     setBusy(null);
   };
 
@@ -56,6 +59,7 @@ export function GeneratedFilePanel() {
     setBusy(command);
     setError(null);
     setCopied(null);
+    setCopiedKey(null);
     try {
       const result = String(await tauriInvoke(command, { shell }));
       if (requestToken.current !== token) return;
@@ -79,6 +83,7 @@ export function GeneratedFilePanel() {
     setSyncError(null);
     setSyncMessage(null);
     setCopied(null);
+    setCopiedKey(null);
     try {
       const result = normalizeSyncRun(await tauriInvoke("sync_aliases", syncAliasesArgs()));
       setSyncRun(result);
@@ -100,8 +105,10 @@ export function GeneratedFilePanel() {
     }
   };
 
-  const copy = async (text: string, label: string) => {
+  const copy = async (text: string, label: string, key: string) => {
     setError(null);
+    setCopied(null);
+    setCopiedKey(key);
     try {
       await copyToClipboard(text, language);
       setCopied(t("generated.copied", { label }));
@@ -110,6 +117,9 @@ export function GeneratedFilePanel() {
       setError(String(reason));
     }
   };
+  const copyFeedback = (key: string) => (
+    copied && copiedKey === key ? <span className="hint" role="status">{copied}</span> : null
+  );
 
   return (
     <section className="panel" aria-labelledby="generated-title">
@@ -178,12 +188,15 @@ export function GeneratedFilePanel() {
                     <p className="reload-command-label">{reloadCommandLabel(result.shell, language)}</p>
                     <pre className="code-block" title={reloadHover(language)}>{result.reload_command}</pre>
                     <p className="hint">{reloadCommandExplanation(result.shell, language)}</p>
-                    <button
-                      type="button"
-                      onClick={() => void copy(result.reload_command, reloadCommandLabel(result.shell, language))}
-                    >
-                      {t("common.copy")}
-                    </button>
+                    <span className="copy-feedback">
+                      <button
+                        type="button"
+                        onClick={() => void copy(result.reload_command, reloadCommandLabel(result.shell, language), `shell-${result.shell}`)}
+                      >
+                        {t("common.copy")}
+                      </button>
+                      {copyFeedback(`shell-${result.shell}`)}
+                    </span>
                   </>
                 )}
                 {!result.loader_installed && (
@@ -205,7 +218,10 @@ export function GeneratedFilePanel() {
         <div className="preview-snippet">
           <div className="preview-header">
             <h3>{t("generated.previewTitle")}</h3>
-            <button type="button" onClick={() => void copy(preview, t("generated.previewTitle"))}>{t("common.copy")}</button>
+            <span className="copy-feedback">
+              <button type="button" onClick={() => void copy(preview, t("generated.previewTitle"), "preview")}>{t("common.copy")}</button>
+              {copyFeedback("preview")}
+            </span>
           </div>
           <pre className="code-block">{preview}</pre>
         </div>
@@ -215,15 +231,16 @@ export function GeneratedFilePanel() {
         <div className="preview-snippet">
           <div className="preview-header">
             <h3>{t("generated.reloadTitle")}</h3>
-            <button type="button" onClick={() => void copy(reload, reloadCommandLabel(shell, language))}>{t("common.copy")}</button>
+            <span className="copy-feedback">
+              <button type="button" onClick={() => void copy(reload, reloadCommandLabel(shell, language), "reload")}>{t("common.copy")}</button>
+              {copyFeedback("reload")}
+            </span>
           </div>
           <p className="reload-command-label">{reloadCommandLabel(shell, language)}</p>
           <pre className="code-block" title={reloadHover(language)}>{reload}</pre>
           <p className="hint">{reloadCommandExplanation(shell, language)}</p>
         </div>
       )}
-
-      {copied && <p className="hint" role="status">{copied}</p>}
     </section>
   );
 }

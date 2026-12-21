@@ -186,9 +186,28 @@ export function AliasWizard({
   const targetTypeHint = targetTypeExplanation(language);
   const executableWarning = targetExecutableWarning(draft, language);
   const argvPreview = aliasArgvPreview(draft, t("wizard.argvUserArgs"));
+  // Announce only a short preview result; the generated code itself is not a
+  // live region, so screen readers are not forced to read whole snippets.
+  const previewStatus = previewing
+    ? t("wizard.rendering")
+    : previewError
+      ? ""
+      : previews
+        ? (previews.length === 0 ? t("wizard.noPreview") : t("wizard.previewReady", { count: previews.length }))
+        : "";
 
   return (
-    <section className="alias-wizard" aria-labelledby="alias-wizard-title" data-testid="alias-wizard">
+    <section
+      className="alias-wizard"
+      aria-labelledby="alias-wizard-title"
+      data-testid="alias-wizard"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !saving && !event.defaultPrevented) {
+          event.preventDefault();
+          onCancel();
+        }
+      }}
+    >
       <h2 id="alias-wizard-title">{initial ? t("wizard.editTitle", { name: initial.name }) : t("wizard.addTitle")}</h2>
 
       {error && <p className="form-error" role="alert">{t("wizard.unableToSave", { error })}</p>}
@@ -218,9 +237,14 @@ export function AliasWizard({
           />
         </label>
 
-        <label className="field">
-          <span title={targetTypeHint}>{t("wizard.targetType")}</span>
-          <select value={draft.target_type} onChange={(event) => update({ target_type: event.target.value })}>
+        <div className="field">
+          <label className="field-label" htmlFor="alias-target-type">{t("wizard.targetType")}</label>
+          <select
+            id="alias-target-type"
+            value={draft.target_type}
+            aria-describedby="alias-target-type-hint"
+            onChange={(event) => update({ target_type: event.target.value })}
+          >
             {TARGET_TYPES.map((option) => <option key={option.value} value={option.value}>{targetTypeLabel(option.value, language)}</option>)}
           </select>
           {!TARGET_TYPES.some((option) => option.value === draft.target_type) && (
@@ -228,12 +252,13 @@ export function AliasWizard({
               {t("wizard.unsupportedType", { type: targetTypeLabel(draft.target_type, language) })}
             </span>
           )}
-          <span className="hint" title={targetTypeHint}>{targetTypeHint}</span>
-        </label>
+          <span className="hint" id="alias-target-type-hint" title={targetTypeHint}>{targetTypeHint}</span>
+        </div>
 
-        <label className="field field-full">
-          <span>{t("wizard.targetLabel")}</span>
+        <div className="field field-full">
+          <label className="field-label" htmlFor="alias-target">{t("wizard.targetLabel")}</label>
           <input
+            id="alias-target"
             value={draft.executable}
             onChange={(event) => update({ executable: event.target.value })}
             placeholder={t("wizard.targetPlaceholder")}
@@ -249,7 +274,7 @@ export function AliasWizard({
           <span className="hint" data-testid="argv-preview">
             {t("wizard.argvPreview")}: <code>{JSON.stringify(argvPreview)}</code>
           </span>
-        </label>
+        </div>
 
         <label className="field field-full">
           <span>{t("wizard.description")}</span>
@@ -334,6 +359,7 @@ export function AliasWizard({
                     <code className="restriction-path">{path}</code>
                     <button
                       type="button"
+                      aria-label={t("wizard.removeRestrictionPathAria", { index: index + 1 })}
                       onClick={() => setRestriction({
                         ...restriction,
                         paths: restriction.paths.filter((_, position) => position !== index),
@@ -414,6 +440,7 @@ export function AliasWizard({
                   />
                   <button
                     type="button"
+                    aria-label={t("wizard.removeFixedArgumentAria", { index: index + 1 })}
                     onClick={() => update({ fixed_args: draft.fixed_args.filter((_, position) => position !== index) })}
                   >
                     {t("common.remove")}
@@ -458,6 +485,7 @@ export function AliasWizard({
                   />
                   <button
                     type="button"
+                    aria-label={t("wizard.removeEnvAria", { index: index + 1 })}
                     onClick={() => updateEnvRows(envRows.filter((_, position) => position !== index))}
                   >
                     {t("common.remove")}
@@ -472,13 +500,14 @@ export function AliasWizard({
         </div>
       )}
 
-      <div className="preview-block" aria-live="polite">
+      <div className="preview-block">
         <div className="preview-header">
           <h3>{t("wizard.preview")}</h3>
           <button type="button" onClick={runPreview} disabled={previewing}>
             {previewing ? t("wizard.rendering") : t("wizard.preview")}
           </button>
         </div>
+        <p className="visually-hidden" role="status" data-testid="wizard-preview-status">{previewStatus}</p>
         <p className="hint">{t("wizard.previewHint")}</p>
         {previewError && <p className="form-error" role="alert">{t("wizard.previewFailed", { error: previewError })}</p>}
         {previews && previews.length === 0 && <p className="hint">{t("wizard.noPreview")}</p>}

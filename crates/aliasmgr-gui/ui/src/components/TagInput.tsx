@@ -18,6 +18,10 @@ export function TagInput({ tags, suggestions, onChange, label, id }: TagInputPro
   const listId = `${inputId}-suggestions`;
   const [value, setValue] = useState("");
   const add = () => {
+    if (!value.trim()) {
+      setValue("");
+      return;
+    }
     const next = normalizeTags([...tags, value]);
     setValue("");
     onChange(next);
@@ -45,6 +49,7 @@ export function TagInput({ tags, suggestions, onChange, label, id }: TagInputPro
         placeholder={t("wizard.tagPlaceholder")}
         autoComplete="off"
         onChange={(event) => setValue(event.target.value)}
+        onBlur={add}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === ",") {
             event.preventDefault();

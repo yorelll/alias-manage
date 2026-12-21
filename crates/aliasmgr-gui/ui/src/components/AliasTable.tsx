@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { AliasDto } from "../lib";
 import { pathModeLabel, pathOriginLabel, restrictionModeLabel, shellLabel, targetTypeLabel } from "../lib";
 import { useI18n } from "../language";
@@ -20,6 +20,41 @@ function environmentEntries(alias: AliasDto): Array<[string, string]> {
 export function AliasTable({ aliases, onEdit, onToggle, onDelete, onCancelDelete, pendingDeleteId, confirmDeleteDisabled }: AliasTableProps) {
   const { language, t } = useI18n();
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const pendingConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const deleteButtons = useRef(new Map<string, HTMLButtonElement>());
+  const returnFocusId = useRef<string | null>(null);
+
+  // Entering the confirm state moves keyboard focus onto the confirm button
+  // (kept focusable with aria-disabled while the arm delay runs).
+  useEffect(() => {
+    if (!pendingDeleteId) return;
+    pendingConfirmRef.current?.focus();
+  }, [pendingDeleteId]);
+
+  // Escape cancels a pending delete; focus returns to that row's Delete button.
+  useEffect(() => {
+    if (!pendingDeleteId || !onCancelDelete) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        returnFocusId.current = pendingDeleteId;
+        onCancelDelete();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [pendingDeleteId, onCancelDelete]);
+
+  // Leaving the confirm state (Cancel or Escape) restores focus to the row.
+  useEffect(() => {
+    if (pendingDeleteId) return;
+    const id = returnFocusId.current;
+    returnFocusId.current = null;
+    if (!id) return;
+    const target = deleteButtons.current.get(id);
+    if (target?.isConnected) target.focus();
+  }, [pendingDeleteId]);
+
   const shellsText = (alias: AliasDto) => alias.shells.map((shell) => shellLabel(shell, language)).join(", ") || "—";
 
   return (
@@ -61,11 +96,11 @@ export function AliasTable({ aliases, onEdit, onToggle, onDelete, onCancelDelete
                   </td>
                   <td className="cell-name">{alias.name}</td>
                   <td className="cell-target">{alias.executable}</td>
-                  <td>{targetTypeLabel(alias.target_type, language)}</td>
-                  <td>{shellsText(alias)}</td>
+                  <td className="cell-target-type">{targetTypeLabel(alias.target_type, language)}</td>
+                  <td className="cell-shells">{shellsText(alias)}</td>
                   <td className="cell-description" title={alias.description}>{alias.description || "—"}</td>
-                  <td>{alias.tags.length > 0
-                    ? alias.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)
+                  <td className="cell-tags">{alias.tags.length > 0
+                    ? <span className="tag-chip-list">{alias.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</span>
                     : "—"}</td>
                   <td><span className={`status-text ${alias.enabled ? "is-enabled" : "is-disabled"}`}>{t(alias.enabled ? "table.enabled" : "table.disabled")}</span></td>
                   <td className="alias-actions">
@@ -77,11 +112,46 @@ export function AliasTable({ aliases, onEdit, onToggle, onDelete, onCancelDelete
                     {onEdit && <button type="button" onClick={() => onEdit(alias)} aria-label={t("table.editAria", { name: alias.name })}>{t("table.edit")}</button>}
                     {onDelete && (pending ? (
                       <>
-                        <button type="button" className="btn-danger" disabled={confirmDeleteDisabled} onClick={() => onDelete(alias)}>{t("table.confirmDelete")}</button>
-                        {onCancelDelete && <button type="button" onClick={onCancelDelete}>{t("common.cancel")}</button>}
+                        <button
+                          ref={(node) => { if (node && pending) pendingConfirmRef.current = node; }}
+                          type="button"
+                          className="btn-danger"
+                          aria-disabled={confirmDeleteDisabled}
+                          aria-describedby={confirmDeleteDisabled ? `delete-arming-${alias.id}` : undefined}
+                          onClick={() => { if (!confirmDeleteDisabled) onDelete(alias); }}
+                        >
+                          {confirmDeleteDisabled ? t("table.deleteArming") : t("table.confirmDelete")}
+                        </button>
+                        {onCancelDelete && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              returnFocusId.current = alias.id;
+                              onCancelDelete();
+                            }}
+                          >
+                            {t("common.cancel")}
+                          </button>
+                        )}
+                        {confirmDeleteDisabled && (
+                          <span id={`delete-arming-${alias.id}`} className="visually-hidden" role="status">
+                            {t("table.deleteArmingStatus")}
+                          </span>
+                        )}
                       </>
                     ) : (
-                      <button type="button" className="btn-danger" onClick={() => onDelete(alias)} aria-label={t("table.deleteAria", { name: alias.name })}>{t("table.delete")}</button>
+                      <button
+                        ref={(node) => {
+                          if (node) deleteButtons.current.set(alias.id, node);
+                          else deleteButtons.current.delete(alias.id);
+                        }}
+                        type="button"
+                        className="btn-danger"
+                        onClick={() => onDelete(alias)}
+                        aria-label={t("table.deleteAria", { name: alias.name })}
+                      >
+                        {t("table.delete")}
+                      </button>
                     ))}
                   </td>
                 </tr>

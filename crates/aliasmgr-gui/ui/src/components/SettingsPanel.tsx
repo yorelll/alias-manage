@@ -52,6 +52,7 @@ export function SettingsPanel({
   const [platform] = useState(() => detectPathPlatform());
   const [exampleCopied, setExampleCopied] = useState<string | null>(null);
   const [exampleError, setExampleError] = useState<string | null>(null);
+  const [pendingDiscard, setPendingDiscard] = useState<"cancel" | "reload" | null>(null);
   const exampleCommand = configDirExampleCommand(platform);
 
   // Localized copy notices must not survive a language switch.
@@ -63,6 +64,7 @@ export function SettingsPanel({
   const load = async () => {
     setError(null);
     setSaved(null);
+    setPendingDiscard(null);
     try {
       const value = normalizeSettings(await tauriInvoke("config_get"));
       setLoaded(value);
@@ -91,6 +93,7 @@ export function SettingsPanel({
   useEffect(() => {
     if (!externalSettings || !shouldAdoptExternalSettings(loaded, draft, busy)) return;
     const next = normalizeSettings(externalSettings);
+    setPendingDiscard(null);
     setLoaded({ ...next });
     setDraft({ ...next });
     setLanguage(next.language);
@@ -99,6 +102,7 @@ export function SettingsPanel({
   }, [externalRefreshToken]);
 
   const edit = (patch: Partial<Settings>) => {
+    setPendingDiscard(null);
     setDraft((value) => (value ? { ...value, ...patch } : value));
     setSaved(null);
     setError(null);
@@ -113,11 +117,36 @@ export function SettingsPanel({
   };
 
   const cancel = () => {
+    setPendingDiscard(null);
     if (!loaded) return;
     setDraft({ ...loaded });
     setLanguage(loaded.language);
     setError(null);
     setSaved(null);
+  };
+
+  // Cancel/Reload never silently throw away an unsaved draft: ask inline first.
+  const requestCancel = () => {
+    if (draftDirty) {
+      setPendingDiscard("cancel");
+      return;
+    }
+    cancel();
+  };
+
+  const requestReload = () => {
+    if (draftDirty) {
+      setPendingDiscard("reload");
+      return;
+    }
+    void load();
+  };
+
+  const confirmDiscard = () => {
+    const target = pendingDiscard;
+    setPendingDiscard(null);
+    if (target === "reload") void load();
+    else if (target === "cancel") cancel();
   };
 
   const copyExample = async () => {
@@ -133,6 +162,7 @@ export function SettingsPanel({
 
   const save = async () => {
     if (!draft || busy) return;
+    setPendingDiscard(null);
     const errors = settingsValidation(draft, language);
     if (errors.length > 0) {
       setSaved(null);
@@ -160,7 +190,7 @@ export function SettingsPanel({
   if (!draft) {
     return (
       <section className="panel">
-        <h1>{t("settings.title")}</h1>
+        <h1 className="page-title" tabIndex={-1}>{t("settings.title")}</h1>
         <p>{error ? t("settings.loadError", { error }) : t("common.loading")}</p>
       </section>
     );
@@ -168,7 +198,7 @@ export function SettingsPanel({
 
   return (
     <section className="panel" aria-labelledby="settings-title">
-      <h1 id="settings-title">{t("settings.title")}</h1>
+      <h1 id="settings-title" className="page-title" tabIndex={-1}>{t("settings.title")}</h1>
       <p className="hint">{t("settings.hint")}</p>
 
       <div className="settings-grid">
@@ -261,12 +291,23 @@ export function SettingsPanel({
       </div>
 
       {loaded && settingsDirty(loaded, draft) && <p className="hint" role="status">{t("settings.unsaved")}</p>}
+      {pendingDiscard && draftDirty && (
+        <div className="discard-confirm" data-testid="settings-discard-confirm">
+          <p className="hint warning" role="alert">{t("settings.discardConfirm")}</p>
+          <div className="form-actions">
+            <button type="button" onClick={() => setPendingDiscard(null)} disabled={busy}>{t("common.cancel")}</button>
+            <button type="button" className="btn-danger" onClick={confirmDiscard} disabled={busy}>
+              {t("settings.discardConfirmAction")}
+            </button>
+          </div>
+        </div>
+      )}
       {saved && <p role="status">{saved}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
 
       <div className="form-actions">
-        <button type="button" onClick={cancel} disabled={busy}>{t("common.cancel")}</button>
-        <button type="button" onClick={() => void load()} disabled={busy}>{t("settings.reload")}</button>
+        <button type="button" onClick={requestCancel} disabled={busy}>{t("common.cancel")}</button>
+        <button type="button" onClick={requestReload} disabled={busy}>{t("settings.reload")}</button>
         <button type="button" className="btn-primary" onClick={save} disabled={busy}>
           {busy ? t("common.saving") : t("settings.save")}
         </button>

@@ -166,7 +166,7 @@ export function ShellSetupWizard({
       data-testid="shell-setup-wizard"
     >
       <div className="panel-header">
-        <h1 id="shell-setup-title">
+        <h1 id="shell-setup-title" className="page-title">
           {firstRun ? t("shellSetup.firstRunTitle") : t("shellSetup.title")}
         </h1>
         <button type="button" onClick={onRescan} disabled={loading || busy !== null}>
