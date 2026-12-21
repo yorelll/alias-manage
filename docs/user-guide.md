@@ -1,0 +1,506 @@
+# Alias Manager 用户指南
+
+本文面向使用 Alias Manager 的最终用户，覆盖安装、首次 Shell 集成、CLI/TUI/GUI 使用、配置、导入导出、限行、语言、卸载、安全边界与故障排查。构建与开发细节不在本文范围内。
+
+## 1. 简介与支持平台
+
+Alias Manager 统一管理以下 Shell 的别名：
+
+- Bash（Linux、Git Bash）
+- Zsh（Linux、MSYS2/Cygwin）
+- Windows PowerShell 5.1
+- PowerShell 7（pwsh）
+
+支持 Linux 与 Windows。三个入口共用同一份配置与 SQLite 数据库：
+
+- **CLI**：`aliasmgr` 命令，适合脚本与精确操作。
+- **TUI**：`aliasmgr tui`，终端内的管理界面。
+- **GUI**：Tauri 2 桌面应用（预发布）。
+
+数据流：
+
+1. 别名写入 `<config-root>/aliases.db`（唯一事实来源）。
+2. 保存后（`runtime.auto_sync = true`，默认）自动生成 `<config-root>/generated/*` 文件。
+3. 各 Shell 的 RC/Profile 中有一个带 `# >>> Alias Manager >>>` / `# <<< Alias Manager <<<` 标记的 loader 块，用于加载生成文件。
+4. 已打开的 Shell 需要手动 `reload`（Bash/Zsh `source '...sh'`，PowerShell `. '...ps1'`）或重新打开终端；新终端通过 loader 自动加载。
+
+## 2. 安装
+
+### 2.1 下载预发布构建
+
+从 GitHub Releases 的 `v*-prerelease` 页面下载：
+
+| 平台 | 文件 |
+|---|---|
+| Linux CLI | `aliasmgr-linux-x86_64-<version>` |
+| Windows CLI | `aliasmgr-windows-x86_64-<version>.exe` |
+| Windows GUI 安装器 | `aliasmgr-windows-x86_64-<version>-setup.exe`（NSIS）、`aliasmgr-windows-x86_64-<version>.msi` |
+| Linux GUI | `aliasmgr-linux-x86_64-<version>.AppImage`、`.deb` |
+
+同时提供 `SHA256SUMS` 与 `manifest.json`。下载后先校验 SHA256。当前产物未签名。
+
+- Linux CLI：将 `aliasmgr-linux-x86_64-<version>` 放到 `PATH` 中并 `chmod +x`。
+- Windows CLI：将 `.exe` 放到 `PATH` 中，或使用完整路径运行。
+- GUI：Windows 需 WebView2 Runtime；Linux GUI 需 WebKitGTK 4.1 等依赖（`.deb` 会声明依赖）。
+
+### 2.2 从源码构建
+
+需要 Rust stable（版本见 `rust-toolchain.toml`）。Windows 下 `rusqlite` 使用 bundled SQLite，需要 MinGW-w64 `gcc` 在 `PATH` 中（Git Bash 可 `export PATH="/d/mingw64/bin:$PATH"`）。
+
+```bash
+cargo build --release -p aliasmgr-cli                    # 含 TUI
+cargo build --release -p aliasmgr-cli --no-default-features  # 纯 CLI，不链接 TUI 依赖
+```
+
+产物为 `target/release/aliasmgr`（Linux）或 `target/release/aliasmgr.exe`（Windows）。`--no-default-features` 下 `aliasmgr tui` 会提示未编译 TUI 支持并退出（退出码 1）；交互式 `doctor` 会回退为逐行提示。
+
+GUI 构建（需要 Node.js 18+ 与平台 Tauri 原生依赖）：
+
+```bash
+cd crates/aliasmgr-gui/ui
+npm ci
+npm run build
+cd ../..
+cargo build --release --manifest-path crates/aliasmgr-gui/src-tauri/Cargo.toml
+```
+
+Windows 安装包可用 `cargo tauri build --bundles nsis,msi` 构建，会带入卸载钩子（见第 9 节）。
+
+## 3. 首次使用与 Shell 集成
+
+首次使用需要告诉 Alias Manager 在哪些 Shell 中启用别名。**没有 `setup` 命令**；使用交互式 `aliasmgr doctor`、TUI 首次引导或 GUI 首次引导。
+
+### 3.1 CLI：交互式 `doctor`
+
+在交互式终端运行：
+
+```bash
+aliasmgr doctor
+```
+
+- 列出全部四个 Shell（即使未检测到），显示 detected/path/version/WSL/loader 状态。
+- `↑/↓` 选择，`Space` 勾选，`Enter` 预览/应用，`r` 重新检测，`q` 退出。
+- 检测完成后自动刷新；版本探测有约 2 秒超时。
+- 勾选已检测到的 Shell：预览 profile/RC 路径与标记块，确认后启用 + 安装 loader + 同步一次，并显示 reload 命令。
+- 勾选未检测到的 Shell：选择 1) 安装并加入 PATH 后重启；2) 填写绝对 executable 与 profile/RC 路径（前导 `~/` 或 `~\` 会展开，相对路径被拒绝）；3) 取消。
+- WSL 的 `bash.exe` 会标记为 WSL：不会写入 Windows profile；可在 WSL 发行版内运行 `doctor`，或手动填写原生 Windows executable/profile（例如 Git Bash）。
+- 非 TTY（脚本/CI）时 `doctor` 保持文本/JSON 输出，不进入交互模式：`aliasmgr doctor --format json`。
+- 本地旧版本升级后 `shells.enabled` 默认为空：`add`/`update` 会以退出码 12 拒绝，直到运行一次 `doctor` 完成启用；这是有意为之，不会自动启用。
+
+非交互启用/安装：
+
+```bash
+aliasmgr shell enable bash          # 仅写启用意图
+aliasmgr shell install bash         # 安装 loader；成功后自动启用
+aliasmgr shell disable bash
+aliasmgr shell uninstall bash       # 移除 loader；成功后自动禁用
+aliasmgr shell detect
+```
+
+`shell enable/disable` 幂等；未知 Shell 返回退出码 12。`shell install` 先写 loader 再启用，失败不会写入启用意图；`shell uninstall` 先移除 loader 再禁用，失败保留启用状态。
+
+### 3.2 GUI 首次引导与后续启动
+
+- 配置根没有 `config.toml` 时，GUI 首次启动显示 Shell 集成面板，内容与 CLI/ TUI 一致（四 Shell、detected/路径/版本/WSL/loader 状态、预览、应用、跳过）。
+- 默认只勾选已启用或已有有效 loader 的 Shell；确认后才写入 `shells.enabled`。跳过不会阻塞进入主界面，后续只显示紧凑的“尚未配置”提示。
+- 后续启动只检查已启用 Shell 的 executable/loader；失效时显示非阻塞提示，提供“重新启用 / 暂时忽略（仅本次会话）/ 禁用（持久化）”。
+- 新检测到但未启用的 Shell 会提示一次；忽略/禁用会记住当前 executable（`shells.seen`），同一安装不重复提示，路径变化后才会再次提示。
+- 设置页 Shell 面板支持启用/禁用、重新检测、loader 状态与路径、executable/profile 覆盖、清除覆盖，以及逐 Shell 的**安装/修复 loader**与**移除 loader**（先显示影响预览与确认）。
+
+### 3.3 TUI 首次引导与后续启动
+
+- 新配置启动 `aliasmgr tui` 时打开 Shell 集成界面；`Space` 勾选、`Enter` 预览、`r` 重新检测、`q` 跳过。
+- 后续启动只探测已启用 Shell；失效或新检测到 Shell 时显示一次性模态提示（`Enter` 修复/启用、`i` 仅本次忽略、`d` 持久化禁用/忽略）。
+- 设置页 `S` → `shells.enabled` 提供 Shell 面板：启用/禁用、重新检测、路径覆盖、清除默认，以及 `i` 安装/修复 loader、`u` 移除 loader（均有影响确认模态框）。
+
+### 3.4 保存即完成（auto-sync）与预检
+
+- `config.toml`：
+
+```toml
+[runtime]
+auto_sync = true
+language = "en"
+
+[shells]
+enabled = ["powershell5", "powershell7"]   # 稳定拼写：bash|zsh|powershell5|powershell7
+
+[shells.executables]                       # 可选：非标准安装路径
+powershell7 = "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+```
+
+- CLI 的 `add`/`update`/`remove`/`rename`/`enable`/`disable` 成功后自动同步受影响的 Shell；`import --yes` 成功后同步一次。`--no-sync` 跳过本次；`runtime.auto_sync = false` 全局关闭。
+- 同步部分失败：数据库已保存，命令以 `PartialSync`（退出码 10）返回并列出失败 Shell；TUI/GUI 显示每个 Shell 结果与 reload 命令。
+- CLI 保存前检查目标 Shell：未启用或 loader 无效时拒绝（退出码 12）并提示 `aliasmgr doctor`；`--allow-missing-loader` 可显式保存并警告（该 Shell 暂不生效）。`--no-sync` 仍检查启用但跳过 loader 检查。
+- TUI/GUI 同样严格拦截并保留草稿，不提供 `--allow-missing-loader`。
+- loader 缺失不阻止同步，但会提示“新终端不会自动加载”；TUI/GUI 的结果/警告会说明。
+- Alias Manager 不会自动 reload 已打开的终端，也不会自动重启 Shell。
+
+### 3.5 重载（reload）
+
+保存/同步后，当前已打开的 Shell 需要重新读取生成文件：
+
+```bash
+# Bash / Zsh
+source '<config-root>/generated/bash.sh'
+source '<config-root>/generated/zsh.sh'
+
+# PowerShell 7
+. '<config-root>\generated\powershell7.ps1'
+
+# Windows PowerShell 5.1
+. '<config-root>\generated\powershell5.ps1'
+```
+
+PowerShell 开头的 `.` 是 **点源（dot-source）运算符**，不是逗号。`aliasmgr reload --print --shell bash` 可输出对应当前配置根的命令。新终端/新 Shell 会通过 loader 自动加载，通常无需手动 reload。
+
+## 4. CLI 使用
+
+### 4.1 全局选项
+
+必须写在子命令之前：`aliasmgr --config-dir /tmp/cfg tui`。
+
+| 选项 | 说明 |
+|---|---|
+| `--config-dir <PATH>` | 显式配置根，优先级最高 |
+| `--format table\|json` | `list`/`find` 输出格式（默认 `table`） |
+| `--quiet` | 抑制成功时的 stdout |
+| `--no-color`、`--verbose` | 预留兼容项，当前无效果 |
+
+`get` 固定输出 Rust debug 表示，忽略 `--format`。`--heartbeat` 等不存在。
+
+### 4.2 别名管理
+
+```bash
+aliasmgr add <NAME> --exec <PROGRAM> [选项]
+aliasmgr update <NAME> [选项]
+aliasmgr remove <NAME> [--yes]
+aliasmgr rename <OLD> <NEW>
+aliasmgr get <NAME>
+aliasmgr list [--sort FIELD] [--desc] [--limit N] [--tag TAG]...
+aliasmgr find <QUERY> [--fuzzy] [--field FIELD] [--limit N] [--tag TAG]...
+aliasmgr enable <NAME>
+aliasmgr disable <NAME>
+```
+
+`add` 常用选项：
+
+| 选项 | 说明 |
+|---|---|
+| `--exec <PROGRAM>` | 目标程序或命令（必填） |
+| `--arg <VALUE>` | 固定参数，可重复；每个参数是一个 argv 元素。允许以 `-` 开头（`--arg --oneline`）；与后续 flag 混淆时用 `--arg=<value>` 或把其他 flag 放前面 |
+| `--shell <SHELL>` | 目标 Shell：`bash`、`zsh`、`powershell5`、`powershell7`，可重复；省略默认仅 `bash` |
+| `--cwd <PATH>` | 运行时工作目录（不改变调用者 Shell 的当前目录） |
+| `--env KEY=VALUE` | 运行时环境变量，可重复；敏感值不会被导出 |
+| `--tag <TAG>` | 标签，可重复（过滤时为 AND） |
+| `--description <TEXT>` | 描述/备注；`update --description ""` 清空 |
+| `--no-pass-args` | 不透传用户参数（默认透传）；`update` 可用 `--pass-args`/`--no-pass-args` |
+| `--target-type <TYPE>` | `native_executable`（默认）、`python_script`、`powershell_script`、`batch`、`shell_script`、`java_jar`、`cmdlet`、`change_directory`。只是分类/校验元数据，不会自动添加解释器 |
+| `--path-mode <MODE>` | `absolute`（默认）或 `relative_to_working_directory` |
+| `--restrict <MODE>` | `whitelist` 或 `blacklist`；需配合至少一个 `--restrict-path` |
+| `--restrict-path <PATH>` | 限行目录，可重复，必须是当前平台的绝对路径 |
+| `--no-sync` | 本次保存不自动同步 |
+| `--allow-missing-loader` | 跳过 loader 预检并警告（仅 CLI） |
+
+`update` 只修改显式提供的字段；`--arg`/`--shell`/`--tag` 整体替换，`--env` 合并键，`--cwd` 替换。`update` 额外支持 `--clear-restriction`（与 `--restrict`/`--restrict-path` 互斥）；`add` 不接受该 flag（退出码 2）。`--restrict` 单独使用改变模式保留路径；`--restrict-path` 单独使用替换路径保留模式；记录原本没有限制时报错。
+
+`list` 排序字段：`name`（默认）、`updated_at`、`created_at`、`target_type`、`enabled`；`--tag` 多个为 AND。`find --field`：`all`（默认）、`name`、`target`、`description`、`tags`、`shells`、`target_type`；`--fuzzy` 增加子序列匹配。
+
+`remove` 在非交互环境需要 `--yes`（否则退出码 14）；会为每个绑定的 Shell 写入 tombstone，下一轮同步清理生成定义。
+
+### 4.3 目标类型语义
+
+| 目标类型 | 运行时行为 |
+|---|---|
+| `native_executable` | 直接执行 `executable` |
+| `python_script` | 直接执行 `executable`，**不会**自动加 `python` |
+| `powershell_script` | 直接执行 `executable` |
+| `shell_script` | 直接执行 `executable` |
+| `java_jar` | 直接执行 `executable` |
+| `cmdlet` | 直接执行 `executable` |
+| `batch` | 直接执行，并额外拒绝 `% ! & \| ^ < >` |
+| `change_directory` | 生成 `cd`，不执行程序 |
+
+因此运行 `python test.py` 应写：
+
+```bash
+aliasmgr add ptest --exec python --arg test.py --shell powershell7
+```
+
+而不是把 `python test.py` 整个放进 `--exec`（会被当作一个名为 `python test.py` 的程序）。类型区分用于分类、校验与 `batch`/`change_directory` 的特殊行为；不会自动猜测解释器。
+
+### 4.4 限行（执行目录限制）
+
+- 白名单：仅当调用时当前工作目录位于配置目录之一（含子目录）时允许；否则拒绝。
+- 黑名单：调用时当前工作目录位于配置目录之一时拒绝；否则允许。
+- 匹配按路径组件边界（`/home/user` 不匹配 `/home/user2`）；根目录 `/` 或盘符根匹配所有目录。
+- 当前目录与配置目录会解析为真实路径（Bash/Zsh `pwd -P`、PowerShell 符号链接/联接点解析）；不存在的配置目录在运行时被跳过（只含失效目录的白名单会拒绝执行）。
+- 拒绝时向 stderr 输出一行原因并以非零状态返回；PowerShell 还会让 `$?` 为 false、`$LASTEXITCODE = 1`，`&&` 不会继续。
+- `add --restrict whitelist --restrict-path /srv/project`；`update --clear-restriction` 清除。
+- 限行是**防护栏不是沙箱**：只检查调用时的 cwd；命令本身仍可切换目录或访问绝对路径；直接按路径调用生成文件或修改生成文件可绕过。详见第 10 节。
+
+### 4.5 同步、预览、诊断、重载
+
+```bash
+aliasmgr sync [--dry-run]
+aliasmgr reload [--print] [--shell <SHELL>]
+aliasmgr doctor [--format json|table]
+```
+
+- `sync` 生成/更新每个被引用 Shell 的生成文件；`--dry-run` 不写任何东西。部分 Shell 失败返回退出码 10。
+- `reload --print --shell bash` 输出 `source '...'`；PowerShell 输出 `. '...'`。
+- `doctor` 检查数据库、生成文件/checksum、过期状态、同步错误、loader 安装与文件系统可靠性；不自动修复。交互式 TTY 下进入 Shell 集成界面，否则输出文本/JSON。
+
+### 4.6 导入/导出
+
+```bash
+aliasmgr export <FILE>                 # .toml 用 TOML，否则 JSON
+aliasmgr import <FILE> [--yes] [--no-sync]
+```
+
+- 同一 JSON/TOML 信封（`format_version`、`exported_at`、`exported_by_version`、`aliases`）可在 Bash/Zsh/PowerShell 5.1/7 间迁移；每条记录带 `shells`。
+- 导出前删除环境变量名包含 `PASSWORD`、`TOKEN`、`SECRET`、`API_KEY`、`APIKEY`（不区分大小写）的项；导入同样过滤并告警。
+- 不带 `--yes` 只预览并报告 `imported/skipped/unsupported/warnings`，不写库；`--yes` 原子写入。
+- 冲突默认 `Ask`（跳过）；记录名冲突、PowerShell 大小写折叠冲突、相对路径目标、非法记录会跳过并给出警告。
+- 跨平台限制：目标记录若带当前平台不支持的绝对限行路径，整条记录会被跳过（fail-closed），不会去掉限制后导入。
+- `import --yes` 成功后按 `runtime.auto_sync` 同步一次；`--no-sync` 跳过。
+
+### 4.7 语言
+
+```bash
+aliasmgr language              # 显示当前模式
+aliasmgr language en|zh        # 设置并原子保存到共享 config.toml
+```
+
+默认 `en`；旧配置缺少 `language` 也按 `en` 解释，不支持的值读取时归一为 `en`。CLI 的 `--help`、`help <COMMAND>`（含默认值/可选值说明）、用户消息和 CLI 生成错误跟随当前模式；解析前会预读 `--config-dir`/`ALIASMGR_CONFIG_DIR`，配置损坏/缺失时回退英文。非法值退出码 2。CLI/TUI/GUI 共用同一模式，语言包可各自实现。
+
+### 4.8 卸载
+
+```bash
+aliasmgr uninstall [--retain | --purge-aliases] [--yes]
+```
+
+- `--retain`（默认）：移除 loader 标记块，保留 `aliases.db`、`generated/`、`operation.journal`、备份与 `config.toml`。
+- `--purge-aliases`：额外删除 `generated/bash.sh`、`zsh.sh`、`powershell5.ps1`、`powershell7.ps1`、`aliases.db`、`operation.journal`；保留备份、`config.toml` 与所有用户目标文件。
+- 两者互斥；purge 非交互缺少 `--yes` 返回 14。畸形/不可读 profile 会阻止并在写入前中止；正常清理前会备份。
+- 完整语义见第 9 节。
+
+### 4.9 退出码
+
+| 码 | 含义 |
+|---:|---|
+| 0 | 成功 |
+| 1 | 配置/未分类错误（含不支持 Shell、非法 KEY=VALUE、非 TTY 启动 TUI、TUI 未编译） |
+| 2 | 用法错误（clap：未知参数、冲突 flag、非法值） |
+| 3 | 名称/定义冲突（含 PowerShell 大小写折叠、保留名） |
+| 4 | 未找到别名 |
+| 5 | 校验失败（非法名称、参数模板、限行路径等） |
+| 6 | 不安全/缺失目标（含 loader 路径 unsafe） |
+| 7 | 权限问题（保留映射） |
+| 8 | 锁超时 |
+| 9 | 语法检查失败（core；当前 CLI 同步通常表现为 10） |
+| 10 | 部分同步失败（同步或保存后 auto-sync 失败；DB 已提交） |
+| 11 | 回滚失败（保留） |
+| 12 | 不支持环境（schema 过新、Shell 未安装/未启用/loader 未就绪） |
+| 13 | 存储错误（checksum、SQLite、序列化、I/O、不可靠文件系统） |
+| 14 | 非交互需要 `--yes` 确认 |
+
+安装版 GUI helper（`aliasmgr-gui.exe --uninstall ...`）复用核心错误码，并额外用 2 表示参数错误、12 表示拒绝 SYSTEM/其他用户 profile 上下文或环境推导的相对配置根。
+
+## 5. TUI 使用
+
+启动：
+
+```bash
+aliasmgr tui
+aliasmgr --config-dir /tmp/aliasmgr-demo tui
+```
+
+需要 stdin/stdout 都是交互式 TTY；管道/CI 会立即报错（退出码 1），不会进入 raw mode。最小可用尺寸 80x24；≥120 列显示列表+详情双栏，80–119 列单栏（`Enter` 打开详情、`Tab` 切换焦点、`Esc` 返回）；更小只接受 `q`/`Ctrl+C` 并显示“终端太小”。
+
+### 5.1 浏览与常用键
+
+- `↑/↓` 或 `j/k` 移动；`PgUp/PgDn`、`Home/End` 或 `g/G`；`Enter` 详情；`/` 搜索；`F` 模糊搜索
+- `n` 新建；`e` 编辑；`r` 重命名；`Space` 启用/禁用；`d` 删除（确认）；`s` 同步；`p` 按别名预览（`f` 切换整 Shell 文件回退）；`D` Doctor
+- `t` 标签 facet（显示每个标签数量，`Space`/`x` 多选、`c` 清除、`Enter` 应用；多标签为 AND，与 CLI `--tag` 一致）
+- `o` 切换排序字段（`name`/`updated_at`/`created_at`/`target_type`/`enabled`），`O` 切换升降序
+- `v` 批量模式：`Space` 标记/取消、`a` 全选当前可见、`e` 批量启用、`u` 批量禁用、`d` 批量删除（确认框列出数量、各别名 Shell、tombstone 修订与“目标文件不会删除”警告）、`t`/`T` 批量加/去标签（逗号分隔）、`Esc`/`v` 退出；逐项结果/摘要；成功后按受影响 Shell 自动同步一次
+- `R` 手动刷新并检测外部变更；`I` 导入；`X` 导出；`S` 设置；`U` 卸载；`L` 切换语言；`?` 帮助；`q`/`Ctrl+C` 退出
+- 结果屏：同步/批量结果屏 `s` 触发同步或重试失败 Shell；`r` 仅重试失败 Shell（同步结果）；`Esc` 返回
+- 编辑：`Tab`/`Shift+Tab` 切换字段，`Ctrl+S` 保存，`Esc` 取消；固定参数逐行编辑（空格、引号、空字符串、CJK、`{{args}}` 原样保留，不拆分/不求值）；Shell 行显示 `[enabled]`/`[disabled]`/`[not installed]`/loader invalid
+- 文本输入模式中普通字符只用于输入，不触发全局键
+
+### 5.2 Footer 与显示
+
+底部键栏按逻辑分组（导航 / 编辑操作 / 同步查看 / 配置 / 帮助退出）：快捷键使用主强调色加粗，标签中性色；组间 `│`、组内 `·`；`ALIASMGR_TUI_ASCII=1` 回退为 `|`/`-`；`NO_COLOR`/无颜色终端仍可读。80x24 优先保留高优先级整组，丢弃低优先级配置组，不截断单个键位；状态行保留。删除操作带 `(!)` 标记，不只靠颜色。
+
+四层状态：DB 已写入 / 生成文件已更新 / loader 已安装 / 当前终端是否已加载（无法确认，显示需手动 reload）。预览只读并脱敏环境变量值；不自动 reload。
+
+### 5.3 TUI 集成功能
+
+- 首次引导与后续启动检查见第 3.3 节。
+- 导入 `I`：路径输入 → 格式识别（`.toml` 为 TOML，其他 JSON）→ 只读预览 → 冲突策略（Ask/Skip/Overwrite/Rename）→ 确认原子导入 → 刷新；文件在预览后变化会拒绝并要求重新预览；后台执行。
+- 导出 `X`：路径、JSON/TOML、覆盖确认、无敏感环境变量、结果/路径。
+- 设置 `S`：默认 Shell、语言、`allow_relative_paths`、备份/日志保留、`runtime.auto_sync`；配置目录只读并提示 `ALIASMGR_CONFIG_DIR` 重启；保存前重读共享配置并合并编辑字段，原子写。
+- Shell 面板（`S` → `shells.enabled` → Enter）：启用/禁用、重新检测、路径覆盖/清除、`i` 安装/修复 loader、`u` 移除 loader（影响确认）。
+- 卸载 `U`：Retain 默认 / Purge 可选；只读影响预览（loader 状态、purge 删除清单、保留的备份/config、目标文件永不删除、警告/阻塞）；Purge 需要第二次显式 `y` 确认；后台执行；完成后结果报告。Purge 后返回浏览会创建新的空 `aliases.db`；从结果屏直接退出则保持已清理状态；若重开 DB 失败会停留结果屏并拒绝写入。
+- 语言：`L` 或设置页切换，立即重绘并写回共享配置；外部修改在 `R`/打开设置/下次启动生效。
+
+完整键位与界面说明可在 TUI 内按 `?` 查看。
+
+## 6. GUI 使用
+
+GUI（Tauri 2，预发布）提供：
+
+- **别名页**：列表、搜索、模糊搜索、标签分面（AND）、详情、新建/编辑向导、启用/禁用、删除；向导支持结构化固定参数、Shell、标签、描述、高级项（工作目录、环境变量、路径模式、限行）、生成预览与 argv 预览；目标类型旁有说明。
+- **首次 Shell 集成**与**后续失效提示**：见第 3.2 节。
+- **导入页**：选择/拖入 JSON/TOML，预览计数/警告/跳过原因，确认后原子导入并按 `runtime.auto_sync` 同步一次；敏感环境变量被过滤；冲突默认跳过。
+- **同步页**：查看/生成各 Shell 定义、逐 Shell 结果、生成路径、loader 状态、reload 命令、手动重试失败 Shell；“Sync now”生成定义。
+- **Doctor 页**：数据库/生成文件/checksum/过期/同步错误/loader/文件系统可靠性检查；可按 finding 执行“Sync now”或“Install shell integration”；重扫；不自动修复。
+- **设置页**：语言、默认 Shell、备份/日志保留、`allow_relative_paths`、`auto_sync`、配置目录（只读 + 重启说明）、Shell 面板（启用/禁用/重新检测/路径覆盖/清除/安装修复/移除 loader）。
+- **卸载面板**：显示只读影响计划（loader、purge 删除、保留的备份/config、目标文件安全、阻塞/警告），确认后应用。
+
+GUI 不支持 `--allow-missing-loader`；目标 Shell 未启用/loader 无效时保存被拦截并保留草稿。真实 GUI 窗口的视觉/交互/可访问性验收为人工项。
+
+## 7. 配置与数据
+
+配置根优先级：`--config-dir` → `ALIASMGR_CONFIG_DIR`（非空）→ 平台默认（Windows `%LOCALAPPDATA%\alias-manager` 或 `%APPDATA%\alias-manager`；Linux `$XDG_CONFIG_HOME/alias-manager` 或 `$HOME/.config/alias-manager`）。配置目录在应用启动时固定，GUI 内不能修改；切换需设置 `ALIASMGR_CONFIG_DIR=<路径>` 并重启（或 CLI 使用 `--config-dir`）。
+
+配置根内容：
+
+- `aliases.db`：SQLite 唯一事实来源。
+- `generated/bash.sh`、`zsh.sh`、`powershell5.ps1`、`powershell7.ps1`：派生文件，可重建。
+- `config.toml`：共享设置（`runtime.auto_sync`、`runtime.language`、`runtime.default_shell`、`runtime.allow_relative_paths`、`backups.*`、`logs.*`、`shells.enabled`、`shells.seen`、`shells.executables`、profile 路径覆盖）。
+- `backups/`：RC、生成文件、数据库备份；保留策略由 `backups.rc_keep`/`generated_keep`/`db_keep` 控制（RC 新建备份始终保留 1 份）。
+- `operation.journal`：同步操作日志，用于崩溃恢复。
+
+`config.toml` 关键项：
+
+```toml
+[runtime]
+auto_sync = true
+language = "en"            # en | zh
+default_shell = "bash"     # 可选；当前仅持久化，不改变检测
+allow_relative_paths = false
+
+[shells]
+enabled = ["bash", "zsh", "powershell5", "powershell7"]
+bash_rc_path = "/home/me/.bashrc"            # 可选覆盖，必须绝对路径
+zsh_rc_path = "/home/me/.zshrc"
+powershell5_profile_path = "C:\\Users\\me\\Documents\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1"
+powershell7_profile_path = "C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1"
+
+[shells.executables]
+powershell7 = "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+```
+
+- Bash/Zsh 默认 profile 为主目录 `~/.bashrc`/`~/.zshrc`（Windows 为 `%USERPROFILE%`）；旧版本写在配置根目录的 loader 仍会被卸载清理。
+- profile/executable 覆盖必须为绝对路径；`~` 在加载/提示时展开；相对路径被拒绝。
+- 未知顶层字段会保留；嵌套未知字段不保证保留。
+
+## 8. 导入/导出格式
+
+JSON/TOML 信封：
+
+```json
+{
+  "format_version": 1,
+  "exported_at": "2026-12-16T00:00:00Z",
+  "exported_by_version": "0.1.0",
+  "aliases": [ ... ]
+}
+```
+
+每条记录包含 `name`、`description`、`target_type`、`executable`、`fixed_args`、`pass_args`、`working_directory`、`environment`、`shells`、`enabled`、`tags`、`path_mode`、`path_origin`、`restriction` 等。敏感环境变量在导出/导入时过滤；`format_version` 不支持时拒绝；也接受裸记录数组（兼容 GUI 粘贴示例）。
+
+跨平台：使用当前平台不支持绝对路径的限行记录在导入时整条跳过并告警，不会去掉限制后导入。
+
+## 9. 卸载
+
+### 9.1 应用内卸载
+
+- **CLI**：`aliasmgr uninstall [--retain | --purge-aliases] [--yes]`（见 4.8）。
+- **GUI**：设置页卸载面板，预览影响后选择 Retain/Purge 并确认。
+- **TUI**：`U`，Retain 默认，Purge 需第二次显式确认。
+
+语义：
+
+| 项 | Retain（默认） | Purge |
+|---|---|---|
+| loader 标记块 | 移除 | 移除 |
+| `generated/*` | 保留 | 删除 |
+| `aliases.db` | 保留 | 删除 |
+| `operation.journal` | 保留 | 删除 |
+| 备份、`config.toml` | 保留 | 保留 |
+| 用户引用的目标文件 | 不删除 | 不删除 |
+
+畸形/不成对 marker、不可读 profile 会在任何写入前阻塞并说明原因；正常清理前备份；不删除标记块以外的 profile 内容。
+
+### 9.2 Windows 安装器卸载（NSIS / MSI）
+
+- 安装版 GUI 二进制提供无头模式：
+
+```text
+aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
+                 [--config-dir <绝对路径>] [--user-profile <绝对路径>]
+                 [--log <路径> | --log-temp] [--notify-on-failure]
+```
+
+它复用 core 卸载计划/应用，拒绝清理 SYSTEM/其他用户 `systemprofile` 上下文与相对路径；退出码沿用核心映射（purge 无 `--yes` 为 14；拒绝上下文/相对根为 12；malformed 6；unreadable/I/O 13）。
+
+- **NSIS `setup.exe`**：卸载时先执行运行中应用检查（取消/无法结束则中止且不清理），再交互提示：默认按钮 **Yes = 保留数据（Retain）**，No = 清除数据（Purge）；静默/被动模式默认 Retain，`/ALIASMGR_PURGE=1` 显式 Purge，`/UPDATE` 跳过清理。helper 缺失/失败会记录退出码并（交互时）提示残留位置，卸载继续。
+- **MSI**：默认 Retain；`msiexec /x <msi> ALIASMGR_PURGE=1` 选择 Purge；自定义动作在 `RemoveFiles` 前以运行 helper 的账户上下文执行；Tauri WiX 不支持自定义卸载 UI，因此 MSI **不弹 Retain/Purge 选择框**。同用户 UAC 提权清理该用户；输入其他管理员凭据时清理管理员账户，原用户数据需在原用户会话清理或用 `--config-dir`/`--user-profile`。
+- Linux `.deb`/`.AppImage` 的 `postrm` 仍只提示先运行 `aliasmgr uninstall`，不自动清理。
+- Windows 安装器真实 VM 端到端验收（交互提示、提权、多用户、升级、helper 失败）仍为人工待办。
+
+## 10. 安全边界与已知限制
+
+- Alias Manager 写入 profile 只修改标记块内的内容；卸载不会删除用户目标文件、备份或 `config.toml`。
+- 普通执行路径不使用 `eval`、`Invoke-Expression` 或整行字符串求值；高级 Shell 模式与 `RawShellCommand` 被拒绝。
+- 敏感环境变量（`PASSWORD`/`TOKEN`/`SECRET`/`API_KEY`/`APIKEY`）不会导出；预览/详情默认掩码。
+- 限行是防护栏不是沙箱：只检查调用时 cwd，命令仍可切目录/访问绝对路径，直接调用生成文件或编辑生成文件可绕过；ConstrainedLanguage/Add-Type 被阻止时 PowerShell 真实路径解析回退为词法路径，联接点可能绕过或误拒；限行 PowerShell 包装器是高级函数，会消费 `-Verbose`/`-ErrorAction` 等公共参数。
+- 无法保证自动检测所有 Shell 安装（便携版、Store、WSL、PATH 差异）；始终列出四个并允许手动路径；WSL profile 需在发行版内集成。
+- 导入预览不写库；Ask/Skip 无逐条冲突提示；导出固定为全部别名，无选择导出。
+- 批量操作目前仅 TUI 提供（core API 已就绪，CLI/GUI 尚未暴露）。
+- 标签过滤仅 AND，无 OR；标签规范化按 trim 后精确去重（保留大小写），搜索过滤仍 ASCII 不区分大小写。
+- TUI 某些技术细节（路径、Shell 名、core 错误文本、配置键、英文目标类型标识）仍保持源语言；未知 Doctor code 回退 core 文案。
+- 当前语言包由各前端维护，措辞/覆盖可能不同；CLI/TUI/GUI 共享模式（`runtime.language`），外部修改非推送式实时事件（GUI 在焦点/可见性变化时重读，TUI 在 `R`/设置/重启时重读）。
+- PowerShell 5.1/7.0–7.2 的原生参数重建可能与 7.3+ 不同；Alias Manager 保证结构化数组边界，主机重建受其限制。
+- 语法检查为 best-effort（解释器缺失时 no-op）；生成文件 checksum 校验、备份/轮转、journal 恢复、SQLite 锁继续生效。
+- 未签名产物；Windows 安装器升级（NSIS）交互提示可能显示旧 hook 提示（默认 Retain）；MSI 无交互提示；`deb`/`AppImage` 无自动卸载 hook。
+- GUI 真实窗口/视觉/可访问性、真实终端字体/CJK/PTY 差异、真实 Profile/OneDrive/ExecutionPolicy/oh-my-zsh 顺序为人工验收项。
+- `runtime.default_shell` 目前仅持久化，不改变检测；`allow_relative_paths` 不改变现有校验行为。
+- 恢复路径 committed-journal 重新渲染尚未执行语法检查（当前不可达，属未来工作）。
+- 已知缺陷/限制以本文件及发布说明为准；不再随发行版提供内部技术/规划文档。
+
+## 11. 故障排查
+
+| 现象 | 处理 |
+|---|---|
+| `x: 无法将“x”项识别为 cmdlet/函数` | 目标 Shell 未启用或 loader 未安装/未 reload。运行 `aliasmgr doctor` 启用并安装；当前终端执行 reload 或重开终端；`doctor` 查看 loader 状态 |
+| `aliasmgr add` 退出码 12 / `ShellNotReady` | 目标 Shell 未启用或 loader 无效：运行 `aliasmgr doctor`；紧急脚本可 `--allow-missing-loader`（该 Shell 暂不生效） |
+| 新终端没有别名 | loader 未安装或指向旧配置根：检查设置/`doctor`；重装 loader；确认 `ALIASMGR_CONFIG_DIR` 未在启动后改变 |
+| 当前终端看不到新别名 | 需要手动 reload；复制 `aliasmgr reload --print --shell <shell>` 输出执行，或重新打开终端 |
+| `PartialSync`（退出码 10） | 数据库已保存；查看 stderr/同步结果失败 Shell；修复权限/目标/锁后运行 `aliasmgr sync` 或 `doctor` |
+| 同步报锁超时（8） | 另一入口正在同步；等待或关闭并发操作后重试；不要删除锁文件 |
+| 生成文件缺失/被手动修改 | 运行 `doctor` 查看；TUI/GUI 的 Doctor 可重新同步；备份位于 `backups/` |
+| PowerShell 找不到 profile | 设置 `shells.powershell5_profile_path`/`powershell7_profile_path` 为绝对路径（OneDrive 重定向需手动指定）；重新安装 loader |
+| WSL 中无别名 | 在对应 WSL 发行版内安装/运行 `doctor`；或对原生 Windows Bash（Git Bash）手动指定 executable/profile |
+| 导入全部被跳过 | 检查 `format_version`、非法名称/保留名、PowerShell 大小写冲突、跨平台限行路径、JSON/TOML 格式；预览警告会说明原因 |
+| 中文模式出现英文片段 | 技术 payload（路径、标识符、core 错误文本、未知 Doctor code）按设计保留源语言；可反馈具体界面 |
+| `aliasmgr tui` 立即退出 | 确认 stdin/stdout 都是 TTY；非交互环境使用 CLI；终端至少 80x24 |
+| 配置目录灰色不可改 | 配置目录启动时固定；设置 `ALIASMGR_CONFIG_DIR=<绝对路径>` 后重启应用，或 CLI 使用 `--config-dir` |
+| 卸载后数据仍在 | 默认 Retain 保留数据；使用 `--purge-aliases --yes` 或 GUI/TUI 的 Purge；备份/config/目标文件按设计保留 |
+| 安装器卸载后仍有残留 | 查看安装器日志/残留位置提示；对其他 Windows 账户用该账户会话或 `--config-dir`/`--user-profile`；MSI 需 `ALIASMGR_PURGE=1` 才清除数据 |
+
+## 12. 文档与支持
+
+发行版只附带：
+
+- `README.md`（概览、下载、快速开始）
+- `docs/user-guide.md`（本指南）
+- `LICENSE`
+
+架构、CLI 契约、退出码、TUI 详细说明、安全/限制、卸载与安装器设计等内部开发文档不随发行包提供，仅保留在开发仓库本地。
+
+遇到问题时请提供：操作系统/Shell 版本、别名版本与 SHA256、脱敏后的配置根、执行的命令、退出码、`aliasmgr doctor --format json` 输出（移除敏感内容）以及相关日志（不要包含环境变量值/token）。

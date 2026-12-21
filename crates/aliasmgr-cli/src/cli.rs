@@ -656,7 +656,7 @@ pub struct AddArgs {
     #[arg(
         long = "restrict-path",
         value_name = "PATH",
-        help = "Absolute directory for the restriction; repeatable; requires --restrict. See docs/restrictions.md."
+        help = "Absolute directory for the restriction; repeatable; requires --restrict. See docs/user-guide.md."
     )]
     pub restrict_paths: Vec<String>,
     /// Do not forward user arguments.

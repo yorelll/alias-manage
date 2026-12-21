@@ -408,7 +408,7 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
         ("aliasmgr add", "description") => ("自由格式描述或备注。", Some("文本")),
         ("aliasmgr add", "restrict") => (ZH_RESTRICT_HELP, Some("模式")),
         ("aliasmgr add", "restrict_paths") => (
-            "限制用的绝对目录；可重复；需要 --restrict。见 docs/restrictions.md。",
+            "限制用的绝对目录；可重复；需要 --restrict。见 docs/user-guide.md。",
             Some("路径"),
         ),
         ("aliasmgr add", "no_pass_args") => ("不转发用户参数（默认: 转发）。", None),

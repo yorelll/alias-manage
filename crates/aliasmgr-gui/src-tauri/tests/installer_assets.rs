@@ -3,7 +3,7 @@
 //! These tests do not build or execute installers. They pin the wiring between
 //! tauri.conf.json, the NSIS pre-uninstall hook and the WiX uninstall fragment
 //! so accidental edits cannot silently drop the prompt/fallback/property
-//! contract. Runtime VM acceptance is tracked separately in docs/uninstall.md.
+//! contract. Runtime VM acceptance is tracked separately in docs/user-guide.md.
 
 use serde_json::Value;
 use std::fs;

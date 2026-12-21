@@ -734,7 +734,7 @@ fn doctor_command_keeps_behavior_in_chinese_mode() {
         stderr(&output)
     );
     // Doctor output keeps the non-interactive text contract; core finding
-    // wording is documented as an English boundary in docs/limitations.md.
+    // wording is documented as an English boundary in docs/user-guide.md.
     assert!(!stdout(&output).is_empty());
     let _ = std::fs::remove_dir_all(root);
 }

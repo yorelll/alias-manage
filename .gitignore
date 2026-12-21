@@ -39,3 +39,17 @@ docs/testing.md
 test/
 .agents/
 skills-lock.json
+
+# Local-only development/agent documents (not shipped to users)
+CLAUDE.md
+docs/architecture.md
+docs/cli-commands.md
+docs/exit-codes.md
+docs/limitations.md
+docs/restrictions.md
+docs/security.md
+docs/tui.md
+docs/uninstall.md
+docs/tui-implementation-plan.md
+docs/tui-r2.0-handoff.md
+docs/post-mvp-roadmap.md

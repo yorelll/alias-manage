@@ -741,7 +741,7 @@ pub fn install_loader_with_config(
 
     // Re-read immediately before writing so an edit made after the first read
     // is not overwritten with a stale snapshot. A small window remains between
-    // this read and the write; see docs/limitations.md.
+    // this read and the write; see docs/user-guide.md.
     let before = profile_content(&target.path)?;
     let cleaned = common::remove_loader(&before)?;
     let after = common::install_loader(&cleaned, &loader)?;

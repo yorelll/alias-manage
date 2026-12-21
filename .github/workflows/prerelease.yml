@@ -1123,7 +1123,7 @@ jobs:
           ### How to test
           - Download the CLI binary for your platform and verify the SHA256 checksum.
           - Run the terminal verification script: \`bash scripts/verify-cli-linux.sh\` (Linux) or \`pwsh scripts/verify-powershell7.ps1\` (Windows).
-          - See \`README.md\` and \`docs/cli-commands.md\` for usage and build instructions.
+          - See \`README.md\` and \`docs/user-guide.md\` for usage and build instructions.
           - PowerShell 5.1 and 7 are independent. Linux Bash/Zsh are formal supported shells.
           - Windows Git Bash is exploratory only (NOT-APPLICABLE / EXPECTED-LIMITATION).
 
