@@ -1343,14 +1343,16 @@ test("A1: one base button layer styles native controls everywhere", async () => 
   const base = ruleBody(css, ":where(button) {");
   assert.match(base, /appearance:\s*none;/);
   assert.match(base, /cursor:\s*pointer;/);
-  assert.match(base, /border-radius:\s*6px;/);
+  assert.match(base, /border-radius:\s*var\(--radius-sm\);/);
+  assert.match(css, /--radius-sm:\s*6px;/);
   assert.equal(css.includes(".panel button, .alias-wizard button, .alias-table button"), false,
     "container-scoped button styling must not leave controls outside panels unstyled");
   assert.equal(css.includes(".panel button:hover"), false);
   assert.match(ruleBody(css, ".btn-add-alias {"), /cursor:\s*pointer;/);
   assert.match(ruleBody(css, ".btn-primary {"), /cursor:\s*pointer;/);
   assert.match(ruleBody(css, ".btn-secondary {"), /cursor:\s*pointer;/);
-  assert.match(ruleBody(css, ".tag-facet button.selected {"), /background:\s*#3269d6;/);
+  assert.match(ruleBody(css, ".tag-facet button.selected {"), /background:\s*var\(--accent\);/);
+  assert.match(css, /--accent:\s*#3269d6;/);
 });
 
 test("A1: tag filters expose a labelled group and pressed state", async () => {
@@ -1401,10 +1403,13 @@ test("A2: every previously ghost class now has a CSS rule", async () => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     assert.match(css, new RegExp(`${escaped}\\s*[,{]`), `styles.css is missing a rule for ${selector}`);
   }
-  assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /border-radius:\s*999px;/);
+  assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /border-radius:\s*var\(--radius-pill\);/);
+  assert.match(css, /--radius-pill:\s*999px;/);
   const warning = ruleBody(css, ".hint.warning {");
-  assert.match(warning, /color:\s*#7a4a00;/);
-  assert.notEqual(warning.match(/color:\s*(#[0-9a-f]+)/)?.[1], "#63708a");
+  assert.match(warning, /color:\s*var\(--warning\);/);
+  assert.match(css, /--warning:\s*#7a4a00;/);
+  assert.notEqual(warning.match(/color:\s*var\((--[a-z-]+)\)/)?.[1], "--text-muted",
+    "warning copy must not share the muted hint token");
 });
 
 test("A3: table buttons, status and tags stay on one line without widening the table", async () => {
@@ -1420,9 +1425,12 @@ test("A3: table buttons, status and tags stay on one line without widening the t
   assert.match(ruleBody(css, ".status-text {"), /white-space:\s*nowrap;/);
   assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /white-space:\s*nowrap;/);
   assert.match(css, /\.alias-table button, \.alias-actions button, \.btn-details \{ white-space: nowrap; \}/);
-  assert.match(css, /\.alias-actions button \{ min-width: 56px; padding: 4px 6px; min-height: 28px; font-size: 14px; \}/,
+  assert.match(css, /\.alias-actions button \{ min-width: 56px; padding: var\(--space-1\) var\(--space-1-5\); min-height: 28px; font-size: var\(--font-md\); \}/,
     "action buttons never fit three or two-in-one-row differently between locales",
   );
+  assert.match(css, /--font-md:\s*14px;/);
+  assert.match(css, /--space-1:\s*4px;/);
+  assert.match(css, /--space-1-5:\s*6px;/);
   assert.match(css, /\.alias-table \.cell-name, \.alias-table \.cell-target, \.alias-table \.cell-description \{ overflow-wrap: anywhere; \}/,
     "long-text cells must beat the table-wide overflow-wrap: normal rule");
   assert.equal(css.includes(".cell-target, .cell-description { overflow-wrap: anywhere; }"), false,
@@ -1444,7 +1452,11 @@ test("A4: focus rings, sidebar state and disabled controls meet contrast", async
   assert.match(css, /\.sidebar :focus-visible \{ outline-color: var\(--focus-ring-on-dark\); \}/);
   const active = ruleBody(css, ".sidebar-nav-item.active {");
   assert.match(active, /inset 3px 0 0/);
-  assert.notEqual(active.match(/background:\s*(#[0-9a-f]+)/)?.[1], "#1c2a42",
+  assert.match(active, /background:\s*var\(--surface-sidebar-active\);/);
+  const sidebarActive = css.match(/--surface-sidebar-active:\s*(#[0-9a-f]+);/)?.[1];
+  const sidebarHover = css.match(/--surface-sidebar-hover:\s*(#[0-9a-f]+);/)?.[1];
+  assert.ok(sidebarActive && sidebarHover, "sidebar state tokens must be defined");
+  assert.notEqual(sidebarActive, sidebarHover,
     "active navigation state must differ from hover");
   assert.match(css, /--disabled-bg:\s*#e9edf4;/);
   assert.match(css, /--disabled-fg:\s*#5f6b7f;/);
@@ -1461,10 +1473,12 @@ test("A5: interaction feedback is short, pointer-gated and reduced-motion aware"
   assert.match(css, /@media \(hover: hover\) and \(pointer: fine\) \{/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{/);
   assert.match(css, /:where\(button\):active:not\(:disabled\):not\(\[aria-disabled="true"\]\) \{ transform: scale\(0\.97\); \}/);
-  assert.match(css, /\.alias-table tbody tr:hover \{ background: #f6f9ff; \}/);
+  assert.match(css, /\.alias-table tbody tr:hover \{ background: var\(--surface-row-hover\); \}/);
+  assert.match(css, /--surface-row-hover:\s*#f6f9ff;/);
   assert.match(css, /\.btn-danger:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)/);
   assert.match(css, /:where\(button:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)\)/);
-  assert.match(css, /\.tag-chip-list button:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\) \{ background: #e3eaf5;/);
+  assert.match(css, /\.tag-chip-list button:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\) \{ background: var\(--accent-soft-hover\);/);
+  assert.match(css, /--accent-soft-hover:\s*#e3eaf5;/);
   assert.equal(css.includes(".tag-chip-list button { cursor: pointer; }"), false);
   assert.equal(css.includes("transition: all"), false);
   assert.equal(css.includes("animation:"), false);
@@ -1473,7 +1487,8 @@ test("A5: interaction feedback is short, pointer-gated and reduced-motion aware"
 
 test("A4/A8 cleanup: one title rule, danger buttons share the control height, no duplicate disabled rule", async () => {
   const css = await stylesText();
-  assert.match(css, /h1, \.page-title \{ font-size: 28px; font-weight: 700; \}/);
+  assert.match(css, /h1, \.page-title \{ font-size: var\(--font-2xl\); font-weight: 700; \}/);
+  assert.match(css, /--font-2xl:\s*28px;/);
   assert.equal(/font-size/.test(ruleBody(css, ".page-title {")), false);
   assert.match(css, /\.btn-add-alias, \.btn-primary, \.btn-secondary, \.btn-danger \{[^}]*min-height: 34px;/);
   assert.equal(css.includes(".btn-add-alias:disabled { cursor: not-allowed; }"), false);
@@ -1489,10 +1504,10 @@ test("A7: Doctor findings draw their own disclosure chevron and flip it open", a
 test("A8: pages share one title scale, start position and header spacing", async () => {
   const css = await stylesText();
   assert.match(css, /h1, h2, h3, h4 \{ margin: 0; line-height: 1\.25; \}/);
-  assert.match(css, /h1, \.page-title \{ font-size: 28px; font-weight: 700; \}/);
-  assert.match(css, /\.page-header \{[^}]*padding-top: 20px;/);
+  assert.match(css, /h1, \.page-title \{ font-size: var\(--font-2xl\); font-weight: 700; \}/);
+  assert.match(css, /\.page-header \{[^}]*padding-top: var\(--space-5\);/);
   assert.match(css, /\.page-area > div > \.panel:first-child \{ margin-top: 0; \}/);
-  assert.match(css, /\.shell-startup-banners \{ display: grid; gap: 10px; padding: 16px 32px 0; \}/);
+  assert.match(css, /\.shell-startup-banners \{ display: grid; gap: var\(--space-2-5\); padding: var\(--space-4\) var\(--space-8\) 0; \}/);
   const doctor = await source("DoctorPanel");
   const settings = await source("SettingsPanel");
   const shellWizard = await source("ShellSetupWizard");
@@ -1822,5 +1837,32 @@ test("B3: wizard focuses a scrollable summary and links inline field errors", as
     "anonymous error state must be replaced by per-field validation state",
   );
   const css = await stylesText();
-  assert.match(ruleBody(css, ".field-error {"), /color:\s*#8a2318;/);
+  assert.match(ruleBody(css, ".field-error {"), /color:\s*var\(--danger-strong\);/);
+  assert.match(css, /--danger-strong:\s*#8a2318;/);
+});
+
+test("B4: design tokens cover colours, radii, type scale, spacing and motion", async () => {
+  const css = await stylesText();
+  const rootEnd = css.indexOf("}", css.indexOf(":root {")) + 1;
+  assert.ok(rootEnd > 0, "styles.css must define a :root token block");
+  const root = css.slice(0, rootEnd);
+  const rules = css.slice(rootEnd);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(rules), false,
+    "raw hex colours must live in :root tokens");
+  assert.equal(/rgba?\(/.test(rules), false,
+    "raw shadows/overlays must live in :root tokens");
+  assert.equal(/border-radius:\s*\d/.test(rules), false,
+    "border radii must use shape tokens");
+  assert.equal(/font-size:\s*\d/.test(rules), false,
+    "font sizes must use the type scale");
+  const defined = new Set([...root.matchAll(/--([a-z0-9-]+)\s*:/g)].map((match) => match[1]));
+  const used = new Set([...rules.matchAll(/var\(--([a-z0-9-]+)\)/g)].map((match) => match[1]));
+  assert.ok(used.size > 20, "rules should consume the token layer");
+  for (const name of used) assert.ok(defined.has(name), `undefined CSS variable --${name}`);
+  for (const name of [
+    "surface-page", "surface-raised", "text", "text-muted", "border", "accent",
+    "danger", "warning", "success", "info", "focus-ring", "radius-sm", "space-4", "font-md",
+  ]) {
+    assert.ok(defined.has(name), `missing core token --${name}`);
+  }
 });
