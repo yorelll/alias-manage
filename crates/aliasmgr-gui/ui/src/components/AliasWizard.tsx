@@ -81,6 +81,7 @@ export function AliasWizard({
   const [saving, setSaving] = useState(false);
   const [restrictionPath, setRestrictionPath] = useState("");
   const previewToken = useRef(0);
+  const savingRef = useRef(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const errorSummaryRef = useRef<HTMLParagraphElement | null>(null);
   const preflightRef = useRef<HTMLDivElement | null>(null);
@@ -165,7 +166,7 @@ export function AliasWizard({
   };
 
   const save = async () => {
-    if (saving) return;
+    if (saving || savingRef.current) return;
     const finalized = finalizeAliasDraft(currentDraft());
     const issues = aliasDraftIssues(finalized, language);
     if (issues.length > 0) {
@@ -177,18 +178,23 @@ export function AliasWizard({
       setErrorFocusToken((value) => value + 1);
       return;
     }
+    savingRef.current = true;
     setFieldErrors({});
     setSaving(true);
     setError(null);
     setPreflight(null);
-    const result = await onSave(finalized);
-    setSaving(false);
-    setPreflight(result.preflight);
-    if (result.error) setError(result.error);
-    const focusTarget = aliasSaveFocusTarget(result);
-    if (focusTarget) {
-      setErrorFocusTarget(focusTarget);
-      setErrorFocusToken((value) => value + 1);
+    try {
+      const result = await onSave(finalized);
+      setPreflight(result.preflight);
+      if (result.error) setError(result.error);
+      const focusTarget = aliasSaveFocusTarget(result);
+      if (focusTarget) {
+        setErrorFocusTarget(focusTarget);
+        setErrorFocusToken((value) => value + 1);
+      }
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 

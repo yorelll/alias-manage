@@ -2278,15 +2278,28 @@ test("C10: wizard fields live in a form whose Enter submit respects inner editor
     "wizardEnterSubmits({",
     'target?.closest(".row-editor, .tag-input, .preview-block")',
     "isComposing: event.nativeEvent.isComposing",
-    "if (saving) return;",
+    "const savingRef = useRef(false);",
+    "if (saving || savingRef.current) return;",
+    "savingRef.current = true;",
+    "savingRef.current = false;",
     'event.key === "Escape"',
   ]) {
     assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
   }
   assert.match(wizard, /onClick=\{save\} disabled=\{saving\} aria-busy=\{saving\}/);
   const saveStart = wizard.indexOf("const save = async");
-  assert.ok(saveStart > 0 && wizard.indexOf("if (saving) return;", saveStart) < wizard.indexOf("const finalized", saveStart),
+  assert.ok(saveStart > 0 && wizard.indexOf("if (saving || savingRef.current) return;", saveStart) < wizard.indexOf("const finalized", saveStart),
     "a save already in flight must not run twice");
+  assert.ok(
+    wizard.indexOf("savingRef.current = true;", saveStart) < wizard.indexOf("await onSave(finalized)", saveStart),
+    "the in-flight lock must be held synchronously before awaiting the save",
+  );
+  const wizardLf = wizard.split(String.fromCharCode(13)).join("");
+  assert.ok(
+    wizard.indexOf("savingRef.current = false;", saveStart) > wizard.indexOf("await onSave(finalized)", saveStart)
+      && wizardLf.includes("} finally {" + String.fromCharCode(10) + "      savingRef.current = false;" + String.fromCharCode(10) + "      setSaving(false);"),
+    "the in-flight lock resets even when the save settles with an error",
+  );
   const formStart = wizard.indexOf("<form");
   const formEnd = wizard.indexOf("</form>", formStart);
   assert.ok(formStart > 0 && formEnd > formStart);
