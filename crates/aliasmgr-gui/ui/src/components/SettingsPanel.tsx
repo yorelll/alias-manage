@@ -54,11 +54,22 @@ export function SettingsPanel({
   const [exampleError, setExampleError] = useState<string | null>(null);
   const [pendingDiscard, setPendingDiscard] = useState<"cancel" | "reload" | null>(null);
   const discardConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const reloadButtonRef = useRef<HTMLButtonElement | null>(null);
+  const returnFocusRef = useRef<"cancel" | "reload" | null>(null);
   const exampleCommand = configDirExampleCommand(platform);
 
-  // Opening the discard confirmation moves focus into it.
+  // Opening the discard confirmation moves focus into it; closing returns it
+  // to the trigger that opened it (or the main Cancel after discarding).
   useEffect(() => {
-    if (pendingDiscard) discardConfirmRef.current?.focus();
+    if (pendingDiscard) {
+      discardConfirmRef.current?.focus();
+      return;
+    }
+    const target = returnFocusRef.current;
+    returnFocusRef.current = null;
+    if (target === "cancel") cancelButtonRef.current?.focus();
+    else if (target === "reload") reloadButtonRef.current?.focus();
   }, [pendingDiscard]);
 
   // Localized copy notices must not survive a language switch.
@@ -148,11 +159,22 @@ export function SettingsPanel({
     void load();
   };
 
+  const dismissDiscard = () => {
+    if (pendingDiscard) returnFocusRef.current = pendingDiscard;
+    setPendingDiscard(null);
+  };
+
   const confirmDiscard = () => {
     const target = pendingDiscard;
-    setPendingDiscard(null);
-    if (target === "reload") void load();
-    else if (target === "cancel") cancel();
+    if (target === "reload") {
+      setPendingDiscard(null);
+      void load().then(() => reloadButtonRef.current?.focus());
+      return;
+    }
+    if (target === "cancel") {
+      returnFocusRef.current = "cancel";
+      cancel();
+    }
   };
 
   const copyExample = async () => {
@@ -301,7 +323,7 @@ export function SettingsPanel({
         <div className="discard-confirm" data-testid="settings-discard-confirm">
           <p className="hint warning" role="alert">{t("settings.discardConfirm")}</p>
           <div className="form-actions">
-            <button type="button" onClick={() => setPendingDiscard(null)} disabled={busy}>{t("common.cancel")}</button>
+            <button type="button" onClick={dismissDiscard} disabled={busy}>{t("common.cancel")}</button>
             <button type="button" ref={discardConfirmRef} className="btn-danger" onClick={confirmDiscard} disabled={busy}>
               {t("settings.discardConfirmAction")}
             </button>
@@ -312,8 +334,8 @@ export function SettingsPanel({
       {error && <p className="form-error" role="alert">{error}</p>}
 
       <div className="form-actions">
-        <button type="button" onClick={requestCancel} disabled={busy}>{t("common.cancel")}</button>
-        <button type="button" onClick={requestReload} disabled={busy}>{t("settings.reload")}</button>
+        <button type="button" ref={cancelButtonRef} onClick={requestCancel} disabled={busy}>{t("common.cancel")}</button>
+        <button type="button" ref={reloadButtonRef} onClick={requestReload} disabled={busy}>{t("settings.reload")}</button>
         <button type="button" className="btn-primary" onClick={save} disabled={busy}>
           {busy ? t("common.saving") : t("settings.save")}
         </button>

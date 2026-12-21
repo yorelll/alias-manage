@@ -53,10 +53,10 @@ h4 { font-size: 14px; }
 .tag-facet { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag-facet button.selected { background: #3269d6; border-color: #2456b4; color: #fff; font-weight: 600; }
 .alias-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; }
-.alias-table th, .alias-table td { padding: 10px 12px; border-bottom: 1px solid #edf0f5; text-align: left; vertical-align: top; line-height: 1.4; }
+.alias-table th, .alias-table td { padding: 10px 10px; border-bottom: 1px solid #edf0f5; text-align: left; vertical-align: top; line-height: 1.4; }
 .alias-table th { color: #63708a; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .alias-row-pending-delete { background: #fff4f2; }
-.alias-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 6px; width: 138px; }
+.alias-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 6px; width: 146px; }
 .alias-table tbody tr { transition: background-color var(--dur-hover) var(--ease-out); }
 .panel { margin-top: 24px; padding: 20px; border-radius: 12px; background: #fff; }
 .page-area > div > .panel:first-child { margin-top: 0; }

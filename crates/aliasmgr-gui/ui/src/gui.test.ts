@@ -1371,7 +1371,7 @@ test("A3: table buttons, status and tags stay on one line without widening the t
   assert.match(ruleBody(css, ".cell-target-type {"), /white-space:\s*normal;/);
   const actions = ruleBody(css, ".alias-actions {");
   assert.match(actions, /flex-wrap:\s*wrap;/);
-  assert.match(actions, /width:\s*138px;/, "the actions column reserves the confirm width in both states");
+  assert.match(actions, /width:\s*146px;/, "the actions column reserves the confirm width in both states");
   assert.match(ruleBody(css, ".status-text {"), /white-space:\s*nowrap;/);
   assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /white-space:\s*nowrap;/);
   assert.match(css, /\.alias-table button, \.alias-actions button, \.btn-details \{ white-space: nowrap; \}/);
@@ -1566,6 +1566,7 @@ test("successful delete moves focus to a sibling row or the page-heading fallbac
     "const focusAliasesTitle = useCallback(() => { titleRef.current?.focus(); }, []);",
     'ref={titleRef} tabIndex={-1}',
     "if (!deletedAliasId || aliases.length > 0) return;",
+    "setDeletedAliasId(null);",
     "if (focusWasLost) titleRef.current?.focus();",
   ]) {
     assert.ok(app.includes(fragment), `App is missing ${fragment}`);
@@ -1584,8 +1585,25 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
     assert.ok(reloadEffect.includes(fragment), `Doctor reload effect must clear ${fragment}`);
   }
   const settings = await source("SettingsPanel");
-  assert.ok(settings.includes("const discardConfirmRef = useRef<HTMLButtonElement | null>(null);"));
-  assert.ok(settings.includes("if (pendingDiscard) discardConfirmRef.current?.focus();"));
+  for (const fragment of [
+    "const discardConfirmRef = useRef<HTMLButtonElement | null>(null);",
+    "const cancelButtonRef = useRef<HTMLButtonElement | null>(null);",
+    "const reloadButtonRef = useRef<HTMLButtonElement | null>(null);",
+    "const returnFocusRef = useRef<\"cancel\" | \"reload\" | null>(null);",
+    "if (pendingDiscard) {",
+    "discardConfirmRef.current?.focus();",
+    "if (target === \"cancel\") cancelButtonRef.current?.focus();",
+    "else if (target === \"reload\") reloadButtonRef.current?.focus();",
+    "const dismissDiscard = () => {",
+    "if (pendingDiscard) returnFocusRef.current = pendingDiscard;",
+    "onClick={dismissDiscard}",
+    "ref={cancelButtonRef} onClick={requestCancel}",
+    "ref={reloadButtonRef} onClick={requestReload}",
+    "void load().then(() => reloadButtonRef.current?.focus());",
+    "returnFocusRef.current = \"cancel\";",
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
+  }
   assert.match(settings, /ref=\{discardConfirmRef\} className="btn-danger" onClick=\{confirmDiscard\}/);
 });
 

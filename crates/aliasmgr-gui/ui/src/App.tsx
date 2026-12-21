@@ -131,6 +131,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
     if (!deletedAliasId || aliases.length > 0) return;
     const active = document.activeElement;
     const focusWasLost = !active || active === document.body || !active.isConnected;
+    setDeletedAliasId(null);
     if (focusWasLost) titleRef.current?.focus();
   }, [aliases, deletedAliasId]);
 
