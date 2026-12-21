@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Settings, ShellStatus } from "../lib";
 import {
   SHELLS,
@@ -53,7 +53,13 @@ export function SettingsPanel({
   const [exampleCopied, setExampleCopied] = useState<string | null>(null);
   const [exampleError, setExampleError] = useState<string | null>(null);
   const [pendingDiscard, setPendingDiscard] = useState<"cancel" | "reload" | null>(null);
+  const discardConfirmRef = useRef<HTMLButtonElement | null>(null);
   const exampleCommand = configDirExampleCommand(platform);
+
+  // Opening the discard confirmation moves focus into it.
+  useEffect(() => {
+    if (pendingDiscard) discardConfirmRef.current?.focus();
+  }, [pendingDiscard]);
 
   // Localized copy notices must not survive a language switch.
   useEffect(() => {
@@ -296,7 +302,7 @@ export function SettingsPanel({
           <p className="hint warning" role="alert">{t("settings.discardConfirm")}</p>
           <div className="form-actions">
             <button type="button" onClick={() => setPendingDiscard(null)} disabled={busy}>{t("common.cancel")}</button>
-            <button type="button" className="btn-danger" onClick={confirmDiscard} disabled={busy}>
+            <button type="button" ref={discardConfirmRef} className="btn-danger" onClick={confirmDiscard} disabled={busy}>
               {t("settings.discardConfirmAction")}
             </button>
           </div>

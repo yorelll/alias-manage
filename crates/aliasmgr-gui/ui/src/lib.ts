@@ -108,6 +108,33 @@ export function toggleTag(selected: string[], tag: string): string[] {
   return selected.includes(tag) ? selected.filter((value) => value !== tag) : [...selected, tag];
 }
 
+/**
+ * Row whose Delete button takes focus after `deletedId` is removed: the next
+ * row in table order, otherwise the previous one, otherwise none.
+ */
+export function nextDeleteFocusTarget(orderedIds: string[], deletedId: string): string | null {
+  const index = orderedIds.indexOf(deletedId);
+  if (index < 0) return null;
+  return orderedIds[index + 1] ?? orderedIds[index - 1] ?? null;
+}
+
+/**
+ * Escape only cancels a pending delete when it comes from inside that row's
+ * confirmation cell and the row is visible; Escape in a search box or on a
+ * hidden page must not cancel the confirmation or steal focus.
+ */
+export function shouldCancelDeleteConfirm(options: {
+  key: string;
+  inPendingActions: boolean;
+  hidden: boolean;
+  defaultPrevented?: boolean;
+}): boolean {
+  return options.key === "Escape"
+    && options.inPendingActions
+    && !options.hidden
+    && !options.defaultPrevented;
+}
+
 export function emptyAliasDraft(): AliasDto {
   return {
     id: NEW_ALIAS_ID,

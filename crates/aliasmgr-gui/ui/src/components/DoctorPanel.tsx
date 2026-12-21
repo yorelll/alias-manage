@@ -60,6 +60,10 @@ export function DoctorPanel() {
     setLoading(true);
     setError(null);
     setOverrideError(null);
+    // A rescan replaces the findings, so any old copy feedback is stale.
+    setCopyNotice(null);
+    setCopyError(null);
+    setCopiedKey(null);
 
     Promise.allSettled([
       tauriInvoke("doctor_status"),

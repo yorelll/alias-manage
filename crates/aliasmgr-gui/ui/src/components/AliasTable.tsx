@@ -1,6 +1,14 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { AliasDto } from "../lib";
-import { pathModeLabel, pathOriginLabel, restrictionModeLabel, shellLabel, targetTypeLabel } from "../lib";
+import {
+  nextDeleteFocusTarget,
+  pathModeLabel,
+  pathOriginLabel,
+  restrictionModeLabel,
+  shellLabel,
+  shouldCancelDeleteConfirm,
+  targetTypeLabel,
+} from "../lib";
 import { useI18n } from "../language";
 
 interface AliasTableProps {
@@ -11,18 +19,34 @@ interface AliasTableProps {
   onCancelDelete?: () => void;
   pendingDeleteId?: string | null;
   confirmDeleteDisabled?: boolean;
+  /** Id of the alias most recently deleted; used to place focus after removal. */
+  deletedAliasId?: string | null;
+  /** Focus fallback when the deleted row leaves no sibling to land on. */
+  onDeleteFocusFallback?: () => void;
 }
 
 function environmentEntries(alias: AliasDto): Array<[string, string]> {
   return Object.entries(alias.environment ?? {});
 }
 
-export function AliasTable({ aliases, onEdit, onToggle, onDelete, onCancelDelete, pendingDeleteId, confirmDeleteDisabled }: AliasTableProps) {
+export function AliasTable({
+  aliases,
+  onEdit,
+  onToggle,
+  onDelete,
+  onCancelDelete,
+  pendingDeleteId,
+  confirmDeleteDisabled,
+  deletedAliasId,
+  onDeleteFocusFallback,
+}: AliasTableProps) {
   const { language, t } = useI18n();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const pendingConfirmRef = useRef<HTMLButtonElement | null>(null);
   const deleteButtons = useRef(new Map<string, HTMLButtonElement>());
   const returnFocusId = useRef<string | null>(null);
+  const previousAliasIds = useRef<string[]>(aliases.map((alias) => alias.id));
+  const handledDeleteId = useRef<string | null>(null);
 
   // Entering the confirm state moves keyboard focus onto the confirm button
   // (kept focusable with aria-disabled while the arm delay runs).
@@ -30,20 +54,6 @@ export function AliasTable({ aliases, onEdit, onToggle, onDelete, onCancelDelete
     if (!pendingDeleteId) return;
     pendingConfirmRef.current?.focus();
   }, [pendingDeleteId]);
-
-  // Escape cancels a pending delete; focus returns to that row's Delete button.
-  useEffect(() => {
-    if (!pendingDeleteId || !onCancelDelete) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) {
-        event.preventDefault();
-        returnFocusId.current = pendingDeleteId;
-        onCancelDelete();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [pendingDeleteId, onCancelDelete]);
 
   // Leaving the confirm state (Cancel or Escape) restores focus to the row.
   useEffect(() => {
@@ -54,6 +64,24 @@ export function AliasTable({ aliases, onEdit, onToggle, onDelete, onCancelDelete
     const target = deleteButtons.current.get(id);
     if (target?.isConnected) target.focus();
   }, [pendingDeleteId]);
+
+  // A successful delete unmounts the row: move focus to the next (or previous)
+  // row's Delete button, or to the caller's fallback when the table is empty.
+  useEffect(() => {
+    const previousIds = previousAliasIds.current;
+    previousAliasIds.current = aliases.map((alias) => alias.id);
+    if (!deletedAliasId) return;
+    if (aliases.some((alias) => alias.id === deletedAliasId)) return;
+    if (handledDeleteId.current === deletedAliasId) return;
+    handledDeleteId.current = deletedAliasId;
+    const active = document.activeElement;
+    const focusWasLost = !active || active === document.body || !active.isConnected;
+    if (!focusWasLost) return;
+    const targetId = nextDeleteFocusTarget(previousIds, deletedAliasId);
+    const target = targetId ? deleteButtons.current.get(targetId) : null;
+    if (target?.isConnected) target.focus();
+    else onDeleteFocusFallback?.();
+  }, [aliases, deletedAliasId, onDeleteFocusFallback]);
 
   const shellsText = (alias: AliasDto) => alias.shells.map((shell) => shellLabel(shell, language)).join(", ") || "—";
 
@@ -103,13 +131,29 @@ export function AliasTable({ aliases, onEdit, onToggle, onDelete, onCancelDelete
                     ? <span className="tag-chip-list">{alias.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</span>
                     : "—"}</td>
                   <td><span className={`status-text ${alias.enabled ? "is-enabled" : "is-disabled"}`}>{t(alias.enabled ? "table.enabled" : "table.disabled")}</span></td>
-                  <td className="alias-actions">
-                    {onToggle && (
+                  <td
+                    className="alias-actions"
+                    onKeyDown={pending ? (event) => {
+                      const current = event.currentTarget;
+                      const hidden = Boolean(current.closest("[hidden]")) || current.getClientRects().length === 0;
+                      if (onCancelDelete && shouldCancelDeleteConfirm({
+                        key: event.key,
+                        inPendingActions: true,
+                        hidden,
+                        defaultPrevented: event.defaultPrevented,
+                      })) {
+                        event.preventDefault();
+                        returnFocusId.current = alias.id;
+                        onCancelDelete();
+                      }
+                    } : undefined}
+                  >
+                    {!pending && onToggle && (
                       <button type="button" onClick={() => onToggle(alias)} aria-label={t(alias.enabled ? "table.disableAria" : "table.enableAria", { name: alias.name })}>
                         {t(alias.enabled ? "table.disable" : "table.enable")}
                       </button>
                     )}
-                    {onEdit && <button type="button" onClick={() => onEdit(alias)} aria-label={t("table.editAria", { name: alias.name })}>{t("table.edit")}</button>}
+                    {!pending && onEdit && <button type="button" onClick={() => onEdit(alias)} aria-label={t("table.editAria", { name: alias.name })}>{t("table.edit")}</button>}
                     {onDelete && (pending ? (
                       <>
                         <button

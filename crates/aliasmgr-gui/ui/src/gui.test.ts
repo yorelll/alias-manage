@@ -31,6 +31,7 @@ import {
   manualOnlyBoundary,
   mergeEditedAlias,
   nextDataVersion,
+  nextDeleteFocusTarget,
   normalizeDoctorFindings,
   normalizeFixedArgs,
   normalizeImportReport,
@@ -60,6 +61,7 @@ import {
   severityCounts,
   shellInstallArgs,
   shellLabel,
+  shouldCancelDeleteConfirm,
   statusShellText,
   syncAliasesArgs,
   syncErrorMessage,
@@ -1361,15 +1363,24 @@ test("A2: every previously ghost class now has a CSS rule", async () => {
   assert.notEqual(warning.match(/color:\s*(#[0-9a-f]+)/)?.[1], "#63708a");
 });
 
-test("A3: table buttons, headers, status and tags stay on one line", async () => {
+test("A3: table buttons, status and tags stay on one line without widening the table", async () => {
   const css = await stylesText();
-  assert.match(ruleBody(css, ".alias-table th {"), /white-space:\s*nowrap;/);
-  assert.match(ruleBody(css, ".alias-actions {"), /flex-wrap:\s*nowrap;/);
+  const header = ruleBody(css, ".alias-table th {");
+  assert.equal(/white-space:\s*nowrap/.test(header), false,
+    "headers may wrap so long uppercase labels do not widen the table");
+  assert.match(ruleBody(css, ".cell-target-type {"), /white-space:\s*normal;/);
+  const actions = ruleBody(css, ".alias-actions {");
+  assert.match(actions, /flex-wrap:\s*wrap;/);
+  assert.match(actions, /width:\s*138px;/, "the actions column reserves the confirm width in both states");
   assert.match(ruleBody(css, ".status-text {"), /white-space:\s*nowrap;/);
   assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /white-space:\s*nowrap;/);
   assert.match(css, /\.alias-table button, \.alias-actions button, \.btn-details \{ white-space: nowrap; \}/);
-  assert.match(css, /\.cell-target-type \{ white-space: nowrap; \}/);
-  assert.match(css, /\.cell-target, \.cell-description \{ overflow-wrap: anywhere; \}/);
+  assert.match(css, /\.alias-actions button \{ padding: 4px 6px; min-height: 28px; font-size: 14px; \}/,
+    "compact action buttons keep the confirm state from widening the table");
+  assert.match(css, /\.alias-table \.cell-name, \.alias-table \.cell-target, \.alias-table \.cell-description \{ overflow-wrap: anywhere; \}/,
+    "long-text cells must beat the table-wide overflow-wrap: normal rule");
+  assert.equal(css.includes(".cell-target, .cell-description { overflow-wrap: anywhere; }"), false,
+    "the lower-specificity long-text rule would be overridden by .alias-table td");
   assert.equal(css.includes(".alias-table td { overflow-wrap: anywhere; }"), false,
     "anywhere wrapping must be limited to long-text cells");
   const table = await source("AliasTable");
@@ -1400,12 +1411,23 @@ test("A5: interaction feedback is short, pointer-gated and reduced-motion aware"
   assert.match(css, /--dur-press:\s*120ms;/);
   assert.match(css, /@media \(hover: hover\) and \(pointer: fine\) \{/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{/);
-  assert.match(css, /:where\(button\):active:not\(:disabled\) \{ transform: scale\(0\.97\); \}/);
+  assert.match(css, /:where\(button\):active:not\(:disabled\):not\(\[aria-disabled="true"\]\) \{ transform: scale\(0\.97\); \}/);
   assert.match(css, /\.alias-table tbody tr:hover \{ background: #f6f9ff; \}/);
-  assert.match(css, /\.btn-danger:hover:not\(:disabled\)/);
+  assert.match(css, /\.btn-danger:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)/);
+  assert.match(css, /:where\(button:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)\)/);
+  assert.match(css, /\.tag-chip-list button:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\) \{ background: #e3eaf5;/);
+  assert.equal(css.includes(".tag-chip-list button { cursor: pointer; }"), false);
   assert.equal(css.includes("transition: all"), false);
   assert.equal(css.includes("animation:"), false);
   assert.equal(css.includes("@keyframes"), false);
+});
+
+test("A4/A8 cleanup: one title rule, danger buttons share the control height, no duplicate disabled rule", async () => {
+  const css = await stylesText();
+  assert.match(css, /h1, \.page-title \{ font-size: 28px; font-weight: 700; \}/);
+  assert.equal(/font-size/.test(ruleBody(css, ".page-title {")), false);
+  assert.match(css, /\.btn-add-alias, \.btn-primary, \.btn-secondary, \.btn-danger \{[^}]*min-height: 34px;/);
+  assert.equal(css.includes(".btn-add-alias:disabled { cursor: not-allowed; }"), false);
 });
 
 test("A7: Doctor findings draw their own disclosure chevron and flip it open", async () => {
@@ -1441,7 +1463,7 @@ test("A9: each page has a focusable heading and navigation moves focus to it", a
     'data-page="sync"',
     'data-page="doctor"',
     'data-page="settings"',
-    "focusPageHeading.current = true",
+    "focusPageHeading.current = id !== page",
     "focusPageHeading.current = false",
     "pageAreaRef.current?.querySelector",
     "<main className=\"page-area\"",
@@ -1461,13 +1483,13 @@ test("A6: delete confirmation focuses Confirm, explains arming, and cancels on E
     'className="visually-hidden" role="status"',
     't("table.deleteArming")',
     't("table.deleteArmingStatus")',
-    'event.key === "Escape"',
     "returnFocusId.current = alias.id",
-    "returnFocusId.current = pendingDeleteId",
     "deleteButtons.current.get(id)",
     "target?.isConnected",
     "if (!confirmDeleteDisabled) onDelete(alias)",
     't("table.confirmDelete")',
+    "!pending && onToggle",
+    "!pending && onEdit",
   ]) {
     assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
   }
@@ -1475,6 +1497,96 @@ test("A6: delete confirmation focuses Confirm, explains arming, and cancels on E
   assert.ok(app.includes("const DELETE_ARM_DELAY_MS = 450;"));
   assert.ok(app.includes("setDeleteArmed(true)"));
   assert.ok(app.includes("confirmDeleteDisabled={!deleteArmed}"));
+});
+
+test("delete Escape is scoped to the pending action cell and hidden rows are ignored", async () => {
+  const table = await source("AliasTable");
+  for (const fragment of [
+    "shouldCancelDeleteConfirm({",
+    "inPendingActions: true",
+    "current.closest(\"[hidden]\")",
+    "current.getClientRects().length === 0",
+    "onKeyDown={pending ? (event) => {",
+  ]) {
+    assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
+  }
+  assert.equal(table.includes('document.addEventListener("keydown"'), false,
+    "a document-level Escape listener would cancel deletes from unrelated controls or hidden pages");
+  // Table-level Escape is handled on the pending action cell itself, not globally.
+  const helperIndex = table.indexOf("shouldCancelDeleteConfirm({");
+  const cellIndex = table.indexOf('className="alias-actions"');
+  assert.ok(cellIndex >= 0 && helperIndex > cellIndex, "the Escape handler must live on the pending actions cell");
+});
+
+test("Escape cancels a pending delete only from the visible pending action cell", () => {
+  const base = { key: "Escape", inPendingActions: true, hidden: false };
+  assert.equal(shouldCancelDeleteConfirm(base), true, "Escape inside the visible pending cell cancels");
+  assert.equal(shouldCancelDeleteConfirm({ ...base, key: "Enter" }), false);
+  assert.equal(shouldCancelDeleteConfirm({ ...base, key: "a" }), false);
+  assert.equal(shouldCancelDeleteConfirm({ ...base, inPendingActions: false }), false,
+    "Escape from the search box or any other control must not cancel a pending delete");
+  assert.equal(shouldCancelDeleteConfirm({ ...base, hidden: true }), false,
+    "hidden pages must not react to Escape");
+  assert.equal(shouldCancelDeleteConfirm({ ...base, defaultPrevented: true }), false);
+  assert.equal(shouldCancelDeleteConfirm({ ...base, inPendingActions: false, hidden: true }), false);
+});
+
+test("delete focus target picks the next row, then the previous one, then none", () => {
+  assert.equal(nextDeleteFocusTarget(["a", "b", "c"], "a"), "b");
+  assert.equal(nextDeleteFocusTarget(["a", "b", "c"], "b"), "c");
+  assert.equal(nextDeleteFocusTarget(["a", "b", "c"], "c"), "b", "last row falls back to the previous row");
+  assert.equal(nextDeleteFocusTarget(["a", "b"], "b"), "a");
+  assert.equal(nextDeleteFocusTarget(["a"], "a"), null, "no sibling left -> caller fallback");
+  assert.equal(nextDeleteFocusTarget([], "a"), null);
+  assert.equal(nextDeleteFocusTarget(["a", "b"], "missing"), null);
+});
+
+test("successful delete moves focus to a sibling row or the page-heading fallback", async () => {
+  const table = await source("AliasTable");
+  for (const fragment of [
+    "deletedAliasId?: string | null",
+    "onDeleteFocusFallback?: () => void",
+    "previousAliasIds",
+    "handledDeleteId",
+    "nextDeleteFocusTarget(previousIds, deletedAliasId)",
+    "const focusWasLost = !active || active === document.body || !active.isConnected;",
+    "if (target?.isConnected) target.focus();",
+    "else onDeleteFocusFallback?.();",
+  ]) {
+    assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
+  }
+  assert.ok(table.indexOf("if (!focusWasLost) return;") > table.indexOf("handledDeleteId.current = deletedAliasId;"),
+    "a live focus elsewhere must not be stolen");
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    "const [deletedAliasId, setDeletedAliasId]",
+    "setDeletedAliasId(alias.id);",
+    "deletedAliasId={deletedAliasId}",
+    "onDeleteFocusFallback={focusAliasesTitle}",
+    "const focusAliasesTitle = useCallback(() => { titleRef.current?.focus(); }, []);",
+    'ref={titleRef} tabIndex={-1}',
+    "if (!deletedAliasId || aliases.length > 0) return;",
+    "if (focusWasLost) titleRef.current?.focus();",
+  ]) {
+    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
+  }
+});
+
+test("navigation, doctor rescan and settings discard keep focus predictable", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.ok(app.includes("focusPageHeading.current = id !== page;"),
+    "clicking the current page must not leave a pending heading-focus flag");
+  const doctor = await source("DoctorPanel");
+  const reloadStart = doctor.indexOf("}, [reloadToken]);");
+  assert.ok(reloadStart > 0);
+  const reloadEffect = doctor.slice(doctor.indexOf("useEffect(() => {", doctor.indexOf("setActionError(null);")), reloadStart);
+  for (const fragment of ["setCopyNotice(null);", "setCopyError(null);", "setCopiedKey(null);"]) {
+    assert.ok(reloadEffect.includes(fragment), `Doctor reload effect must clear ${fragment}`);
+  }
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes("const discardConfirmRef = useRef<HTMLButtonElement | null>(null);"));
+  assert.ok(settings.includes("if (pendingDiscard) discardConfirmRef.current?.focus();"));
+  assert.match(settings, /ref=\{discardConfirmRef\} className="btn-danger" onClick=\{confirmDiscard\}/);
 });
 
 test("A9: alias page errors use the shared error style and the tag input commits on blur", async () => {

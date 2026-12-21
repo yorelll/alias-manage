@@ -112,16 +112,27 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
   const [wizard, setWizard] = useState<WizardState | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [deleteArmed, setDeleteArmed] = useState(false);
+  const [deletedAliasId, setDeletedAliasId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<AutoSyncNotice | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const deleteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasLoaded = useRef(false);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const focusAliasesTitle = useCallback(() => { titleRef.current?.focus(); }, []);
 
   useEffect(() => () => {
     if (deleteTimer.current) clearTimeout(deleteTimer.current);
   }, []);
+
+  // Deleting the last visible row unmounts the table; fall back to the title.
+  useEffect(() => {
+    if (!deletedAliasId || aliases.length > 0) return;
+    const active = document.activeElement;
+    const focusWasLost = !active || active === document.body || !active.isConnected;
+    if (focusWasLost) titleRef.current?.focus();
+  }, [aliases, deletedAliasId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -177,6 +188,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
         await tauriInvoke("delete_alias", { id: alias.id }),
       );
       showAutoSync(autoSyncNotice(result.autoSync, language));
+      setDeletedAliasId(alias.id);
       cancelDelete();
       setError(null);
       refresh();
@@ -249,7 +261,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
   return (
     <div data-testid="aliases-page" tabIndex={-1}>
       <div className="page-header">
-        <h1 className="page-title" tabIndex={-1}>{t("aliases.title")}</h1>
+        <h1 className="page-title" ref={titleRef} tabIndex={-1}>{t("aliases.title")}</h1>
         <div className="page-actions">
           {onOpenImport && (
             <button type="button" className="btn-secondary" onClick={onOpenImport}>{t("aliases.import")}</button>
@@ -328,6 +340,8 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
             onCancelDelete={cancelDelete}
             pendingDeleteId={pendingDeleteId}
             confirmDeleteDisabled={!deleteArmed}
+            deletedAliasId={deletedAliasId}
+            onDeleteFocusFallback={focusAliasesTitle}
           />
           {filtered && aliases.length === SEARCH_LIMIT && (
             <p className="result-limit-notice" role="status">{t("aliases.resultLimit", { limit: SEARCH_LIMIT })}</p>
@@ -540,7 +554,7 @@ export function App() {
         <nav className="sidebar" aria-label={i18n.t("nav.aria")}>
           <span className="sidebar-title">{i18n.t("app.title")}</span>
           <ul className="sidebar-nav">
-            {NAV_ITEMS.map(({ id, labelKey }) => <li key={id}><button className={`sidebar-nav-item${page === id ? " active" : ""}`} onClick={() => { focusPageHeading.current = true; setPage(id); }} aria-current={page === id ? "page" : undefined}>{i18n.t(labelKey)}</button></li>)}
+            {NAV_ITEMS.map(({ id, labelKey }) => <li key={id}><button className={`sidebar-nav-item${page === id ? " active" : ""}`} onClick={() => { focusPageHeading.current = id !== page; setPage(id); }} aria-current={page === id ? "page" : undefined}>{i18n.t(labelKey)}</button></li>)}
           </ul>
         </nav>
         <div className="main-content">
