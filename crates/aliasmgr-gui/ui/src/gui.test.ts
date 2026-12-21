@@ -693,10 +693,19 @@ test("AliasWizard exposes complete create/edit fields, preview, and draft-preser
 
 test("AliasTable renders every required column, tooltip, expansion, and action", async () => {
   const table = await source("AliasTable");
-  for (const header of ["table.name", "table.target", "table.targetType", "table.shells", "table.description", "table.tags", "table.status", "table.actions"]) {
+  for (const header of ["table.name", "table.target", "table.description", "table.tags", "table.status", "table.actions"]) {
     assert.ok(table.includes(`t("${header}")`), `table is missing ${header}`);
   }
-  for (const fragment of ["title={alias.description}", "table-scroll", "alias.shells.map", "alias.enabled", "table.confirmDelete", "pathModeLabel", "working_directory", "environment", "fixed_args"]) {
+  // Target type and shells are secondary metadata: they live in the expandable
+  // details row instead of widening the main table past the default window.
+  assert.equal(table.includes('t("table.targetType")'), false, "target type must not be a main-table column");
+  assert.equal(table.includes('t("table.shells")'), false, "shells must not be a main-table column");
+  for (const fragment of [
+    "title={alias.description}", "table-scroll", "alias.shells.map", "alias.enabled",
+    "table.confirmDelete", "pathModeLabel", "working_directory", "environment", "fixed_args",
+    'role="region"', 'aria-label={t("table.scrollRegion")}', "tabIndex={0}", "colSpan={7}",
+    't("detail.targetType")', 't("detail.shells")',
+  ]) {
     assert.ok(table.includes(fragment), `table is missing ${fragment}`);
   }
 });
@@ -811,8 +820,10 @@ test("accessibility styles provide focus-visible, horizontal table scroll, and r
   const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
   assert.ok(css.includes(":focus-visible"));
   assert.ok(css.includes("overflow-x: auto"));
-  assert.ok(css.includes("min-width: 940px"));
-  assert.ok(css.includes("@media (max-width: 760px)"));
+  assert.ok(css.includes("min-width: 640px"));
+  assert.ok(css.includes("@media (max-width: 940px)"));
+  assert.equal(css.includes("min-width: 940px"), false, "the 940px floor must not reintroduce default-window overflow");
+  assert.equal(css.includes("@media (max-width: 760px)"), false, "the 760px breakpoint is below the 860px minimum window");
   assert.ok(css.includes("visually-hidden"));
 });
 
@@ -1399,7 +1410,8 @@ test("A3: table buttons, status and tags stay on one line without widening the t
   const header = ruleBody(css, ".alias-table th {");
   assert.equal(/white-space:\s*nowrap/.test(header), false,
     "headers may wrap so long uppercase labels do not widen the table");
-  assert.match(ruleBody(css, ".cell-target-type {"), /white-space:\s*normal;/);
+  assert.equal(css.includes(".cell-target-type"), false,
+    "the removed target-type column must not leave dead cell rules behind");
   const actions = ruleBody(css, ".alias-actions {");
   assert.match(actions, /flex-wrap:\s*wrap;/);
   assert.match(actions, /width:\s*146px;/, "the actions column reserves the confirm width in both states");
@@ -1416,8 +1428,11 @@ test("A3: table buttons, status and tags stay on one line without widening the t
   assert.equal(css.includes(".alias-table td { overflow-wrap: anywhere; }"), false,
     "anywhere wrapping must be limited to long-text cells");
   const table = await source("AliasTable");
-  for (const fragment of ["cell-target-type", "cell-shells", 'className="tag-chip-list"', 'className="tag-chip"']) {
+  for (const fragment of ['className="tag-chip-list"', 'className="tag-chip"']) {
     assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
+  }
+  for (const removed of ["cell-target-type", "cell-shells"]) {
+    assert.equal(table.includes(removed), false, `AliasTable still renders the removed ${removed} cell`);
   }
 });
 

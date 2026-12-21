@@ -86,15 +86,18 @@ export function AliasTable({
   const shellsText = (alias: AliasDto) => alias.shells.map((shell) => shellLabel(shell, language)).join(", ") || "—";
 
   return (
-    <div className="table-scroll">
+    <div
+      className="table-scroll"
+      role="region"
+      aria-label={t("table.scrollRegion")}
+      tabIndex={0}
+    >
       <table className="alias-table">
         <thead>
           <tr>
             <th scope="col"><span className="visually-hidden">{t("table.detailsHidden")}</span></th>
             <th scope="col">{t("table.name")}</th>
             <th scope="col">{t("table.target")}</th>
-            <th scope="col">{t("table.targetType")}</th>
-            <th scope="col">{t("table.shells")}</th>
             <th scope="col">{t("table.description")}</th>
             <th scope="col">{t("table.tags")}</th>
             <th scope="col">{t("table.status")}</th>
@@ -124,8 +127,6 @@ export function AliasTable({
                   </td>
                   <td className="cell-name">{alias.name}</td>
                   <td className="cell-target">{alias.executable}</td>
-                  <td className="cell-target-type">{targetTypeLabel(alias.target_type, language)}</td>
-                  <td className="cell-shells">{shellsText(alias)}</td>
                   <td className="cell-description" title={alias.description}>{alias.description || "—"}</td>
                   <td className="cell-tags">{alias.tags.length > 0
                     ? <span className="tag-chip-list">{alias.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</span>
@@ -201,7 +202,7 @@ export function AliasTable({
                 </tr>
                 {expanded && (
                   <tr key={`${alias.id}-details`} id={detailsId} className="alias-details-row">
-                    <td colSpan={9}>
+                    <td colSpan={7}>
                       <dl className="detail-grid">
                         <dt>{t("detail.targetType")}</dt><dd>{targetTypeLabel(alias.target_type, language)}</dd>
                         <dt>{t("detail.shells")}</dt><dd>{shellsText(alias)}</dd>

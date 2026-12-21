@@ -155,12 +155,11 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; }
 
 /* Tables scroll horizontally instead of clipping columns at narrow widths. */
 .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.alias-table { min-width: 940px; }
+.alias-table { min-width: 640px; }
 .alias-table th, .alias-table td { overflow-wrap: normal; }
 .alias-table button, .alias-actions button, .btn-details { white-space: nowrap; }
 .alias-actions button { min-width: 56px; padding: 4px 6px; min-height: 28px; font-size: 14px; }
 .cell-name { font-weight: 600; }
-.cell-target-type { white-space: normal; }
 .cell-target, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .alias-table .cell-name, .alias-table .cell-target, .alias-table .cell-description { overflow-wrap: anywhere; }
 .cell-description { max-width: 280px; }
@@ -358,7 +357,7 @@ input[readonly] { color: #3c4a63; background: #eef2f8; cursor: not-allowed; }
 .shell-loader-impact dd { margin: 0; overflow-wrap: anywhere; }
 
 /* Small-window layout: navigation wraps, content stays reachable. */
-@media (max-width: 760px) {
+@media (max-width: 940px) {
   .app-layout { flex-direction: column; }
   .sidebar { width: 100%; flex: 0 0 auto; padding: 12px; }
   .sidebar-title { padding: 0 8px 8px; }
