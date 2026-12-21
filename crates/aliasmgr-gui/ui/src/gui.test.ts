@@ -7,6 +7,7 @@ import {
   aliasArgvPreview,
   aliasDraftIssues,
   aliasFiltersActive,
+  aliasSaveFocusTarget,
   claimAliasBusy,
   clearAliasFilters,
   configDirExampleCommand,
@@ -66,6 +67,7 @@ import {
   shellInstallArgs,
   shellLabel,
   shouldCancelDeleteConfirm,
+  shouldRestoreRowFocus,
   statusShellText,
   syncAliasesArgs,
   syncErrorMessage,
@@ -1455,6 +1457,9 @@ test("A3: table buttons, status and tags stay on one line without widening the t
   for (const removed of ["cell-target-type", "cell-shells"]) {
     assert.equal(table.includes(removed), false, `AliasTable still renders the removed ${removed} cell`);
   }
+  const i18nSource = await readFile(new URL("./i18n.ts", import.meta.url), "utf8");
+  assert.equal(i18nSource.includes('"table.targetType"'), false, "dead target-type header key must be removed");
+  assert.equal(i18nSource.includes('"table.shells"'), false, "dead shells header key must be removed");
 });
 
 test("A4: focus rings, sidebar state and disabled controls meet contrast", async () => {
@@ -1979,4 +1984,79 @@ test("B7: in-progress copy stays on the primary action", async () => {
   assert.equal(importer.includes('{busy === "confirm" ? t("import.importingShort") : t("common.cancel")}'), false,
     "Cancel must keep its label while importing");
   assert.match(importer, /onClick=\{confirm\}[^>]*aria-busy=\{busy === "confirm"\}[^>]*>\s*\{busy === "confirm" \? t\("import\.importingShort"\) : t\("import\.confirm"\)\}/);
+});
+
+test("B3 follow-up: failed saves focus the error or blocking preflight summary", async () => {
+  const okPreflight = { ok: true, problems: [] };
+  const blockedPreflight = {
+    ok: false,
+    problems: [{ shell: "bash", code: "shell_disabled", message: "disabled", loaderTarget: null }],
+  };
+  assert.equal(aliasSaveFocusTarget({ error: null, preflight: null }), null);
+  assert.equal(aliasSaveFocusTarget({ error: null, preflight: okPreflight }), null);
+  assert.equal(aliasSaveFocusTarget({ error: null, preflight: blockedPreflight }), "preflight");
+  assert.equal(aliasSaveFocusTarget({ error: "boom", preflight: null }), "error");
+  assert.equal(aliasSaveFocusTarget({ error: "boom", preflight: blockedPreflight }), "error",
+    "error copy must stay the focus target when preflight also blocks");
+
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    "aliasSaveFocusTarget",
+    "const preflightRef = useRef<HTMLDivElement | null>(null);",
+    "ref={preflightRef}",
+    'role="alert"',
+    'data-testid="alias-preflight-block"',
+    'const [errorFocusTarget, setErrorFocusTarget] = useState<AliasSaveFocusTarget>("error")',
+    'const summary = errorFocusTarget === "preflight" ? preflightRef.current : errorSummaryRef.current',
+    'setErrorFocusTarget("error")',
+    "const focusTarget = aliasSaveFocusTarget(result);",
+    "setErrorFocusTarget(focusTarget);",
+    "summary.focus({ preventScroll: true })",
+    'summary.scrollIntoView?.({ block: "center" })',
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  assert.match(wizard, /<div\s+ref=\{preflightRef\}\s+className="preflight-block"\s+role="alert"\s+tabIndex=\{-1\}\s+data-testid="alias-preflight-block"/);
+  assert.ok(
+    wizard.indexOf("if (result.error) setError(result.error);") < wizard.indexOf("const focusTarget = aliasSaveFocusTarget(result);"),
+    "error copy must be stored before selecting the focus target",
+  );
+  assert.ok(
+    wizard.indexOf("setPreflight(result.preflight);") < wizard.indexOf("const focusTarget = aliasSaveFocusTarget(result);"),
+    "preflight state must be stored before selecting the focus target",
+  );
+});
+
+test("B5 follow-up: toggle focus returns only when the row is idle and focus was lost", async () => {
+  const base = { stillBusy: false, connected: true, disabled: false, activeIsBody: true };
+  assert.equal(shouldRestoreRowFocus(base), true);
+  assert.equal(shouldRestoreRowFocus({ ...base, stillBusy: true }), false);
+  assert.equal(shouldRestoreRowFocus({ ...base, connected: false }), false);
+  assert.equal(shouldRestoreRowFocus({ ...base, disabled: true }), false);
+  assert.equal(shouldRestoreRowFocus({ ...base, activeIsBody: false }), false,
+    "focus moved elsewhere must never be stolen");
+
+  const table = await source("AliasTable");
+  for (const fragment of [
+    "toggleFocusRef",
+    "shouldRestoreRowFocus",
+    'if (document.activeElement === button)',
+    "toggleFocusRef.current = { id: alias.id, element: button }",
+    "pending.element.focus()",
+    "}, [busyAliases]);",
+  ]) {
+    assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
+  }
+  assert.ok(
+    table.indexOf("toggleFocusRef.current = { id: alias.id, element: button }") < table.indexOf("onToggle(alias);"),
+    "the focused toggle must be captured before the request starts",
+  );
+});
+
+test("lib helpers keep their documentation attached to the right declarations", async () => {
+  const lib = (await readFile(new URL("./lib.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+  assert.match(lib, /\/\*\*\n \* Index a modal focus trap[^]*?\*\/\nexport function resolveFocusTrapIndex/);
+  assert.equal(/\/\*\*\n \* Index a modal focus trap[^]*?\*\/\nexport type AliasRowAction/.test(lib), false,
+    "the focus-trap docs must not attach to the row action type");
+  assert.match(lib, /\/\*\* Per-row action tracked[^]*?\*\/\nexport type AliasRowAction/);
 });

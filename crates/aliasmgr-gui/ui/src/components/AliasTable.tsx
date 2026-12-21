@@ -7,6 +7,7 @@ import {
   restrictionModeLabel,
   shellLabel,
   shouldCancelDeleteConfirm,
+  shouldRestoreRowFocus,
   targetTypeLabel,
 } from "../lib";
 import { useI18n } from "../language";
@@ -53,6 +54,26 @@ export function AliasTable({
   const returnFocusId = useRef<string | null>(null);
   const previousAliasIds = useRef<string[]>(aliases.map((alias) => alias.id));
   const handledDeleteId = useRef<string | null>(null);
+  const toggleFocusRef = useRef<{ id: string; element: HTMLButtonElement } | null>(null);
+
+  // Disabling the toggle while its request runs drops focus to the body; once
+  // the row is idle again, return focus unless the user moved it elsewhere.
+  useEffect(() => {
+    const pending = toggleFocusRef.current;
+    if (!pending) return;
+    if (busyAliases[pending.id]) return;
+    toggleFocusRef.current = null;
+    if (!pending.element.isConnected) return;
+    const active = document.activeElement;
+    if (shouldRestoreRowFocus({
+      stillBusy: false,
+      connected: pending.element.isConnected,
+      disabled: pending.element.disabled,
+      activeIsBody: !active || active === document.body,
+    })) {
+      pending.element.focus();
+    }
+  }, [busyAliases]);
 
   // Entering the confirm state moves keyboard focus onto the confirm button
   // (kept focusable with aria-disabled while the arm delay runs).
@@ -170,7 +191,13 @@ export function AliasTable({
                     {!pending && onToggle && (
                       <button
                         type="button"
-                        onClick={() => onToggle(alias)}
+                        onClick={(event) => {
+                          const button = event.currentTarget;
+                          if (document.activeElement === button) {
+                            toggleFocusRef.current = { id: alias.id, element: button };
+                          }
+                          onToggle(alias);
+                        }}
                         disabled={Boolean(rowBusy)}
                         aria-busy={toggling || undefined}
                         aria-label={t(alias.enabled ? "table.disableAria" : "table.enableAria", { name: alias.name })}

@@ -118,11 +118,9 @@ export function nextDeleteFocusTarget(orderedIds: string[], deletedId: string): 
   return orderedIds[index + 1] ?? orderedIds[index - 1] ?? null;
 }
 
-/**
- * Index a modal focus trap should move to for Tab/Shift+Tab, or null when the
- * browser's own next/previous movement already stays inside the trapped set.
- */
+/** Per-row action tracked while its command is in flight. */
 export type AliasRowAction = "toggle" | "delete";
+/** Map of alias id to its in-flight row action. */
 export type AliasBusyMap = Record<string, AliasRowAction>;
 
 /** Claim a row action unless that alias already has one in flight. */
@@ -138,6 +136,23 @@ export function releaseAliasBusy(busy: AliasBusyMap, id: string): AliasBusyMap {
   return next;
 }
 
+/**
+ * Whether focus lost while a row action ran should return to its trigger: only
+ * when the action finished, the control is usable and focus was not moved.
+ */
+export function shouldRestoreRowFocus(options: {
+  stillBusy: boolean;
+  connected: boolean;
+  disabled: boolean;
+  activeIsBody: boolean;
+}): boolean {
+  return !options.stillBusy && options.connected && !options.disabled && options.activeIsBody;
+}
+
+/**
+ * Index a modal focus trap should move to for Tab/Shift+Tab, or null when the
+ * browser's own next/previous movement already stays inside the trapped set.
+ */
 export function resolveFocusTrapIndex(options: { currentIndex: number; count: number; shiftKey: boolean }): number | null {
   const { currentIndex, count, shiftKey } = options;
   if (count <= 0) return null;
@@ -1520,6 +1535,15 @@ export function isAbsolutePath(
 
 export function validateAliasDraft(draft: AliasDto, language: Language = DEFAULT_LANGUAGE): string[] {
   return aliasDraftIssues(draft, language).map((issue) => issue.message);
+}
+
+export type AliasSaveFocusTarget = "error" | "preflight";
+
+/** Summary a failed save should focus: error copy wins, then a blocking preflight. */
+export function aliasSaveFocusTarget(result: Pick<SaveAliasOutcome, "error" | "preflight">): AliasSaveFocusTarget | null {
+  if (result.error) return "error";
+  if (result.preflight && !result.preflight.ok) return "preflight";
+  return null;
 }
 
 export type AliasDraftField = "name" | "executable" | "shells" | "target_type" | "restriction";

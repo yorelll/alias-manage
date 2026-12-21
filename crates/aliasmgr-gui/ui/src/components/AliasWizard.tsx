@@ -3,6 +3,7 @@ import type {
   AliasDraftField,
   AliasDto,
   AliasPreflight,
+  AliasSaveFocusTarget,
   EnvRow,
   PathRestriction,
   PreviewSnippet,
@@ -15,6 +16,7 @@ import {
   TARGET_TYPES,
   aliasArgvPreview,
   aliasDraftIssues,
+  aliasSaveFocusTarget,
   emptyAliasDraft,
   environmentToRows,
   finalizeAliasDraft,
@@ -67,6 +69,7 @@ export function AliasWizard({
   )));
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<AliasDraftField, string>>>({});
+  const [errorFocusTarget, setErrorFocusTarget] = useState<AliasSaveFocusTarget>("error");
   const [errorFocusToken, setErrorFocusToken] = useState(0);
   const [preflight, setPreflight] = useState<AliasPreflight | null>(null);
   const [shellStatuses, setShellStatuses] = useState<ShellStatus[]>(() => normalizeShellStatuses(initialShellStatuses));
@@ -78,6 +81,7 @@ export function AliasWizard({
   const previewToken = useRef(0);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const errorSummaryRef = useRef<HTMLParagraphElement | null>(null);
+  const preflightRef = useRef<HTMLDivElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -93,15 +97,16 @@ export function AliasWizard({
     };
   }, []);
 
-  // A failed save moves focus to the summary and scrolls it into view, so a
-  // keyboard user at the bottom of the form lands on the explanation.
+  // A failed save moves focus to the summary (error copy or blocking
+  // preflight) and scrolls it into view, so a keyboard user at the bottom of
+  // the form lands on the explanation.
   useEffect(() => {
     if (errorFocusToken === 0) return;
-    const summary = errorSummaryRef.current;
+    const summary = errorFocusTarget === "preflight" ? preflightRef.current : errorSummaryRef.current;
     if (!summary) return;
     summary.focus({ preventScroll: true });
     summary.scrollIntoView?.({ block: "center" });
-  }, [errorFocusToken]);
+  }, [errorFocusToken, errorFocusTarget]);
 
   // Localized validation/save/preview messages must not survive a language switch.
   useEffect(() => { setError(null); setFieldErrors({}); setPreviewError(null); setPreflight(null); }, [language]);
@@ -165,6 +170,7 @@ export function AliasWizard({
       for (const issue of issues) next[issue.field] = issue.message;
       setFieldErrors(next);
       setError(issues.map((issue) => issue.message).join(" "));
+      setErrorFocusTarget("error");
       setErrorFocusToken((value) => value + 1);
       return;
     }
@@ -175,8 +181,10 @@ export function AliasWizard({
     const result = await onSave(finalized);
     setSaving(false);
     setPreflight(result.preflight);
-    if (result.error) {
-      setError(result.error);
+    if (result.error) setError(result.error);
+    const focusTarget = aliasSaveFocusTarget(result);
+    if (focusTarget) {
+      setErrorFocusTarget(focusTarget);
       setErrorFocusToken((value) => value + 1);
     }
   };
@@ -247,7 +255,13 @@ export function AliasWizard({
       )}
 
       {preflight && !preflight.ok && (
-        <div className="preflight-block" role="alert" data-testid="alias-preflight-block">
+        <div
+          ref={preflightRef}
+          className="preflight-block"
+          role="alert"
+          tabIndex={-1}
+          data-testid="alias-preflight-block"
+        >
           <p className="form-error">{preflightMessage(preflight, language)}</p>
           <p className="hint">{t("preflight.draftKept")}</p>
           {onOpenShellSetup && (
