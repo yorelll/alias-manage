@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  AliasDraftField,
   AliasDto,
   AliasPreflight,
   EnvRow,
@@ -13,6 +14,7 @@ import {
   SHELLS,
   TARGET_TYPES,
   aliasArgvPreview,
+  aliasDraftIssues,
   emptyAliasDraft,
   environmentToRows,
   finalizeAliasDraft,
@@ -64,6 +66,8 @@ export function AliasWizard({
     initial.working_directory || initial.fixed_args.length > 0 || Object.keys(initial.environment).length > 0
   )));
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<AliasDraftField, string>>>({});
+  const [errorFocusToken, setErrorFocusToken] = useState(0);
   const [preflight, setPreflight] = useState<AliasPreflight | null>(null);
   const [shellStatuses, setShellStatuses] = useState<ShellStatus[]>(() => normalizeShellStatuses(initialShellStatuses));
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -73,6 +77,7 @@ export function AliasWizard({
   const [restrictionPath, setRestrictionPath] = useState("");
   const previewToken = useRef(0);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const errorSummaryRef = useRef<HTMLParagraphElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -88,8 +93,18 @@ export function AliasWizard({
     };
   }, []);
 
+  // A failed save moves focus to the summary and scrolls it into view, so a
+  // keyboard user at the bottom of the form lands on the explanation.
+  useEffect(() => {
+    if (errorFocusToken === 0) return;
+    const summary = errorSummaryRef.current;
+    if (!summary) return;
+    summary.focus({ preventScroll: true });
+    summary.scrollIntoView?.({ block: "center" });
+  }, [errorFocusToken]);
+
   // Localized validation/save/preview messages must not survive a language switch.
-  useEffect(() => { setError(null); setPreviewError(null); setPreflight(null); }, [language]);
+  useEffect(() => { setError(null); setFieldErrors({}); setPreviewError(null); setPreflight(null); }, [language]);
 
   // Shell availability labels (enabled / disabled / not installed) come from
   // the same core-backed status command the setup panels use. Prefer App's
@@ -116,6 +131,7 @@ export function AliasWizard({
   const update = (patch: Partial<AliasDto>) => {
     setDraft((value) => ({ ...value, ...patch }));
     setError(null);
+    setFieldErrors({});
     setPreflight(null);
     invalidatePreview();
   };
@@ -143,18 +159,26 @@ export function AliasWizard({
 
   const save = async () => {
     const finalized = finalizeAliasDraft(currentDraft());
-    const errors = validateAliasDraft(finalized, language);
-    if (errors.length > 0) {
-      setError(errors.join(" "));
+    const issues = aliasDraftIssues(finalized, language);
+    if (issues.length > 0) {
+      const next: Partial<Record<AliasDraftField, string>> = {};
+      for (const issue of issues) next[issue.field] = issue.message;
+      setFieldErrors(next);
+      setError(issues.map((issue) => issue.message).join(" "));
+      setErrorFocusToken((value) => value + 1);
       return;
     }
+    setFieldErrors({});
     setSaving(true);
     setError(null);
     setPreflight(null);
     const result = await onSave(finalized);
     setSaving(false);
     setPreflight(result.preflight);
-    if (result.error) setError(result.error);
+    if (result.error) {
+      setError(result.error);
+      setErrorFocusToken((value) => value + 1);
+    }
   };
 
   const runPreview = async () => {
@@ -210,7 +234,17 @@ export function AliasWizard({
     >
       <h2 id="alias-wizard-title">{initial ? t("wizard.editTitle", { name: initial.name }) : t("wizard.addTitle")}</h2>
 
-      {error && <p className="form-error" role="alert">{t("wizard.unableToSave", { error })}</p>}
+      {error && (
+        <p
+          ref={errorSummaryRef}
+          className="form-error"
+          role="alert"
+          tabIndex={-1}
+          data-testid="wizard-error-summary"
+        >
+          {t("wizard.unableToSave", { error })}
+        </p>
+      )}
 
       {preflight && !preflight.ok && (
         <div className="preflight-block" role="alert" data-testid="alias-preflight-block">
@@ -225,28 +259,35 @@ export function AliasWizard({
       )}
 
       <div className="field-grid">
-        <label className="field">
-          <span>{t("wizard.name")}</span>
+        <div className="field">
+          <label className="field-label" htmlFor="alias-name">{t("wizard.name")}</label>
           <input
+            id="alias-name"
             ref={nameRef}
             value={draft.name}
             onChange={(event) => update({ name: event.target.value })}
             placeholder={t("wizard.namePlaceholder")}
             autoComplete="off"
-            aria-invalid={Boolean(error) && !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(draft.name)}
+            aria-invalid={fieldErrors.name ? true : undefined}
+            aria-describedby={fieldErrors.name ? "alias-name-error" : undefined}
           />
-        </label>
+          {fieldErrors.name && <span id="alias-name-error" className="field-error">{fieldErrors.name}</span>}
+        </div>
 
         <div className="field">
           <label className="field-label" htmlFor="alias-target-type">{t("wizard.targetType")}</label>
           <select
             id="alias-target-type"
             value={draft.target_type}
-            aria-describedby="alias-target-type-hint"
+            aria-invalid={fieldErrors.target_type ? true : undefined}
+            aria-describedby={fieldErrors.target_type ? "alias-target-type-error alias-target-type-hint" : "alias-target-type-hint"}
             onChange={(event) => update({ target_type: event.target.value })}
           >
             {TARGET_TYPES.map((option) => <option key={option.value} value={option.value}>{targetTypeLabel(option.value, language)}</option>)}
           </select>
+          {fieldErrors.target_type && (
+            <span id="alias-target-type-error" className="field-error">{fieldErrors.target_type}</span>
+          )}
           {!TARGET_TYPES.some((option) => option.value === draft.target_type) && (
             <span className="hint">
               {t("wizard.unsupportedType", { type: targetTypeLabel(draft.target_type, language) })}
@@ -264,8 +305,15 @@ export function AliasWizard({
             placeholder={t("wizard.targetPlaceholder")}
             autoComplete="off"
             spellCheck={false}
-            aria-describedby={executableWarning ? "target-executable-warning" : undefined}
+            aria-invalid={fieldErrors.executable ? true : undefined}
+            aria-describedby={[
+              fieldErrors.executable ? "alias-target-error" : null,
+              executableWarning ? "target-executable-warning" : null,
+            ].filter(Boolean).join(" ") || undefined}
           />
+          {fieldErrors.executable && (
+            <span id="alias-target-error" className="field-error">{fieldErrors.executable}</span>
+          )}
           {executableWarning && (
             <span id="target-executable-warning" className="hint warning" role="status">
               {executableWarning}
@@ -281,7 +329,10 @@ export function AliasWizard({
           <textarea value={draft.description} onChange={(event) => update({ description: event.target.value })} rows={2} />
         </label>
 
-        <fieldset className="field-group field-full">
+        <fieldset
+          className="field-group field-full"
+          aria-describedby={fieldErrors.shells ? "alias-shells-error" : undefined}
+        >
           <legend>{t("wizard.shells")}</legend>
           <div className="check-group">
             {SHELLS.map((shell) => {
@@ -304,6 +355,9 @@ export function AliasWizard({
               );
             })}
           </div>
+          {fieldErrors.shells && (
+            <p id="alias-shells-error" className="field-error">{fieldErrors.shells}</p>
+          )}
           {unknownShells.length > 0 && (
             <p className="hint">{t("wizard.alsoTargets", { shells: unknownShells.map((shell) => shellLabel(shell, language)).join(", ") })}</p>
           )}
@@ -335,7 +389,12 @@ export function AliasWizard({
         </label>
 
         {restriction && (
-          <div className="field field-full restriction-editor" data-testid="restriction-editor">
+          <div
+            className="field field-full restriction-editor"
+            role="group"
+            data-testid="restriction-editor"
+            aria-describedby={fieldErrors.restriction ? "alias-restriction-error" : undefined}
+          >
             <p className="hint">{t("wizard.restrictionHint")}</p>
             <label className="field">
               <span>{t("wizard.restrictionMode")}</span>
@@ -372,6 +431,8 @@ export function AliasWizard({
                 <div className="row-editor-row">
                   <input
                     aria-label={t("wizard.restrictionPathAria", { index: restriction.paths.length + 1 })}
+                    aria-invalid={fieldErrors.restriction ? true : undefined}
+                    aria-describedby={fieldErrors.restriction ? "alias-restriction-error" : undefined}
                     value={restrictionPath}
                     onChange={(event) => setRestrictionPath(event.target.value)}
                     onKeyDown={(event) => {
@@ -389,6 +450,9 @@ export function AliasWizard({
                   </button>
                 </div>
               </div>
+              {fieldErrors.restriction && (
+                <p id="alias-restriction-error" className="field-error">{fieldErrors.restriction}</p>
+              )}
             </div>
           </div>
         )}

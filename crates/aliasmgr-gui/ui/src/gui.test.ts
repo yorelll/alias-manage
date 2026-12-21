@@ -5,6 +5,7 @@ import {
   SHELLS,
   TARGET_TYPES,
   aliasArgvPreview,
+  aliasDraftIssues,
   aliasFiltersActive,
   clearAliasFilters,
   configDirExampleCommand,
@@ -54,6 +55,7 @@ import {
   reloadCommandExplanation,
   reloadCommandLabel,
   reloadHover,
+  resolveFocusTrapIndex,
   restrictionModeLabel,
   rowsToEnvironment,
   settingsDirty,
@@ -1731,4 +1733,94 @@ test("A10: copy confirmation renders next to its trigger in Doctor and Sync", as
   assert.ok(generated.includes("copyFeedback(`shell-${result.shell}`)"));
   assert.equal(generated.includes('<p className="hint" role="status">{copied}</p>'), false,
     "copy confirmation must not sit at the bottom of the panel");
+});
+
+test("B3: alias draft issues map every validation failure to its field", () => {
+  assert.deepEqual(aliasDraftIssues(baseAlias(), "en"), []);
+  const invalid = {
+    ...baseAlias(),
+    name: "",
+    executable: "  ",
+    shells: [],
+    target_type: "raw_shell_command",
+    restriction: { mode: "whitelist" as const, paths: [] },
+  };
+  const issues = aliasDraftIssues(invalid, "en");
+  assert.deepEqual(issues.map((issue) => issue.field), [
+    "name", "executable", "shells", "target_type", "restriction",
+  ]);
+  assert.deepEqual(issues.map((issue) => issue.message), validateAliasDraft(invalid, "en"));
+  assert.match(issues[0].message, /Name must start/);
+  assert.match(issues[1].message, /required/);
+  assert.match(issues[2].message, /at least one shell/);
+  assert.match(issues[3].message, /not supported/);
+  assert.match(issues[4].message, /at least one absolute directory/);
+
+  const relative = aliasDraftIssues({
+    ...baseAlias(),
+    restriction: { mode: "blacklist", paths: ["relative"] },
+  }, "en");
+  assert.deepEqual(relative.map((issue) => issue.field), ["restriction"]);
+  assert.match(relative[0].message, /absolute path/);
+
+  const missingType = aliasDraftIssues({ ...baseAlias(), target_type: "" }, "en");
+  assert.deepEqual(missingType.map((issue) => issue.field), ["target_type"]);
+  assert.match(missingType[0].message, /Select a target type/);
+
+  const zh = aliasDraftIssues({ ...baseAlias(), name: "" }, "zh");
+  assert.equal(zh.length, 1);
+  assert.equal(zh[0].field, "name");
+  assert.match(zh[0].message, /名称必须/);
+
+  assert.deepEqual(aliasDraftIssues({ ...baseAlias(), restriction: null }, "en"), []);
+});
+
+test("B2: focus trap helper wraps only at the trapped set boundaries", () => {
+  assert.equal(resolveFocusTrapIndex({ currentIndex: 0, count: 0, shiftKey: false }), null);
+  assert.equal(resolveFocusTrapIndex({ currentIndex: -1, count: 2, shiftKey: false }), 0);
+  assert.equal(resolveFocusTrapIndex({ currentIndex: -1, count: 2, shiftKey: true }), 1);
+  assert.equal(resolveFocusTrapIndex({ currentIndex: 0, count: 2, shiftKey: false }), null);
+  assert.equal(resolveFocusTrapIndex({ currentIndex: 0, count: 2, shiftKey: true }), 1);
+  assert.equal(resolveFocusTrapIndex({ currentIndex: 1, count: 2, shiftKey: false }), 0);
+  assert.equal(resolveFocusTrapIndex({ currentIndex: 1, count: 2, shiftKey: true }), null);
+  assert.equal(resolveFocusTrapIndex({ currentIndex: 0, count: 1, shiftKey: false }), 0,
+    "a single trapped control wraps to itself");
+  assert.equal(resolveFocusTrapIndex({ currentIndex: 0, count: 1, shiftKey: true }), 0);
+});
+
+test("B3: wizard focuses a scrollable summary and links inline field errors", async () => {
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    "aliasDraftIssues",
+    "errorSummaryRef",
+    'data-testid="wizard-error-summary"',
+    "tabIndex={-1}",
+    "summary.focus({ preventScroll: true })",
+    'summary.scrollIntoView?.({ block: "center" })',
+    "setErrorFocusToken((value) => value + 1)",
+    "fieldErrors",
+    "aria-invalid={fieldErrors.name ? true : undefined}",
+    'aria-describedby={fieldErrors.name ? "alias-name-error" : undefined}',
+    'id="alias-name-error"',
+    'className="field-error"',
+    'aria-invalid={fieldErrors.executable ? true : undefined}',
+    'id="alias-target-error"',
+    'aria-invalid={fieldErrors.target_type ? true : undefined}',
+    'id="alias-target-type-error"',
+    'aria-describedby={fieldErrors.shells ? "alias-shells-error" : undefined}',
+    'id="alias-shells-error"',
+    'aria-invalid={fieldErrors.restriction ? true : undefined}',
+    'id="alias-restriction-error"',
+    'role="alert"',
+    "wizard.unableToSave",
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  assert.equal(
+    wizard.includes("aria-invalid={Boolean(error) && !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(draft.name)}"),
+    false,
+    "anonymous error state must be replaced by per-field validation state",
+  );
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".field-error {"), /color:\s*#8a2318;/);
 });

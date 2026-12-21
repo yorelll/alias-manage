@@ -63,6 +63,7 @@ export function ShellSettingsPanel({
   const [loaderOutcome, setLoaderOutcome] = useState<LoaderActionOutcome | null>(null);
   const [loaderError, setLoaderError] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const loaderOpenerRef = useRef<HTMLElement | null>(null);
   // The last App snapshot this panel adopted. Comparing references (rather
   // than only the editing/busy flags) keeps a local Rescan/Disable result from
   // being reverted by the unchanged prop when busy clears.
@@ -202,6 +203,11 @@ export function ShellSettingsPanel({
 
   /** Load the core impact preview for one shell; no profile is touched. */
   const openLoaderPlan = async (shell: string, action: LoaderAction) => {
+    // The trigger is disabled while the plan loads, so remember it now: once
+    // the dialog closes focus must return to the same action button.
+    loaderOpenerRef.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
     setBusy(`loader-plan-${shell}`);
     setError(null);
     setNotice(null);
@@ -492,6 +498,7 @@ export function ShellSettingsPanel({
           error={loaderError}
           onConfirm={() => void confirmLoaderAction()}
           onCancel={cancelLoaderAction}
+          opener={loaderOpenerRef.current}
         />
       )}
     </section>

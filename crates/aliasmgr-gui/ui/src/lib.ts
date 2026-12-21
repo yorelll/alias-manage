@@ -119,6 +119,18 @@ export function nextDeleteFocusTarget(orderedIds: string[], deletedId: string): 
 }
 
 /**
+ * Index a modal focus trap should move to for Tab/Shift+Tab, or null when the
+ * browser's own next/previous movement already stays inside the trapped set.
+ */
+export function resolveFocusTrapIndex(options: { currentIndex: number; count: number; shiftKey: boolean }): number | null {
+  const { currentIndex, count, shiftKey } = options;
+  if (count <= 0) return null;
+  if (currentIndex < 0) return shiftKey ? count - 1 : 0;
+  if (shiftKey) return currentIndex === 0 ? count - 1 : null;
+  return currentIndex === count - 1 ? 0 : null;
+}
+
+/**
  * Escape only cancels a pending delete when it comes from inside that row's
  * confirmation cell and the row is visible; Escape in a search box or on a
  * hidden page must not cancel the confirmation or steal focus.
@@ -1491,23 +1503,46 @@ export function isAbsolutePath(
 }
 
 export function validateAliasDraft(draft: AliasDto, language: Language = DEFAULT_LANGUAGE): string[] {
-  const errors: string[] = [];
+  return aliasDraftIssues(draft, language).map((issue) => issue.message);
+}
+
+export type AliasDraftField = "name" | "executable" | "shells" | "target_type" | "restriction";
+
+export interface AliasDraftIssue {
+  field: AliasDraftField;
+  message: string;
+}
+
+/**
+ * Validation issues keyed by the field they belong to, so the wizard can mark
+ * and describe each invalid control while still showing one summary alert.
+ */
+export function aliasDraftIssues(draft: AliasDto, language: Language = DEFAULT_LANGUAGE): AliasDraftIssue[] {
+  const issues: AliasDraftIssue[] = [];
   if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(draft.name)) {
-    errors.push(t(language, "validation.name"));
+    issues.push({ field: "name", message: t(language, "validation.name") });
   }
-  if (!draft.executable.trim()) errors.push(t(language, "validation.executable"));
-  if (normalizeShells(draft.shells).length === 0) errors.push(t(language, "validation.shells"));
-  if (!draft.target_type) errors.push(t(language, "validation.targetType"));
-  if (draft.target_type === "raw_shell_command") errors.push(t(language, "validation.rawShell"));
+  if (!draft.executable.trim()) {
+    issues.push({ field: "executable", message: t(language, "validation.executable") });
+  }
+  if (normalizeShells(draft.shells).length === 0) {
+    issues.push({ field: "shells", message: t(language, "validation.shells") });
+  }
+  if (!draft.target_type) {
+    issues.push({ field: "target_type", message: t(language, "validation.targetType") });
+  }
+  if (draft.target_type === "raw_shell_command") {
+    issues.push({ field: "target_type", message: t(language, "validation.rawShell") });
+  }
   const restriction = normalizeRestriction(draft.restriction);
   if (restriction) {
     if (restriction.paths.length === 0) {
-      errors.push(t(language, "validation.restrictionPaths"));
+      issues.push({ field: "restriction", message: t(language, "validation.restrictionPaths") });
     } else if (restriction.paths.some((path) => !isAbsolutePath(path))) {
-      errors.push(t(language, "validation.restrictionAbsolute"));
+      issues.push({ field: "restriction", message: t(language, "validation.restrictionAbsolute") });
     }
   }
-  return errors;
+  return issues;
 }
 
 export function previewAliasArgs(alias: AliasDto): { alias: AliasDto } {

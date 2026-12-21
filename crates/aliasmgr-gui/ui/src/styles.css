@@ -227,6 +227,8 @@ input[readonly] { color: #3c4a63; background: #eef2f8; cursor: not-allowed; }
 .hint { margin: 4px 0; color: #63708a; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .hint.warning { color: #7a4a00; background: #fff8ea; border-left: 3px solid #e8c27a; padding: 4px 8px; border-radius: 4px; }
 .form-error { margin: 8px 0; padding: 8px 10px; border-left: 4px solid #a33; border-radius: 4px; color: #8a2318; background: #fff2f0; }
+.form-error:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+.field-error { margin: 2px 0 0; color: #8a2318; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .form-actions, .wizard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .wizard-actions { justify-content: flex-end; }
 .copy-feedback { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }

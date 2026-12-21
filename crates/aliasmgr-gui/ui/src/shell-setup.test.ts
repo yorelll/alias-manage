@@ -942,3 +942,50 @@ test("shell setup surfaces never read raw profile text or execute commands", asy
     assert.equal(sources.includes(forbidden), false, `unexpected ${forbidden} in shell setup surfaces`);
   }
 });
+
+test("B2: loader dialog manages initial focus, Tab trap, Escape and background inertness", async () => {
+  const dialog = await component("ShellLoaderDialog");
+  for (const fragment of [
+    "document.activeElement",
+    "cancelRef.current?.focus()",
+    "opener?.isConnected",
+    "opener.focus()",
+    "resolveFocusTrapIndex",
+    'event.key === "Escape"',
+    "busyRef.current",
+    "onCancelRef.current()",
+    'document.addEventListener("keydown", onKeyDown)',
+    'document.removeEventListener("keydown", onKeyDown)',
+    'setAttribute("inert", "")',
+    'setAttribute("aria-hidden", "true")',
+    "restoreBackground()",
+    "if (opener?.isConnected && opener !== document.body && !opener.hasAttribute(\"disabled\")) opener.focus()",
+    "opener?: HTMLElement | null",
+    "dialogRef.current?.focus()",
+    "aria-busy={busy || undefined}",
+    "tabIndex={-1}",
+    'role="dialog"',
+    'aria-modal="true"',
+    "aria-labelledby",
+    'data-testid="shell-loader-dialog"',
+  ]) {
+    assert.ok(dialog.includes(fragment), `ShellLoaderDialog is missing ${fragment}`);
+  }
+  // Escape is ignored while busy and background isolation is cleaned up.
+  const escapeIndex = dialog.indexOf('if (event.key === "Escape")');
+  const busyGuard = dialog.indexOf("if (busyRef.current) return;", escapeIndex);
+  const cancelCall = dialog.indexOf("onCancelRef.current();", escapeIndex);
+  assert.ok(busyGuard > escapeIndex && cancelCall > busyGuard, "Escape must be gated by busy before cancelling");
+  assert.ok(dialog.indexOf("removeEventListener") < dialog.indexOf("restoreBackground();"),
+    "keydown listener and background inertness must both be restored on cleanup");
+  assert.ok(dialog.indexOf("restoreBackground();") < dialog.indexOf("opener.focus()"),
+    "background must be restored before focus returns to the trigger");
+  const panel = await component("ShellSettingsPanel");
+  for (const fragment of [
+    "loaderOpenerRef",
+    "loaderOpenerRef.current = document.activeElement",
+    "opener={loaderOpenerRef.current}",
+  ]) {
+    assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
+  }
+});
