@@ -2262,6 +2262,7 @@ test("C11: Settings page exposes sticky in-page section links without remounting
   const css = await stylesText();
   const nav = ruleBody(css, ".page-section-nav {");
   assert.match(nav, /position:\s*sticky;/);
+  assert.match(nav, /margin-top:\s*var\(--space-3\);/);
   assert.match(nav, /background:\s*var\(--surface-raised\);/);
   assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: 64px; \}/);
   assert.match(ruleBody(css, ".page-section-nav a {"), /text-decoration:\s*none;/);
