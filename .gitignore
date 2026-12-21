@@ -26,6 +26,7 @@ test/
 crates/aliasmgr-gui/src-tauri/gen/
 
 # Local-only development/agent docs (only docs/user-guide.md ships)
+AGENTS.md
 CLAUDE.md
 docs/*.md
 !docs/user-guide.md
