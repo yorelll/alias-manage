@@ -7,6 +7,7 @@ import {
   aliasArgvPreview,
   aliasDraftIssues,
   aliasFiltersActive,
+  claimAliasBusy,
   clearAliasFilters,
   configDirExampleCommand,
   configDirExplanation,
@@ -52,6 +53,7 @@ import {
   pathModeLabel,
   pathOriginLabel,
   previewAliasArgs,
+  releaseAliasBusy,
   reloadCommandExplanation,
   reloadCommandLabel,
   reloadHover,
@@ -735,11 +737,19 @@ test("ImportPanel uses a real file picker and content commands without persisten
     'type="file"', 'id="import-file-input"', 'accept=".json,.toml"', "selected.text()", "import_preview_content",
     "import_confirm_content", "importContentArgs", "importSkipEntries", "onImported",
     "import.confirm", "import.previewOnly", "common.cancel", "import.imported", "import.skipped", "import.warnings", "import.unsupported",
-    'disabled={busy === "confirm"}', 'busy === "confirm" ? t("import.importingShort")',
+    'disabled={busy === "confirm"}', 'aria-busy={busy === "confirm"}',
   ]) {
     assert.ok(importer.includes(fragment), `import panel is missing ${fragment}`);
   }
   assert.ok(importer.indexOf("import_preview_content") < importer.indexOf("import_confirm_content"));
+  const resetStart = importer.indexOf("onClick={reset}");
+  const resetButton = importer.slice(importer.lastIndexOf("<button", resetStart), importer.indexOf("</button>", resetStart));
+  assert.ok(resetButton.includes('{t("common.cancel")}'), "Cancel keeps its label while importing");
+  assert.equal(resetButton.includes("import.importingShort"), false, "importing copy must not replace Cancel");
+  const confirmStart = importer.indexOf("onClick={confirm}");
+  const confirmButton = importer.slice(importer.lastIndexOf("<button", confirmStart), importer.indexOf("</button>", confirmStart));
+  assert.ok(confirmButton.includes('busy === "confirm" ? t("import.importingShort") : t("import.confirm")'));
+  assert.ok(confirmButton.includes('aria-busy={busy === "confirm"}'));
 });
 
 test("SettingsPanel keeps a draft, resets on cancel, and calls config_save with settings", async () => {
@@ -1674,7 +1684,8 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
 
 test("A9: alias page errors use the shared error style and the tag input commits on blur", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.ok(app.includes('<p className="form-error" role="alert">{error}</p>'));
+  assert.match(app, /<p\s+ref=\{errorRef\}\s+className="form-error"\s+role="alert"\s+tabIndex=\{-1\}\s+data-testid="aliases-error"\s*>\s*\{error\}/);
+  assert.ok(app.includes('className="form-error"'), "alias errors keep the shared error style");
   assert.equal(app.includes('{error && <p role="alert">{error}</p>}'), false);
   const tagInput = await source("TagInput");
   assert.ok(tagInput.includes("onBlur={add}"));
@@ -1865,4 +1876,106 @@ test("B4: design tokens cover colours, radii, type scale, spacing and motion", a
   ]) {
     assert.ok(defined.has(name), `missing core token --${name}`);
   }
+});
+
+test("B5: row actions dedupe in-flight work per alias", () => {
+  const empty: Record<string, "toggle" | "delete"> = {};
+  const toggled = claimAliasBusy(empty, "a", "toggle");
+  assert.deepEqual(toggled, { a: "toggle" });
+  assert.equal(claimAliasBusy(toggled!, "a", "delete"), null, "the same row cannot start a second action");
+  assert.equal(claimAliasBusy(toggled!, "a", "toggle"), null);
+  const two = claimAliasBusy(toggled!, "b", "delete");
+  assert.deepEqual(two, { a: "toggle", b: "delete" }, "different rows may run concurrently");
+  assert.equal(releaseAliasBusy(two!, "missing"), two, "releasing an unknown row is a no-op");
+  assert.deepEqual(releaseAliasBusy(two!, "a"), { b: "delete" });
+  assert.deepEqual(releaseAliasBusy(releaseAliasBusy(two!, "a"), "b"), {});
+  assert.deepEqual(empty, {}, "helpers must not mutate the previous map");
+});
+
+test("B5: rows disable actions, show busy copy and focus the shared error", async () => {
+  const table = await source("AliasTable");
+  for (const fragment of [
+    "busyAliases?: Record<string, AliasRowAction>",
+    "searching?: boolean",
+    "aria-busy={searching || undefined}",
+    "const rowBusy = busyAliases[alias.id]",
+    'const toggling = rowBusy === "toggle"',
+    'const deleting = rowBusy === "delete"',
+    "aria-busy={rowBusy ? true : undefined}",
+    'className="status-text is-busy"',
+    't(toggling ? "table.updating" : "table.deleting")',
+    "disabled={Boolean(rowBusy)}",
+    "aria-busy={toggling || undefined}",
+    "disabled={deleting}",
+    "aria-busy={deleting || undefined}",
+    't("table.deleting")',
+  ]) {
+    assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
+  }
+  assert.equal((table.match(/disabled=\{Boolean\(rowBusy\)\}/g) || []).length, 3,
+    "toggle, edit and delete controls are all gated while a row action runs");
+
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    "busyAliasesRef",
+    "const [busyAliases, setBusyAliases]",
+    "const [searching, setSearching]",
+    "claimAliasBusy",
+    "releaseAliasBusy",
+    'if (!claimRowBusy(alias.id, "toggle")) return;',
+    'if (!claimRowBusy(alias.id, "delete")) return;',
+    "if (busyAliasesRef.current[alias.id]) return;",
+    "else setSearching(true);",
+    "setSearching(false);",
+    "busyAliases={busyAliases}",
+    "searching={searching}",
+    'data-testid="alias-search-status"',
+    'data-testid="aliases-error"',
+    "alert.focus({ preventScroll: true })",
+    'alert.scrollIntoView?.({ block: "nearest" })',
+    "if (errorFocusToken === 0) return;",
+    "showRowError(String(reason));",
+  ]) {
+    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
+  }
+  const deleteStart = app.indexOf("const executeDelete = async");
+  const deleteBody = app.slice(deleteStart, app.indexOf("const requestDelete =", deleteStart));
+  assert.ok(deleteStart > 0 && deleteBody.indexOf('claimRowBusy(alias.id, "delete")') < deleteBody.indexOf('await tauriInvoke("delete_alias"'),
+    "delete must be claimed before the command is sent");
+  const toggleStart = app.indexOf("const toggleEnabled = async");
+  const toggleBody = app.slice(toggleStart, app.indexOf("const filtered =", toggleStart));
+  assert.ok(toggleStart > 0 && toggleBody.indexOf('claimRowBusy(alias.id, "toggle")') < toggleBody.indexOf('await tauriInvoke("update_alias"'),
+    "toggle must be claimed before the command is sent");
+
+  const banner = await source("ShellStartupBanner");
+  for (const fragment of [
+    'busy === `enable-${shell}` ? t("shellSetup.reenabling")',
+    'busy === `disable-${shell}` ? t("shellSetup.disabling")',
+    'busy === "detected" ? t("shellSetup.enablingDetected")',
+    'busy === "detected-ignore" ? t("shellSetup.ignoringDetected")',
+    'aria-busy={busy === `enable-${shell}` || undefined}',
+    'aria-busy={busy === `disable-${shell}` || undefined}',
+    'aria-busy={busy === "detected" || undefined}',
+    'aria-busy={busy === "detected-ignore" || undefined}',
+  ]) {
+    assert.ok(banner.includes(fragment), `ShellStartupBanner is missing ${fragment}`);
+  }
+
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".status-text.is-busy {"), /color:\s*var\(--text-muted\);/);
+});
+
+test("B7: in-progress copy stays on the primary action", async () => {
+  const wizard = await source("AliasWizard");
+  assert.equal(wizard.includes('{saving ? t("common.saving") : t("common.cancel")}'), false,
+    "Cancel must keep its label while saving");
+  assert.match(wizard, /onClick=\{onCancel\} disabled=\{saving\}>\s*\{t\("common\.cancel"\)\}\s*<\/button>/);
+  assert.ok(wizard.includes('{saving ? t("common.saving") : t("common.save")}'));
+  assert.ok(wizard.includes("onClick={save} disabled={saving} aria-busy={saving}"));
+
+  const importer = await source("ImportPanel");
+  assert.match(importer, /onClick=\{reset\} disabled=\{busy === "confirm"\}>\s*\{t\("common\.cancel"\)\}\s*<\/button>/);
+  assert.equal(importer.includes('{busy === "confirm" ? t("import.importingShort") : t("common.cancel")}'), false,
+    "Cancel must keep its label while importing");
+  assert.match(importer, /onClick=\{confirm\}[^>]*aria-busy=\{busy === "confirm"\}[^>]*>\s*\{busy === "confirm" \? t\("import\.importingShort"\) : t\("import\.confirm"\)\}/);
 });

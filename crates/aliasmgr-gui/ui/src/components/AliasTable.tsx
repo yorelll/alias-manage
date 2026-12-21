@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { AliasDto } from "../lib";
+import type { AliasDto, AliasRowAction } from "../lib";
 import {
   nextDeleteFocusTarget,
   pathModeLabel,
@@ -23,6 +23,10 @@ interface AliasTableProps {
   deletedAliasId?: string | null;
   /** Focus fallback when the deleted row leaves no sibling to land on. */
   onDeleteFocusFallback?: () => void;
+  /** Row actions currently in flight, keyed by alias id. */
+  busyAliases?: Record<string, AliasRowAction>;
+  /** True while a filter/search request is in flight and old rows stay visible. */
+  searching?: boolean;
 }
 
 function environmentEntries(alias: AliasDto): Array<[string, string]> {
@@ -39,6 +43,8 @@ export function AliasTable({
   confirmDeleteDisabled,
   deletedAliasId,
   onDeleteFocusFallback,
+  busyAliases = {},
+  searching = false,
 }: AliasTableProps) {
   const { language, t } = useI18n();
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -91,6 +97,7 @@ export function AliasTable({
       role="region"
       aria-label={t("table.scrollRegion")}
       tabIndex={0}
+      aria-busy={searching || undefined}
     >
       <table className="alias-table">
         <thead>
@@ -108,11 +115,14 @@ export function AliasTable({
           {aliases.map((alias) => {
             const pending = pendingDeleteId === alias.id;
             const expanded = expandedId === alias.id;
+            const rowBusy = busyAliases[alias.id];
+            const toggling = rowBusy === "toggle";
+            const deleting = rowBusy === "delete";
             const detailsId = `alias-details-${alias.id}`;
             const env = environmentEntries(alias);
             return (
               <Fragment key={alias.id}>
-                <tr className={pending ? "alias-row-pending-delete" : undefined}>
+                <tr className={pending ? "alias-row-pending-delete" : undefined} aria-busy={rowBusy ? true : undefined}>
                   <td>
                     <button
                       type="button"
@@ -131,7 +141,15 @@ export function AliasTable({
                   <td className="cell-tags">{alias.tags.length > 0
                     ? <span className="tag-chip-list">{alias.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</span>
                     : "—"}</td>
-                  <td><span className={`status-text ${alias.enabled ? "is-enabled" : "is-disabled"}`}>{t(alias.enabled ? "table.enabled" : "table.disabled")}</span></td>
+                  <td>
+                    {rowBusy ? (
+                      <span className="status-text is-busy" role="status">
+                        {t(toggling ? "table.updating" : "table.deleting")}
+                      </span>
+                    ) : (
+                      <span className={`status-text ${alias.enabled ? "is-enabled" : "is-disabled"}`}>{t(alias.enabled ? "table.enabled" : "table.disabled")}</span>
+                    )}
+                  </td>
                   <td
                     className="alias-actions"
                     onKeyDown={pending ? (event) => {
@@ -150,11 +168,26 @@ export function AliasTable({
                     } : undefined}
                   >
                     {!pending && onToggle && (
-                      <button type="button" onClick={() => onToggle(alias)} aria-label={t(alias.enabled ? "table.disableAria" : "table.enableAria", { name: alias.name })}>
+                      <button
+                        type="button"
+                        onClick={() => onToggle(alias)}
+                        disabled={Boolean(rowBusy)}
+                        aria-busy={toggling || undefined}
+                        aria-label={t(alias.enabled ? "table.disableAria" : "table.enableAria", { name: alias.name })}
+                      >
                         {t(alias.enabled ? "table.disable" : "table.enable")}
                       </button>
                     )}
-                    {!pending && onEdit && <button type="button" onClick={() => onEdit(alias)} aria-label={t("table.editAria", { name: alias.name })}>{t("table.edit")}</button>}
+                    {!pending && onEdit && (
+                      <button
+                        type="button"
+                        onClick={() => onEdit(alias)}
+                        disabled={Boolean(rowBusy)}
+                        aria-label={t("table.editAria", { name: alias.name })}
+                      >
+                        {t("table.edit")}
+                      </button>
+                    )}
                     {onDelete && (pending ? (
                       <>
                         <button
@@ -163,13 +196,16 @@ export function AliasTable({
                           className="btn-danger"
                           aria-disabled={confirmDeleteDisabled}
                           aria-describedby={confirmDeleteDisabled ? `delete-arming-${alias.id}` : undefined}
+                          disabled={deleting}
+                          aria-busy={deleting || undefined}
                           onClick={() => { if (!confirmDeleteDisabled) onDelete(alias); }}
                         >
-                          {confirmDeleteDisabled ? t("table.deleteArming") : t("table.confirmDelete")}
+                          {deleting ? t("table.deleting") : confirmDeleteDisabled ? t("table.deleteArming") : t("table.confirmDelete")}
                         </button>
                         {onCancelDelete && (
                           <button
                             type="button"
+                            disabled={deleting}
                             onClick={() => {
                               returnFocusId.current = alias.id;
                               onCancelDelete();
@@ -193,6 +229,7 @@ export function AliasTable({
                         type="button"
                         className="btn-danger"
                         onClick={() => onDelete(alias)}
+                        disabled={Boolean(rowBusy)}
                         aria-label={t("table.deleteAria", { name: alias.name })}
                       >
                         {t("table.delete")}

@@ -199,15 +199,16 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
 
       <div className="form-actions">
         <button type="button" onClick={reset} disabled={busy === "confirm"}>
-          {busy === "confirm" ? t("import.importingShort") : t("common.cancel")}
+          {t("common.cancel")}
         </button>
         <button
           type="button"
           className="btn-primary"
           onClick={confirm}
           disabled={!report || confirmed || busy !== null}
+          aria-busy={busy === "confirm"}
         >
-          {t("import.confirm")}
+          {busy === "confirm" ? t("import.importingShort") : t("import.confirm")}
         </button>
       </div>
     </section>

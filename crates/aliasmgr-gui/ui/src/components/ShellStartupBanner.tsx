@@ -177,14 +177,21 @@ export function ShellStartupBanner({
               className="btn-primary"
               onClick={() => void reenable(shell)}
               disabled={busy !== null}
+              aria-busy={busy === `enable-${shell}` || undefined}
             >
-              {t("shellSetup.reenable")}
+              {busy === `enable-${shell}` ? t("shellSetup.reenabling") : t("shellSetup.reenable")}
             </button>
             <button type="button" className="btn-secondary" onClick={() => onIgnore(shell)} disabled={busy !== null}>
               {t("shellSetup.ignore")}
             </button>
-            <button type="button" className="btn-secondary" onClick={() => void disable(shell)} disabled={busy !== null}>
-              {t("shellSetup.disableShell")}
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => void disable(shell)}
+              disabled={busy !== null}
+              aria-busy={busy === `disable-${shell}` || undefined}
+            >
+              {busy === `disable-${shell}` ? t("shellSetup.disabling") : t("shellSetup.disableShell")}
             </button>
           </div>
         </div>
@@ -206,16 +213,18 @@ export function ShellStartupBanner({
               className="btn-primary"
               onClick={() => void enableDetected()}
               disabled={busy !== null}
+              aria-busy={busy === "detected" || undefined}
             >
-              {t("shellSetup.enableDetected")}
+              {busy === "detected" ? t("shellSetup.enablingDetected") : t("shellSetup.enableDetected")}
             </button>
             <button
               type="button"
               className="btn-secondary"
               onClick={() => void ignoreDetected()}
               disabled={busy !== null}
+              aria-busy={busy === "detected-ignore" || undefined}
             >
-              {t("shellSetup.ignoreDetected")}
+              {busy === "detected-ignore" ? t("shellSetup.ignoringDetected") : t("shellSetup.ignoreDetected")}
             </button>
           </div>
         </div>

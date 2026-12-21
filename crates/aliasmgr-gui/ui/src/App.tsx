@@ -11,7 +11,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellSetupWizard } from "./components/ShellSetupWizard";
 import { ShellStartupBanner } from "./components/ShellStartupBanner";
 import { UninstallPanel } from "./components/UninstallPanel";
-import type { AliasDto, AutoSyncNotice, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
+import type { AliasDto, AliasRowAction, AutoSyncNotice, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
 import {
   type StartupStatus,
   type Page,
@@ -19,7 +19,9 @@ import {
   autoSyncNotice,
   createAliasPayload,
   aliasFiltersActive,
+  claimAliasBusy,
   clearAliasFilters,
+  releaseAliasBusy,
   decideExternalLanguage,
   mergeEditedAlias,
   nextDataVersion,
@@ -117,14 +119,29 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
   const [error, setError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<AutoSyncNotice | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [busyAliases, setBusyAliases] = useState<Record<string, AliasRowAction>>({});
+  const [searching, setSearching] = useState(false);
+  const [errorFocusToken, setErrorFocusToken] = useState(0);
   const deleteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasLoaded = useRef(false);
+  const busyAliasesRef = useRef<Record<string, AliasRowAction>>({});
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const errorRef = useRef<HTMLParagraphElement | null>(null);
   const focusAliasesTitle = useCallback(() => { titleRef.current?.focus(); }, []);
 
   useEffect(() => () => {
     if (deleteTimer.current) clearTimeout(deleteTimer.current);
   }, []);
+
+  // Row-action failures scroll the shared alert into view and take focus so
+  // the message is not left above the fold on a long alias list.
+  useEffect(() => {
+    if (errorFocusToken === 0) return;
+    const alert = errorRef.current;
+    if (!alert) return;
+    alert.focus({ preventScroll: true });
+    alert.scrollIntoView?.({ block: "nearest" });
+  }, [errorFocusToken]);
 
   // Deleting the last visible row unmounts the table; fall back to the title.
   useEffect(() => {
@@ -138,6 +155,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
   useEffect(() => {
     let cancelled = false;
     if (!hasLoaded.current) setLoading(true);
+    else setSearching(true);
     const load = async () => {
       try {
         const result = usesFilteredSearch(query, selectedTags)
@@ -153,6 +171,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
         if (!cancelled) {
           hasLoaded.current = true;
           setLoading(false);
+          setSearching(false);
         }
       }
     };
@@ -170,6 +189,26 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
 
   const refresh = () => setReloadToken((value) => value + 1);
 
+  const claimRowBusy = (id: string, action: AliasRowAction): boolean => {
+    const next = claimAliasBusy(busyAliasesRef.current, id, action);
+    if (!next) return false;
+    busyAliasesRef.current = next;
+    setBusyAliases(next);
+    return true;
+  };
+
+  const releaseRowBusy = (id: string) => {
+    const next = releaseAliasBusy(busyAliasesRef.current, id);
+    if (next === busyAliasesRef.current) return;
+    busyAliasesRef.current = next;
+    setBusyAliases(next);
+  };
+
+  const showRowError = (message: string) => {
+    setError(message);
+    setErrorFocusToken((value) => value + 1);
+  };
+
   const cancelDelete = () => {
     if (deleteTimer.current) {
       clearTimeout(deleteTimer.current);
@@ -184,6 +223,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
   };
 
   const executeDelete = async (alias: AliasDto) => {
+    if (!claimRowBusy(alias.id, "delete")) return;
     try {
       const result = normalizeDeleteAliasResult(
         await tauriInvoke("delete_alias", { id: alias.id }),
@@ -194,11 +234,14 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
       setError(null);
       refresh();
     } catch (reason) {
-      setError(String(reason));
+      showRowError(String(reason));
+    } finally {
+      releaseRowBusy(alias.id);
     }
   };
 
   const requestDelete = (alias: AliasDto) => {
+    if (busyAliasesRef.current[alias.id]) return;
     if (pendingDeleteId !== alias.id) {
       if (deleteTimer.current) clearTimeout(deleteTimer.current);
       setPendingDeleteId(alias.id);
@@ -240,12 +283,13 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
   };
 
   const toggleEnabled = async (alias: AliasDto) => {
+    if (!claimRowBusy(alias.id, "toggle")) return;
     try {
       const result = normalizeSaveAliasResult(
         await tauriInvoke("update_alias", { alias: toggleAliasEnabled(alias) }),
       );
       if (!result.saved) {
-        setError(preflightMessage(result.preflight, language));
+        showRowError(preflightMessage(result.preflight, language));
         return;
       }
       showAutoSync(autoSyncNotice(result.autoSync, language));
@@ -253,7 +297,9 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
       setError(null);
       refresh();
     } catch (reason) {
-      setError(String(reason));
+      showRowError(String(reason));
+    } finally {
+      releaseRowBusy(alias.id);
     }
   };
 
@@ -270,7 +316,17 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
           <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setWizard({ mode: "create" }); }}>{t("aliases.add")}</button>
         </div>
       </div>
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && (
+        <p
+          ref={errorRef}
+          className="form-error"
+          role="alert"
+          tabIndex={-1}
+          data-testid="aliases-error"
+        >
+          {error}
+        </p>
+      )}
       {syncNotice && syncNotice.tone !== "none" && (
         <div
           className={`auto-sync-notice auto-sync-${syncNotice.tone}`}
@@ -312,6 +368,9 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
           {t("aliases.clearFilters")}
         </button>
       </div>
+      <p className="visually-hidden" role="status" data-testid="alias-search-status">
+        {searching ? t("aliases.searching") : ""}
+      </p>
       {wizard && (
         <AliasWizard
           key={wizard.mode === "edit" ? wizard.alias.id : "create"}
@@ -327,14 +386,16 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
         <p className="alias-loading" role="status">{t("aliases.loading")}</p>
       ) : aliases.length === 0 ? (
         error ? null : filtered ? (
-          <ul className="alias-list"><li className="alias-list-empty"><span>{t("aliases.noMatches")}</span></li></ul>
+          <ul className="alias-list" aria-busy={searching || undefined}><li className="alias-list-empty"><span>{t("aliases.noMatches")}</span></li></ul>
         ) : (
-          <ul className="alias-list"><li className="alias-list-empty"><span aria-hidden="true">☰</span><span>{t("aliases.empty")}</span></li></ul>
+          <ul className="alias-list" aria-busy={searching || undefined}><li className="alias-list-empty"><span aria-hidden="true">☰</span><span>{t("aliases.empty")}</span></li></ul>
         )
       ) : (
         <>
           <AliasTable
             aliases={aliases}
+            busyAliases={busyAliases}
+            searching={searching}
             onEdit={(alias) => { cancelDelete(); setWizard({ mode: "edit", alias }); }}
             onToggle={toggleEnabled}
             onDelete={requestDelete}

@@ -282,6 +282,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; }
 .status-text { font-weight: 600; text-transform: capitalize; white-space: nowrap; }
 .status-text.is-enabled { color: var(--success); }
 .status-text.is-disabled { color: var(--warning-strong); }
+.status-text.is-busy { color: var(--text-muted); }
 .alias-details-row td { background: var(--surface-subtle); }
 .detail-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1-5) var(--space-4-5); margin: 0; }
 .detail-grid dt { color: var(--text-muted); font-weight: 600; }

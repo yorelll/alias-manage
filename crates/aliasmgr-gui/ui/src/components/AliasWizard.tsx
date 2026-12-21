@@ -587,7 +587,7 @@ export function AliasWizard({
 
       <div className="wizard-actions">
         <button type="button" onClick={onCancel} disabled={saving}>
-          {saving ? t("common.saving") : t("common.cancel")}
+          {t("common.cancel")}
         </button>
         <button type="button" className="btn-primary" onClick={save} disabled={saving} aria-busy={saving}>
           {saving ? t("common.saving") : t("common.save")}

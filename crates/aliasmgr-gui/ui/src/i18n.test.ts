@@ -274,3 +274,19 @@ test("tier A polish copy is present and translated in both languages", () => {
   assert.equal(t("en", "table.confirmDelete"), "Confirm delete");
   assert.equal(t("zh", "table.confirmDelete"), "确认删除");
 });
+
+test("tier B busy and search copy exists in both languages", () => {
+  for (const key of [
+    "aliases.searching",
+    "table.updating",
+    "table.deleting",
+    "shellSetup.reenabling",
+    "shellSetup.disabling",
+    "shellSetup.enablingDetected",
+    "shellSetup.ignoringDetected",
+  ] as const) {
+    assert.ok(t("en", key).trim().length > 0, `en:${key} is empty`);
+    assert.ok(t("zh", key).trim().length > 0, `zh:${key} is empty`);
+    assert.notEqual(t("en", key), t("zh", key), `${key} must be translated`);
+  }
+});

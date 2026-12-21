@@ -122,6 +122,22 @@ export function nextDeleteFocusTarget(orderedIds: string[], deletedId: string): 
  * Index a modal focus trap should move to for Tab/Shift+Tab, or null when the
  * browser's own next/previous movement already stays inside the trapped set.
  */
+export type AliasRowAction = "toggle" | "delete";
+export type AliasBusyMap = Record<string, AliasRowAction>;
+
+/** Claim a row action unless that alias already has one in flight. */
+export function claimAliasBusy(busy: AliasBusyMap, id: string, action: AliasRowAction): AliasBusyMap | null {
+  if (busy[id]) return null;
+  return { ...busy, [id]: action };
+}
+
+export function releaseAliasBusy(busy: AliasBusyMap, id: string): AliasBusyMap {
+  if (!(id in busy)) return busy;
+  const next = { ...busy };
+  delete next[id];
+  return next;
+}
+
 export function resolveFocusTrapIndex(options: { currentIndex: number; count: number; shiftKey: boolean }): number | null {
   const { currentIndex, count, shiftKey } = options;
   if (count <= 0) return null;
