@@ -23,6 +23,7 @@ import {
   finalizeAliasDraft,
   fixedArgsPlaceholderHint,
   foldRestrictionPath,
+  isImeComposing,
   latestPreviewResponse,
   normalizePreviewSnippets,
   normalizeShellStatuses,
@@ -201,10 +202,12 @@ export function AliasWizard({
   // Enter in a plain text field submits the form; editors that already own
   // Enter (tag input, row editors, preview and textareas) opt out.
   const handleFormKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
+    if (isImeComposing(event)) return;
     const target = event.target instanceof HTMLInputElement ? event.target : null;
     const inEditor = Boolean(target?.closest(".row-editor, .tag-input, .preview-block"));
     if (!wizardEnterSubmits({
       key: event.key,
+      keyCode: event.keyCode,
       shiftKey: event.shiftKey,
       defaultPrevented: event.defaultPrevented,
       isComposing: event.nativeEvent.isComposing,
@@ -259,6 +262,7 @@ export function AliasWizard({
       aria-labelledby="alias-wizard-title"
       data-testid="alias-wizard"
       onKeyDown={(event) => {
+        if (isImeComposing(event)) return;
         if (event.key === "Escape" && !saving && !event.defaultPrevented) {
           event.preventDefault();
           onCancel();
@@ -484,6 +488,7 @@ export function AliasWizard({
                     value={restrictionPath}
                     onChange={(event) => setRestrictionPath(event.target.value)}
                     onKeyDown={(event) => {
+                      if (isImeComposing(event)) return;
                       if (event.key === "Enter") {
                         event.preventDefault();
                         addRestrictionPath();

@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { normalizeTags } from "../lib";
+import { isImeComposing, normalizeTags } from "../lib";
 import { useI18n } from "../language";
 import { Icon } from "./Icon";
 
@@ -53,6 +53,7 @@ export function TagInput({ tags, suggestions, onChange, label, id }: TagInputPro
         onChange={(event) => setValue(event.target.value)}
         onBlur={add}
         onKeyDown={(event) => {
+          if (isImeComposing(event)) return;
           if (event.key === "Enter" || event.key === ",") {
             event.preventDefault();
             add();

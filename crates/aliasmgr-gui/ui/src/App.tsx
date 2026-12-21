@@ -22,6 +22,7 @@ import {
   aliasFiltersActive,
   claimAliasBusy,
   clearAliasFilters,
+  isImeComposing,
   releaseAliasBusy,
   decideExternalLanguage,
   mergeEditedAlias,
@@ -79,6 +80,7 @@ export function StatusDrawer({ status, error }: StatusDrawerProps) {
         tabIndex={0}
         onClick={() => setExpanded((value) => !value)}
         onKeyDown={(event) => {
+          if (isImeComposing(event)) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             setExpanded((value) => !value);

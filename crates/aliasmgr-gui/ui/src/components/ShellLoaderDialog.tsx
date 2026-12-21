@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { LoaderActionPlan } from "../lib";
 import {
+  isImeComposing,
   loaderActionLabel,
   loaderBackupNotice,
   loaderBlockChangeLabel,
@@ -94,6 +95,7 @@ export function ShellLoaderDialog({
     const restoreBackground = backdropRef.current ? isolateBackground(backdropRef.current) : () => undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
+      if (isImeComposing(event)) return;
       if (event.key === "Escape") {
         if (busyRef.current) return;
         event.preventDefault();

@@ -161,6 +161,27 @@ export function resolveFocusTrapIndex(options: { currentIndex: number; count: nu
   return currentIndex === count - 1 ? 0 : null;
 }
 
+export interface ImeKeyLike {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}
+
+/**
+ * True while an IME composition session owns the key. Safari reports
+ * `keyCode === 229` without setting `isComposing`; React exposes the native
+ * event under `nativeEvent`.
+ */
+export function isImeComposing(event: ImeKeyLike | null | undefined): boolean {
+  if (!event) return false;
+  return Boolean(
+    event.isComposing
+      || event.keyCode === 229
+      || event.nativeEvent?.isComposing
+      || event.nativeEvent?.keyCode === 229,
+  );
+}
+
 /**
  * Escape only cancels a pending delete when it comes from inside that row's
  * confirmation cell and the row is visible; Escape in a search box or on a
@@ -171,11 +192,14 @@ export function shouldCancelDeleteConfirm(options: {
   inPendingActions: boolean;
   hidden: boolean;
   defaultPrevented?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
 }): boolean {
   return options.key === "Escape"
     && options.inPendingActions
     && !options.hidden
-    && !options.defaultPrevented;
+    && !options.defaultPrevented
+    && !isImeComposing(options);
 }
 
 /**
@@ -185,6 +209,7 @@ export function shouldCancelDeleteConfirm(options: {
  */
 export interface WizardEnterInput {
   key: string;
+  keyCode?: number;
   shiftKey?: boolean;
   defaultPrevented?: boolean;
   isComposing?: boolean;
@@ -192,7 +217,7 @@ export interface WizardEnterInput {
 }
 
 export function wizardEnterSubmits(input: WizardEnterInput): boolean {
-  if (input.key !== "Enter" || input.shiftKey || input.defaultPrevented || input.isComposing) return false;
+  if (input.key !== "Enter" || input.keyCode === 229 || input.shiftKey || input.defaultPrevented || input.isComposing) return false;
   const target = input.target;
   if (!target || target.tagName !== "INPUT" || target.inEditor) return false;
   const type = target.type ?? "text";

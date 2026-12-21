@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { AliasDto, AliasRowAction } from "../lib";
 import {
+  isImeComposing,
   nextDeleteFocusTarget,
   pathModeLabel,
   pathOriginLabel,
@@ -181,6 +182,8 @@ export function AliasTable({
                         inPendingActions: true,
                         hidden,
                         defaultPrevented: event.defaultPrevented,
+                        isComposing: isImeComposing(event),
+                        keyCode: event.keyCode,
                       })) {
                         event.preventDefault();
                         returnFocusId.current = alias.id;

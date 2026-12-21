@@ -28,6 +28,7 @@ import {
   importReportCounts,
   importSkipEntries,
   isAbsolutePath,
+  isImeComposing,
   isImportableFilename,
   latestPreviewResponse,
   loaderErrorMessage,
@@ -2315,4 +2316,40 @@ test("C10: wizard fields live in a form whose Enter submit respects inner editor
   for (const attrs of buttons) {
     assert.match(attrs, /type="button"/, `form buttons must not implicitly submit: ${attrs.slice(0, 60)}`);
   }
+});
+test("IME composition guards Enter/Escape shortcuts and delete cancel", () => {
+  assert.equal(isImeComposing({ isComposing: true }), true);
+  assert.equal(isImeComposing({ keyCode: 229 }), true);
+  assert.equal(isImeComposing({ nativeEvent: { isComposing: true } }), true);
+  assert.equal(isImeComposing({ nativeEvent: { keyCode: 229 } }), true);
+  assert.equal(isImeComposing({ isComposing: false, keyCode: 13 }), false);
+  assert.equal(isImeComposing({}), false);
+  assert.equal(isImeComposing(null), false);
+  assert.equal(isImeComposing(undefined), false);
+  assert.equal(wizardEnterSubmits({ key: "Enter", keyCode: 229, target: { tagName: "INPUT", type: "text" } }), false,
+    "keyCode 229 without isComposing must not submit");
+  assert.equal(wizardEnterSubmits({ key: "Enter", keyCode: 13, target: { tagName: "INPUT", type: "text" } }), true);
+  const base = { key: "Escape", inPendingActions: true, hidden: false };
+  assert.equal(shouldCancelDeleteConfirm(base), true);
+  assert.equal(shouldCancelDeleteConfirm({ ...base, isComposing: true }), false);
+  assert.equal(shouldCancelDeleteConfirm({ ...base, keyCode: 229 }), false);
+  assert.equal(shouldCancelDeleteConfirm({ ...base, keyCode: 27 }), true);
+});
+
+test("IME composition is ignored by element-level Enter/Escape handlers", async () => {
+  const tagInput = await source("TagInput");
+  assert.ok(tagInput.includes("if (isImeComposing(event)) return;"));
+  assert.ok(tagInput.includes("if (event.key === \"Enter\" || event.key === \",\")"));
+  const wizard = await source("AliasWizard");
+  assert.ok(wizard.includes("isImeComposing"));
+  assert.ok((wizard.match(/if \(isImeComposing\(event\)\) return;/g) || []).length >= 3,
+    "form Enter, section Escape and restriction-path Enter all ignore IME composition");
+  assert.ok(wizard.includes("keyCode: event.keyCode"));
+  const dialog = await source("ShellLoaderDialog");
+  assert.ok(dialog.includes("if (isImeComposing(event)) return;"));
+  const table = await source("AliasTable");
+  assert.ok(table.includes("isComposing: isImeComposing(event)"));
+  assert.ok(table.includes("keyCode: event.keyCode"));
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.ok(app.includes("if (isImeComposing(event)) return;"));
 });
