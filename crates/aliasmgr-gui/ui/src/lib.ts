@@ -1884,6 +1884,8 @@ export interface UninstallPreview {
   journal: string;
   journalExists: boolean;
   purgeDeletions: string[];
+  /** Core plan's retained data files (includes the database open lock file). */
+  retainedDataFiles?: string[];
   retainedBackups: string[];
   configFile: string;
   configExists: boolean;
@@ -1925,6 +1927,9 @@ export function normalizeUninstallPreview(value: unknown): UninstallPreview {
         };
       })
     : [];
+  const retainedDataFiles = Array.isArray(source.retainedDataFiles)
+    ? stringList(source.retainedDataFiles)
+    : undefined;
   return {
     mode: typeof source.mode === "string" ? source.mode : "retain",
     loaders,
@@ -1934,6 +1939,7 @@ export function normalizeUninstallPreview(value: unknown): UninstallPreview {
     journal: typeof source.journal === "string" ? source.journal : "",
     journalExists: Boolean(source.journalExists),
     purgeDeletions: stringList(source.purgeDeletions),
+    retainedDataFiles,
     retainedBackups: stringList(source.retainedBackups),
     configFile: typeof source.configFile === "string" ? source.configFile : "",
     configExists: Boolean(source.configExists),
@@ -1977,6 +1983,9 @@ export function uninstallIssueText(issue: UninstallIssue, language: Language = D
 }
 
 export function uninstallRetainedDataFiles(plan: UninstallPreview): string[] {
+  if (plan.retainedDataFiles) return [...plan.retainedDataFiles];
+  // Legacy payloads predating `retainedDataFiles` fall back to deriving the
+  // list from the individual fields (which omitted the database open lock).
   const files = [...plan.generatedFiles];
   if (plan.databaseExists) files.push(plan.database);
   if (plan.journalExists) files.push(plan.journal);

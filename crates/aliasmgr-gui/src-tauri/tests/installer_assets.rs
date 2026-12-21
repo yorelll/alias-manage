@@ -112,7 +112,8 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
         "Keep data (recommended, default)",
         "Delete alias data (purge)",
         "Removes Alias Manager loader blocks",
-        "KEEPS generated files, aliases.db, operation.journal, config.toml and backups",
+        "KEEPS generated files, aliases.db, aliases.db.open.lock, operation.journal, config.toml and backups",
+        "Also deletes generated definition files, aliases.db, aliases.db.open.lock and operation.journal",
         "Backups, config.toml and all referenced target files are kept",
         "uninstalled either way",
     ] {
@@ -172,7 +173,7 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     assert!(hook.contains("cleanup helper missing"));
     assert!(hook.contains("No loader blocks or alias data were changed"));
     assert!(hook.contains("%LOCALAPPDATA%\\alias-manager"));
-    assert!(hook.contains("aliases.db, generated\\, operation.journal"));
+    assert!(hook.contains("aliases.db, aliases.db.open.lock, generated\\, operation.journal"));
     assert!(hook.contains("referenced target files were not touched"));
 
     // Helper failure (including malformed markers etc.): warning with exit code

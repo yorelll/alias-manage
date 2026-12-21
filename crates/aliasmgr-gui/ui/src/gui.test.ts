@@ -567,6 +567,7 @@ test("uninstall preview normalization reports loader blocks, purge deletions, re
     journal: "/cfg/operation.journal",
     journalExists: true,
     purgeDeletions: ["/cfg/generated/bash.sh", "/cfg/aliases.db", "/cfg/operation.journal"],
+    retainedDataFiles: [],
     retainedBackups: ["/cfg/backups/db"],
     configFile: "/cfg/config.toml",
     configExists: true,
@@ -581,6 +582,7 @@ test("uninstall preview normalization reports loader blocks, purge deletions, re
   assert.equal(plan.loaders.length, 2);
   assert.equal(plan.loaders[0].willBackup, true);
   assert.equal(plan.purgeDeletions.length, 3);
+  assert.deepEqual(plan.retainedDataFiles, []);
   assert.deepEqual(plan.retainedBackups, ["/cfg/backups/db"]);
   assert.equal(plan.targetFilesNeverDeleted, true);
   assert.equal(plan.canApply, false);
@@ -594,8 +596,34 @@ test("uninstall preview normalization reports loader blocks, purge deletions, re
   assert.equal(fallback.configRetained, true);
   assert.equal(fallback.targetFilesNeverDeleted, true);
 
+  // Legacy payloads without `retainedDataFiles` keep the old derivation.
   const retain = normalizeUninstallPreview({ mode: "retain", generatedFiles: ["/cfg/generated/bash.sh"], database: "/cfg/aliases.db", databaseExists: true, journal: "/cfg/operation.journal", journalExists: false });
   assert.deepEqual(uninstallRetainedDataFiles(retain), ["/cfg/generated/bash.sh", "/cfg/aliases.db"]);
+
+  // Core plan data wins when present, so the database open lock is listed
+  // exactly as TUI/CLI/headless report it.
+  const retainWithLock = normalizeUninstallPreview({
+    mode: "retain",
+    generatedFiles: ["/cfg/generated/bash.sh"],
+    database: "/cfg/aliases.db",
+    databaseExists: true,
+    journal: "/cfg/operation.journal",
+    journalExists: true,
+    retainedDataFiles: ["/cfg/generated/bash.sh", "/cfg/aliases.db", "/cfg/aliases.db.open.lock", "/cfg/operation.journal"],
+  });
+  assert.deepEqual(retainWithLock.retainedDataFiles, [
+    "/cfg/generated/bash.sh",
+    "/cfg/aliases.db",
+    "/cfg/aliases.db.open.lock",
+    "/cfg/operation.journal",
+  ]);
+  assert.deepEqual(uninstallRetainedDataFiles(retainWithLock), [
+    "/cfg/generated/bash.sh",
+    "/cfg/aliases.db",
+    "/cfg/aliases.db.open.lock",
+    "/cfg/operation.journal",
+  ]);
+  assert.ok(uninstallRetainedDataFiles(retainWithLock).includes("/cfg/aliases.db.open.lock"));
 
   assert.equal(uninstallLoaderStateLabel("missing", "en"), "no managed block");
   assert.equal(uninstallLoaderStateLabel("present", "zh"), "将移除受管区块");
@@ -614,9 +642,10 @@ test("uninstall outcome copy is localized and matches the retain/purge contract"
   const purgeEn = uninstallOutcomeText(true, "en");
   assert.match(retainEn, /removed its marked loader block/);
   assert.match(retainEn, /keeping the alias database/);
+  assert.match(retainEn, /aliases\.db\.open\.lock/);
   assert.match(retainEn, /generated definition files, journal, config\.toml, backups/);
   assert.match(purgeEn, /removed its marked loader block/);
-  assert.match(purgeEn, /generated definition files, database, and operation journal/);
+  assert.match(purgeEn, /generated definition files, database \(aliases\.db\), its open lock file \(aliases\.db\.open\.lock\), and operation journal/);
   assert.match(purgeEn, /Config\.toml, backups, and referenced target files were not touched/);
   assert.doesNotMatch(retainEn, /shim/i);
   assert.doesNotMatch(purgeEn, /shim|owned backup/i);
@@ -627,6 +656,8 @@ test("uninstall outcome copy is localized and matches the retain/purge contract"
   assert.match(retainZh, /标记加载器区块/);
   assert.match(purgeZh, /标记加载器区块/);
   assert.match(purgeZh, /数据库/);
+  assert.match(purgeZh, /aliases\.db\.open\.lock/);
+  assert.match(retainZh, /aliases\.db\.open\.lock/);
   assert.match(retainZh, /config\.toml、备份/);
   assert.match(purgeZh, /config\.toml、备份和被引用的目标文件未受影响/);
   assert.doesNotMatch(retainZh, /应用垫片/);

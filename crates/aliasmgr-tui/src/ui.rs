@@ -6369,6 +6369,10 @@ mod tests {
             "{confirm}"
         );
         assert!(
+            compact_screen(&confirm).contains("aliases.db.open.lock"),
+            "purge confirmation must list the database lock file:\n{confirm}"
+        );
+        assert!(
             confirm_text.contains("y continue to purge (!)"),
             "{confirm}"
         );
@@ -6382,6 +6386,10 @@ mod tests {
         assert!(
             final_confirm_text.contains("Final confirmation (!): purge permanently deletes"),
             "{final_confirm}"
+        );
+        assert!(
+            compact_screen(&final_confirm).contains("aliases.db.open.lock"),
+            "final purge confirmation must list the database lock file:\n{final_confirm}"
         );
         assert!(
             final_confirm_text.contains("y confirm purge (!)"),

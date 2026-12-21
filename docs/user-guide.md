@@ -280,7 +280,7 @@ aliasmgr language en|zh        # 设置并原子保存到共享 config.toml
 aliasmgr uninstall [--retain | --purge-aliases] [--yes]
 ```
 
-- `--retain`（默认）：移除 loader 标记块，保留 `aliases.db`、`generated/`、`operation.journal`、备份与 `config.toml`。
+- `--retain`（默认）：移除 loader 标记块，保留 `aliases.db`、`aliases.db.open.lock`、`generated/`、`operation.journal`、备份与 `config.toml`。
 - `--purge-aliases`：额外删除 `generated/bash.sh`、`zsh.sh`、`powershell5.ps1`、`powershell7.ps1`、`aliases.db`、`aliases.db.open.lock`、`operation.journal`；保留备份、`config.toml` 与所有用户目标文件。
 - 两者互斥；purge 非交互缺少 `--yes` 返回 14。畸形/不可读 profile 会阻止并在写入前中止；正常清理前会备份。
 - 完整语义见第 9 节。

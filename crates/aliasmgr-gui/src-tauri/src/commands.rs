@@ -1645,6 +1645,9 @@ pub struct UninstallPreviewDto {
     pub journal: String,
     pub journal_exists: bool,
     pub purge_deletions: Vec<String>,
+    /// Core plan's retained data files (including `aliases.db.open.lock`),
+    /// empty for purge plans. Front ends must not re-derive this list.
+    pub retained_data_files: Vec<String>,
     pub retained_backups: Vec<String>,
     pub config_file: String,
     pub config_exists: bool,
@@ -1705,6 +1708,11 @@ fn uninstall_preview_dto(plan: &aliasmgr_core::uninstall::UninstallPlan) -> Unin
         journal_exists: plan.journal_exists,
         purge_deletions: plan
             .purge_deletions
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        retained_data_files: plan
+            .retained_data_files()
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect(),
@@ -3590,6 +3598,22 @@ mod tests {
         assert!(retain.purge_deletions.is_empty());
         assert!(retain.database_exists);
         assert!(retain.journal_exists);
+        assert_eq!(retain.retained_data_files.len(), 4);
+        for suffix in [
+            "generated/bash.sh",
+            "aliases.db",
+            "aliases.db.open.lock",
+            "operation.journal",
+        ] {
+            assert!(
+                retain
+                    .retained_data_files
+                    .iter()
+                    .any(|path| Path::new(path).ends_with(suffix)),
+                "retained_data_files must expose {suffix}: {:?}",
+                retain.retained_data_files
+            );
+        }
         assert!(retain
             .retained_backups
             .iter()
@@ -3626,6 +3650,10 @@ mod tests {
             .purge_deletions
             .iter()
             .any(|path| Path::new(path).ends_with("operation.journal")));
+        assert!(
+            purge.retained_data_files.is_empty(),
+            "purge plans retain no data files"
+        );
 
         // The preview must be read-only: profile, data files, backups untouched.
         assert_eq!(std::fs::read_to_string(&profile).unwrap(), content);

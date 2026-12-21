@@ -19,9 +19,13 @@ use uuid::Uuid;
 
 /// How long `Database::open` waits for the cross-process open lock.
 const OPEN_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a journal-mode switch or snapshot step retries while another
-/// connection holds the database lock.
+/// How long a journal-mode switch retries while the database is busy, or a
+/// backup may go without forward progress (busy, locked or restarted by a
+/// concurrent commit), before giving up.
 const LOCK_RETRY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Overall cap for one online backup so a steadily progressing copy of a large
+/// database on slow storage is not aborted by the stall timeout.
+const BACKUP_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 /// Suffix appended to a database path to form its open lock file.
 const OPEN_LOCK_SUFFIX: &str = ".open.lock";
 /// Open lock file inside a config root. Uninstall purge deletes it together
@@ -841,35 +845,42 @@ fn next_backup_path(directory: &Path) -> Result<PathBuf, AliasError> {
     }
 }
 
-/// Drives SQLite's backup step loop under one shared deadline. The deadline
-/// is checked on every iteration, not only after Busy/Locked: SQLite restarts
-/// an in-progress backup when another connection commits and then returns
-/// `More` again from the first page, so continuous commits could otherwise keep
-/// this loop (and the open lock) spinning indefinitely.
+/// Drives SQLite's backup step loop. SQLite restarts an in-progress backup
+/// when another connection commits and then returns `More` again from the
+/// first page, so a healthy copy of a large database may take longer than the
+/// stall timeout while still making steady progress. The stall timeout only
+/// applies while no forward progress (`remaining` strictly decreasing) is made;
+/// a separate generous total timeout still bounds endless restart loops.
 fn run_backup_steps(
     mut step: impl FnMut() -> Result<StepResult, rusqlite::Error>,
     mut remaining: impl FnMut() -> i32,
-    timeout: Duration,
+    stall_timeout: Duration,
+    total_timeout: Duration,
 ) -> Result<(), AliasError> {
     let started = Instant::now();
+    let mut last_progress = started;
     let mut previous_remaining: Option<i32> = None;
     loop {
-        if started.elapsed() >= timeout {
+        if started.elapsed() >= total_timeout || last_progress.elapsed() >= stall_timeout {
             return Err(AliasError::LockTimeout);
         }
         match step()? {
             StepResult::Done => return Ok(()),
             StepResult::More => {
                 let remaining = remaining();
-                if previous_remaining.is_some_and(|previous| remaining >= previous) {
-                    // No forward progress since the last step (a restart):
-                    // yield briefly instead of spinning while the deadline runs.
+                let progressed = previous_remaining.is_none_or(|previous| remaining < previous);
+                if progressed {
+                    last_progress = Instant::now();
+                } else {
+                    // No forward progress since the last step (a restart or the
+                    // final partial step): yield briefly while the stall
+                    // deadline runs instead of spinning.
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 previous_remaining = Some(remaining);
             }
             // `StepResult` is non-exhaustive: busy/locked (and any future
-            // transient outcome) are retried until the shared deadline.
+            // transient outcome) are retried without counting as progress.
             _ => std::thread::sleep(Duration::from_millis(25)),
         }
     }
@@ -888,6 +899,7 @@ fn write_database_backup(conn: &Connection, directory: &Path) -> Result<PathBuf,
             || backup.step(256),
             || backup.progress().remaining,
             LOCK_RETRY_TIMEOUT,
+            BACKUP_TOTAL_TIMEOUT,
         )
     })();
     if let Err(error) = result {
@@ -1547,17 +1559,18 @@ mod tests {
     }
 
     #[test]
-    fn backup_step_loop_deadline_bounds_endless_restarts() {
+    fn backup_step_loop_times_out_without_forward_progress() {
         let started = std::time::Instant::now();
         let result = run_backup_steps(
             || Ok(StepResult::More),
-            || 256, // a restart puts the remaining page count back at full
+            || 256, // a restart without progress keeps the same page count
             Duration::from_millis(40),
+            Duration::from_secs(5),
         );
         assert!(matches!(result, Err(AliasError::LockTimeout)));
         assert!(
             started.elapsed() < Duration::from_secs(2),
-            "backup loop must stop at the deadline even while steps return More"
+            "backup loop must stop at the stall deadline even while steps return More"
         );
 
         let mut steps = [
@@ -1571,8 +1584,56 @@ mod tests {
             || Ok(steps.next().expect("scripted step")),
             || 0,
             Duration::from_secs(2),
+            Duration::from_secs(10),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn backup_step_loop_allows_slow_progress_past_the_stall_timeout() {
+        let remaining = std::cell::Cell::new(800);
+        let started = std::time::Instant::now();
+        let result = run_backup_steps(
+            || {
+                std::thread::sleep(Duration::from_millis(30));
+                let current = remaining.get();
+                if current > 0 {
+                    remaining.set(current - 100);
+                    Ok(StepResult::More)
+                } else {
+                    Ok(StepResult::Done)
+                }
+            },
+            || remaining.get(),
+            Duration::from_millis(200),
+            Duration::from_secs(5),
+        );
+        result.unwrap();
+        assert!(
+            started.elapsed() > Duration::from_millis(200),
+            "the copy must outlast the stall timeout while still progressing"
+        );
+    }
+
+    #[test]
+    fn backup_step_loop_enforces_the_overall_cap() {
+        let remaining = std::cell::Cell::new(10_000);
+        let started = std::time::Instant::now();
+        let result = run_backup_steps(
+            || {
+                remaining.set(remaining.get() - 1);
+                std::thread::sleep(Duration::from_millis(10));
+                Ok(StepResult::More)
+            },
+            || remaining.get(),
+            Duration::from_secs(60),
+            Duration::from_millis(60),
+        );
+        assert!(matches!(result, Err(AliasError::LockTimeout)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the overall cap must bound a copy that never finishes"
+        );
     }
 
     #[test]
