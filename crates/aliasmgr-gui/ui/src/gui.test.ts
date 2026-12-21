@@ -2088,3 +2088,26 @@ test("C1/C2: desktop shell pins navigation and status, scrolls content, and caps
   const compact = css.slice(css.indexOf("@media (max-width: 980px)"));
   assert.match(compact, /\.app-layout \{ flex-direction: column; \}/);
 });
+test("C3: hint copy uses a legible size and a higher-contrast muted token", async () => {
+  const css = await stylesText();
+  const hint = ruleBody(css, ".hint {");
+  assert.match(hint, /font-size:\s*var\(--font-sm\);/);
+  assert.match(hint, /color:\s*var\(--text-hint\);/);
+  assert.match(hint, /line-height:\s*1\.45;/);
+  assert.match(css, /--text-hint:\s*#4f5b75;/);
+  assert.match(css, /--font-sm:\s*13px;/);
+  assert.equal(/font-size:\s*var\(--font-xs\)/.test(hint), false, "hint copy must not stay on the 12px scale");
+  const warning = ruleBody(css, ".hint.warning {");
+  assert.match(warning, /color:\s*var\(--warning\);/);
+});
+
+test("C5: long paths and messages wrap inside panels, findings, shell results, notes and report cards", async () => {
+  const css = await stylesText();
+  for (const selector of [".panel {", ".finding-body {", ".boundary-note {", ".report-card {"]) {
+    assert.match(ruleBody(css, selector), /overflow-wrap:\s*anywhere;/, `${selector} must wrap long tokens`);
+  }
+  assert.match(ruleBody(css, ".shell-preview, .shell-result {"), /overflow-wrap:\s*anywhere;/);
+  assert.match(ruleBody(css, ".shell-result ul {"), /overflow-wrap:\s*anywhere;/);
+  // Tables keep their own opt-out so short cells are not letter-wrapped.
+  assert.ok(css.includes(".alias-table th, .alias-table td { overflow-wrap: normal; }"), "tables keep their own opt-out");
+});

@@ -993,3 +993,24 @@ test("B2: loader dialog manages initial focus, Tab trap, Escape and background i
     assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
   }
 });
+test("C7: shell loader actions keep their disabled reason visible and described", async () => {
+  const panel = await component("ShellSettingsPanel");
+  for (const fragment of [
+    "const loaderReasonId = `shell-loader-reason-${status.shell}`;",
+    "const loaderReason = status.wsl",
+    '? t("shellSetup.wslHint")',
+    '? t("shellSetup.noLoaderTarget")',
+    "id={loaderReasonId}",
+    "data-testid={`shell-loader-reason-${status.shell}`}",
+    "title={loaderReason ?? undefined}",
+    "aria-describedby={loaderReason ? loaderReasonId : undefined}",
+  ]) {
+    assert.ok(panel.includes(fragment), `shell settings panel is missing ${fragment}`);
+  }
+  const described = panel.match(/aria-describedby=\{loaderReason \? loaderReasonId : undefined\}/g) || [];
+  assert.equal(described.length, 2, "both loader actions reference the visible reason");
+  assert.ok(panel.indexOf("id={loaderReasonId}") < panel.indexOf("aria-describedby={loaderReason ? loaderReasonId"),
+    "the reason element precedes the buttons that describe it");
+  assert.equal(panel.includes('{status.wsl && <p className="hint warning">'), false,
+    "the WSL reason is folded into the single described reason line");
+});

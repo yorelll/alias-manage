@@ -285,6 +285,14 @@ export function ShellSettingsPanel({
           const state = shellOptionState(status);
           const override = overrides[status.shell] ?? {};
           const isEditing = editing === status.shell;
+          // A disabled loader action keeps its reason visible and referenced,
+          // not only in a title tooltip.
+          const loaderReasonId = `shell-loader-reason-${status.shell}`;
+          const loaderReason = status.wsl
+            ? t("shellSetup.wslHint")
+            : !status.loader_target
+              ? t("shellSetup.noLoaderTarget")
+              : null;
           return (
             <li className="shell-row" key={status.shell} data-shell={status.shell}>
               <div className="shell-row-header">
@@ -299,12 +307,20 @@ export function ShellSettingsPanel({
                     }`
                   : t("shellSetup.notDetected")}
               </p>
-              <p className="hint">
-                {status.loader_target
-                  ? t("shellSetup.loaderTarget", { path: status.loader_target })
-                  : t("shellSetup.noLoaderTarget")}
-              </p>
-              {status.wsl && <p className="hint warning">{t("shellSetup.wslHint")}</p>}
+              {status.loader_target && (
+                <p className="hint">
+                  {t("shellSetup.loaderTarget", { path: status.loader_target })}
+                </p>
+              )}
+              {loaderReason && (
+                <p
+                  id={loaderReasonId}
+                  className={`hint${status.wsl ? " warning" : ""}`}
+                  data-testid={`shell-loader-reason-${status.shell}`}
+                >
+                  {loaderReason}
+                </p>
+              )}
 
               <div className="form-actions">
                 {status.enabled ? (
@@ -336,9 +352,8 @@ export function ShellSettingsPanel({
                   type="button"
                   onClick={() => void openLoaderPlan(status.shell, "install_repair")}
                   disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
-                  title={status.wsl
-                    ? t("shellSetup.wslHint")
-                    : !status.loader_target ? t("shellSetup.noLoaderTarget") : undefined}
+                  title={loaderReason ?? undefined}
+                  aria-describedby={loaderReason ? loaderReasonId : undefined}
                 >
                   {status.loader_status === "installed"
                     ? t("shellSetup.repairLoader")
@@ -348,9 +363,8 @@ export function ShellSettingsPanel({
                   type="button"
                   onClick={() => void openLoaderPlan(status.shell, "uninstall")}
                   disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
-                  title={status.wsl
-                    ? t("shellSetup.wslHint")
-                    : !status.loader_target ? t("shellSetup.noLoaderTarget") : undefined}
+                  title={loaderReason ?? undefined}
+                  aria-describedby={loaderReason ? loaderReasonId : undefined}
                 >
                   {t("shellSetup.removeLoader")}
                 </button>
