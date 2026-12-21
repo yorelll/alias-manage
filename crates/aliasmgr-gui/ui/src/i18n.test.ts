@@ -298,6 +298,8 @@ test("tier C copy is translated, action-oriented, and free of icon glyphs", () =
     "status.expand",
     "wizard.preview",
     "wizard.renderPreview",
+    "import.chooseFile",
+    "import.noFile",
   ] as const) {
     const enValue = t("en", key);
     const zhValue = t("zh", key);

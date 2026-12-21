@@ -11,6 +11,7 @@ import {
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
+import { Icon } from "./Icon";
 
 interface SelectedFile {
   name: string;
@@ -133,17 +134,31 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
         {t("import.hint")}
       </p>
 
-      <label className="field file-picker">
-        <span>{t("import.fileLabel")}</span>
-        <input
-          ref={inputRef}
-          id="import-file-input"
-          type="file"
-          accept=".json,.toml"
-          onChange={(event) => void selectFile(event)}
-          disabled={busy !== null}
-        />
-      </label>
+      <div className="field file-picker">
+        <span className="field-label" id="import-file-label">{t("import.fileLabel")}</span>
+        <div className="file-picker-control">
+          <input
+            ref={inputRef}
+            id="import-file-input"
+            className="visually-hidden"
+            type="file"
+            accept=".json,.toml"
+            aria-describedby="import-file-label import-file-name"
+            onChange={(event) => void selectFile(event)}
+            disabled={busy !== null}
+          />
+          <label
+            htmlFor="import-file-input"
+            className={`btn-secondary file-picker-button${busy !== null ? " is-disabled" : ""}`}
+          >
+            <Icon name="upload" size={16} />
+            <span>{t("import.chooseFile")}</span>
+          </label>
+          <span id="import-file-name" className="file-picker-name" data-testid="import-file-name">
+            {file ? file.name : t("import.noFile")}
+          </span>
+        </div>
+      </div>
 
       {file && (
         <p className="hint" role="status">

@@ -2173,3 +2173,22 @@ test("C9: wizard preview heading and action have distinct names; readonly cursor
   assert.match(ruleBody(css, "input[readonly] {"), /cursor:\s*default;/);
   assert.equal(ruleBody(css, "input[readonly] {").includes("not-allowed"), false);
 });
+test("C4: ImportPanel styles a visible picker button around the real file input", async () => {
+  const importer = await source("ImportPanel");
+  for (const fragment of [
+    'id="import-file-input"', 'type="file"', 'accept=".json,.toml"', 'className="visually-hidden"',
+    "file-picker-control", "file-picker-button", 'htmlFor="import-file-input"',
+    't("import.chooseFile")', 't("import.noFile")', '<Icon name="upload" size={16} />',
+    'id="import-file-name"', 'data-testid="import-file-name"', 'aria-describedby="import-file-label import-file-name"',
+  ]) {
+    assert.ok(importer.includes(fragment), `ImportPanel is missing ${fragment}`);
+  }
+  assert.equal(importer.includes('<label className="field file-picker">'), false,
+    "the picker must not wrap the button label in another label");
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".file-picker-control {"), /display:\s*flex;/);
+  assert.match(css, /\.file-picker-control:focus-within \.file-picker-button \{ outline: 3px solid var\(--focus-ring\); outline-offset: 2px; \}/);
+  const disabled = ruleBody(css, ".file-picker-button.is-disabled {");
+  assert.match(disabled, /cursor:\s*not-allowed;/);
+  assert.match(disabled, /background:\s*var\(--disabled-bg\);/);
+});
