@@ -240,11 +240,13 @@ export function ShellSettingsPanel({
       const result = normalizeLoaderActionOutcome(
         await tauriInvoke("shell_loader_apply", shellLoaderActionArgs(shell, action)),
       );
-      setLoaderPlan(null);
-      // Refresh live loader status without discarding path editor drafts; load
-      // clears stale outcomes, so set the fresh result afterwards.
+      // Refresh live loader status without discarding path editor drafts while
+      // the dialog stays busy; load clears stale outcomes, so set the fresh
+      // result afterwards and close only once busy can clear with it (focus
+      // then returns to a re-enabled trigger).
       await load();
       setLoaderOutcome(result);
+      setLoaderPlan(null);
       onChanged?.();
     } catch (reason) {
       setLoaderError(t("shellSetup.loaderAction.applyFailed", {

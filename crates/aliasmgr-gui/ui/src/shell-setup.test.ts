@@ -776,6 +776,10 @@ test("settings shell panel reuses status, per-shell toggles and clear-override s
     confirm.indexOf("await load()") < confirm.indexOf("setLoaderOutcome(result)"),
     "fresh loader outcome must be set after the status refresh",
   );
+  assert.ok(
+    confirm.indexOf("await load()") < confirm.indexOf("setLoaderPlan(null)"),
+    "the dialog closes after the status refresh so focus can return to a re-enabled trigger",
+  );
   const catchStart = confirm.indexOf("} catch (reason)");
   assert.ok(catchStart >= 0, "confirmLoaderAction must catch apply errors");
   const catchBody = confirm.slice(catchStart);
