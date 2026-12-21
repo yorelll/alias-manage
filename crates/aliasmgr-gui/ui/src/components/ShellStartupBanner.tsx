@@ -149,7 +149,7 @@ export function ShellStartupBanner({
               </div>
             ))}
           </div>
-          <button type="button" onClick={acknowledge} disabled={busy !== null}>
+          <button type="button" className="btn-secondary" onClick={acknowledge} disabled={busy !== null}>
             {t("common.close")}
           </button>
         </div>
@@ -161,7 +161,7 @@ export function ShellStartupBanner({
             <strong>{t("shellSetup.notConfiguredTitle")}</strong>
             <p className="hint">{t("shellSetup.notConfiguredBody")}</p>
           </div>
-          <button type="button" onClick={onOpenSetup}>{t("shellSetup.openSetup")}</button>
+          <button type="button" className="btn-primary" onClick={onOpenSetup}>{t("shellSetup.openSetup")}</button>
         </div>
       )}
 
@@ -180,10 +180,10 @@ export function ShellStartupBanner({
             >
               {t("shellSetup.reenable")}
             </button>
-            <button type="button" onClick={() => onIgnore(shell)} disabled={busy !== null}>
+            <button type="button" className="btn-secondary" onClick={() => onIgnore(shell)} disabled={busy !== null}>
               {t("shellSetup.ignore")}
             </button>
-            <button type="button" onClick={() => void disable(shell)} disabled={busy !== null}>
+            <button type="button" className="btn-secondary" onClick={() => void disable(shell)} disabled={busy !== null}>
               {t("shellSetup.disableShell")}
             </button>
           </div>
@@ -211,6 +211,7 @@ export function ShellStartupBanner({
             </button>
             <button
               type="button"
+              className="btn-secondary"
               onClick={() => void ignoreDetected()}
               disabled={busy !== null}
             >
