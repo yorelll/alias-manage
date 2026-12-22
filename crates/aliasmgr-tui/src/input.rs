@@ -105,17 +105,114 @@ impl TextInput {
             .unwrap_or(self.value.len())
     }
 
+    /// Character index of the start of the word before the cursor (skipping
+    /// whitespace, then the word); CJK characters count as word characters.
+    fn previous_word_boundary(&self) -> usize {
+        let chars = self.value.chars().collect::<Vec<_>>();
+        let mut index = self.cursor.min(chars.len());
+        while index > 0 && chars[index - 1].is_whitespace() {
+            index -= 1;
+        }
+        while index > 0 && !chars[index - 1].is_whitespace() {
+            index -= 1;
+        }
+        index
+    }
+
+    /// Character index just past the word after the cursor.
+    fn next_word_boundary(&self) -> usize {
+        let chars = self.value.chars().collect::<Vec<_>>();
+        let len = chars.len();
+        let mut index = self.cursor.min(len);
+        while index < len && chars[index].is_whitespace() {
+            index += 1;
+        }
+        while index < len && !chars[index].is_whitespace() {
+            index += 1;
+        }
+        index
+    }
+
+    /// Ctrl+W: deletes the word before the cursor (and any spaces before it).
+    pub fn delete_word_left(&mut self) -> bool {
+        let start = self.previous_word_boundary();
+        if start == self.cursor {
+            return false;
+        }
+        let start_byte = self.byte_index(start);
+        let end_byte = self.byte_index(self.cursor);
+        self.value.replace_range(start_byte..end_byte, "");
+        self.cursor = start;
+        true
+    }
+
+    /// Ctrl+U: deletes from the cursor to the start of the line.
+    pub fn delete_to_start(&mut self) -> bool {
+        if self.cursor == 0 {
+            return false;
+        }
+        let byte = self.byte_index(self.cursor.min(self.value.chars().count()));
+        self.value.drain(..byte);
+        self.cursor = 0;
+        true
+    }
+
+    /// Ctrl+K: deletes from the cursor to the end of the line.
+    pub fn delete_to_end(&mut self) -> bool {
+        let count = self.value.chars().count();
+        if self.cursor >= count {
+            return false;
+        }
+        let byte = self.byte_index(self.cursor);
+        self.value.truncate(byte);
+        true
+    }
+
+    pub fn word_left(&mut self) {
+        self.cursor = self.previous_word_boundary();
+    }
+
+    pub fn word_right(&mut self) {
+        self.cursor = self.next_word_boundary();
+    }
+
     /// Applies an editing key. Returns true when the value changed.
     ///
-    /// Only unmodified (or Shift-modified) printable characters insert text;
-    /// Ctrl/Alt combinations are left for the caller so globals such as
-    /// Ctrl+S remain available. Navigation returns false (no value change).
+    /// Only unmodified (or Shift-modified) printable characters insert text.
+    /// Emacs-style line/word editing (Ctrl+W/U/K/A/E and Ctrl+Left/Right) is
+    /// handled here; every other Ctrl/Alt combination is left for the caller
+    /// so globals such as Ctrl+S and Ctrl+C remain available. Navigation
+    /// returns false (no value change).
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         if !is_actionable(&key) {
             return false;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if ctrl && !alt {
+            match key.code {
+                KeyCode::Char('w') | KeyCode::Char('W') => return self.delete_word_left(),
+                KeyCode::Char('u') | KeyCode::Char('U') => return self.delete_to_start(),
+                KeyCode::Char('k') | KeyCode::Char('K') => return self.delete_to_end(),
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    self.home();
+                    return false;
+                }
+                KeyCode::Char('e') | KeyCode::Char('E') => {
+                    self.end();
+                    return false;
+                }
+                KeyCode::Left => {
+                    self.word_left();
+                    return false;
+                }
+                KeyCode::Right => {
+                    self.word_right();
+                    return false;
+                }
+                _ => return false,
+            }
+        }
         match key.code {
             KeyCode::Char(character) if !ctrl && !alt => {
                 self.insert_char(character);
@@ -245,5 +342,77 @@ mod tests {
         assert!(is_ctrl(&ctrl_s, 's'));
         assert!(is_ctrl(&upper_s, 's'));
         assert!(!is_ctrl(&key(KeyCode::Char('s')), 's'));
+    }
+
+    fn ctrl(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn ctrl_w_u_k_delete_words_and_lines_in_mixed_unicode() {
+        let mut input = TextInput::new("hello 世界 foo");
+        assert!(input.handle_key(ctrl(KeyCode::Char('w'))));
+        assert_eq!(input.value(), "hello 世界 ");
+        assert_eq!(input.cursor(), 9);
+        assert!(input.handle_key(ctrl(KeyCode::Char('W'))));
+        assert_eq!(input.value(), "hello ");
+        assert_eq!(input.cursor(), 6);
+        assert!(input.handle_key(ctrl(KeyCode::Char('w'))));
+        assert_eq!(input.value(), "");
+        assert!(!input.handle_key(ctrl(KeyCode::Char('w'))));
+        assert!(!input.handle_key(ctrl(KeyCode::Char('u'))));
+
+        input.set_value("中文 alpha βeta");
+        input.left();
+        input.left();
+        // Cursor is before "ta"; Ctrl+K removes "ta" only.
+        assert!(input.handle_key(ctrl(KeyCode::Char('k'))));
+        assert_eq!(input.value(), "中文 alpha βe");
+        assert!(!input.handle_key(ctrl(KeyCode::Char('k'))));
+        input.home();
+        assert!(input.handle_key(ctrl(KeyCode::Char('k'))));
+        assert_eq!(input.value(), "");
+    }
+
+    #[test]
+    fn ctrl_a_e_and_ctrl_arrows_navigate_by_line_and_word() {
+        let mut input = TextInput::new("中文 alpha beta");
+        assert!(!input.handle_key(ctrl(KeyCode::Char('a'))));
+        assert_eq!(input.cursor(), 0);
+        assert!(!input.handle_key(ctrl(KeyCode::Char('e'))));
+        assert_eq!(input.cursor(), 13);
+        // Left jumps to word starts, right jumps past word ends.
+        assert!(!input.handle_key(ctrl(KeyCode::Left)));
+        assert_eq!(input.cursor(), 9);
+        assert!(!input.handle_key(ctrl(KeyCode::Left)));
+        assert_eq!(input.cursor(), 3);
+        assert!(!input.handle_key(ctrl(KeyCode::Left)));
+        assert_eq!(input.cursor(), 0);
+        assert!(!input.handle_key(ctrl(KeyCode::Right)));
+        assert_eq!(input.cursor(), 2);
+        assert!(!input.handle_key(ctrl(KeyCode::Right)));
+        assert_eq!(input.cursor(), 8);
+        assert!(!input.handle_key(ctrl(KeyCode::Right)));
+        assert_eq!(input.cursor(), 13);
+    }
+
+    #[test]
+    fn ctrl_s_c_and_other_ctrl_combinations_are_left_for_callers() {
+        let mut input = TextInput::new("abc");
+        let before = input.clone();
+        for code in [
+            KeyCode::Char('s'),
+            KeyCode::Char('S'),
+            KeyCode::Char('c'),
+            KeyCode::Char('C'),
+            KeyCode::Char('x'),
+            KeyCode::Enter,
+        ] {
+            assert!(
+                !input.handle_key(ctrl(code)),
+                "Ctrl+{code:?} must not be consumed"
+            );
+        }
+        assert_eq!(input, before);
     }
 }
