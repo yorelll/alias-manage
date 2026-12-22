@@ -43,7 +43,12 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     } else if (stage === "done") {
       doneHeadingRef.current?.focus();
     } else if (previous !== "idle") {
-      reviewButtonRef.current?.focus();
+      // Only return to Review when the reset unmounted the focused control
+      // (Cancel/Start over); a mode radio keeps its own focus.
+      const active = document.activeElement;
+      if (!active || active === document.body || !active.isConnected) {
+        reviewButtonRef.current?.focus();
+      }
     }
   }, [stage]);
 

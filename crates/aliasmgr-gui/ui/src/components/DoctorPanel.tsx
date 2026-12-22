@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import type { DoctorFinding, OverriddenDefinition } from "../lib";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { DoctorFinding, OverriddenDefinition, StatusAnnouncement } from "../lib";
 import {
   definitionKindLabel,
   doctorActionFor,
@@ -9,6 +9,7 @@ import {
   formatCapturedAt,
   loaderErrorMessage,
   manualOnlyBoundary,
+  nextStatusAnnouncement,
   normalizeDoctorFindings,
   normalizeOverriddenDefinitions,
   normalizeSyncRun,
@@ -45,7 +46,8 @@ export function DoctorPanel() {
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
-  const [rescanSummary, setRescanSummary] = useState<number | null>(null);
+  const [rescanAnnouncement, setRescanAnnouncement] = useState<StatusAnnouncement | null>(null);
+  const rescanSlot = useRef<0 | 1>(0);
 
   // Copy/action notices and localized errors are rebuilt from i18n; drop them
   // when the language changes so no stale message survives the switch.
@@ -55,6 +57,7 @@ export function DoctorPanel() {
     setCopiedKey(null);
     setActionNotice(null);
     setActionError(null);
+    setRescanAnnouncement(null);
   }, [language]);
 
   useEffect(() => {
@@ -62,7 +65,7 @@ export function DoctorPanel() {
     setLoading(true);
     setError(null);
     setOverrideError(null);
-    setRescanSummary(null);
+    setRescanAnnouncement(null);
     // A rescan replaces the findings, so any old copy feedback is stale.
     setCopyNotice(null);
     setCopyError(null);
@@ -88,7 +91,14 @@ export function DoctorPanel() {
       }
       // Only user-triggered rescans announce completion; the initial load
       // already announces its own loading status.
-      if (reloadToken > 0 && findingCount !== null) setRescanSummary(findingCount);
+      if (reloadToken > 0 && findingCount !== null) {
+        const announcement = nextStatusAnnouncement(
+          rescanSlot.current,
+          t("doctor.rescanComplete", { count: findingCount }),
+        );
+        rescanSlot.current = announcement.slot;
+        setRescanAnnouncement(announcement.announcement);
+      }
       setLoading(false);
     });
 
@@ -218,7 +228,10 @@ export function DoctorPanel() {
       <p className="boundary-note" data-testid="manual-boundary" title={t("doctor.purposeHover")}>{manualOnlyBoundary(language)}</p>
 
       <p className="visually-hidden" role="status" data-testid="doctor-rescan-status">
-        {rescanSummary !== null ? t("doctor.rescanComplete", { count: rescanSummary }) : ""}
+        {rescanAnnouncement?.slot === 0 ? rescanAnnouncement.text : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="doctor-rescan-status-alt">
+        {rescanAnnouncement?.slot === 1 ? rescanAnnouncement.text : ""}
       </p>
 
       {actionNotice && <p role="status">{actionNotice}</p>}

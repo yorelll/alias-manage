@@ -7,6 +7,7 @@ import type {
   ShellSetupOutcome,
   ShellSetupPlan,
   ShellStatus,
+  StatusAnnouncement,
 } from "../lib";
 import {
   loaderActionErrorMessage,
@@ -16,6 +17,7 @@ import {
   normalizeShellSetupOutcome,
   normalizeShellSetupPlan,
   normalizeShellStatuses,
+  nextStatusAnnouncement,
   shellLabel,
   shellLoaderActionArgs,
   shellLoaderLabel,
@@ -64,8 +66,12 @@ export function ShellSettingsPanel({
   const [loaderPlan, setLoaderPlan] = useState<LoaderActionPlan | null>(null);
   const [loaderOutcome, setLoaderOutcome] = useState<LoaderActionOutcome | null>(null);
   const [loaderError, setLoaderError] = useState<string | null>(null);
+  const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);
+  const [resultAnnouncement, setResultAnnouncement] = useState<StatusAnnouncement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const loaderOpenerRef = useRef<HTMLElement | null>(null);
+  const previewSlot = useRef<0 | 1>(0);
+  const resultSlot = useRef<0 | 1>(0);
   // The last App snapshot this panel adopted. Comparing references (rather
   // than only the editing/busy flags) keeps a local Rescan/Disable result from
   // being reverted by the unchanged prop when busy clears.
@@ -151,10 +157,17 @@ export function ShellSettingsPanel({
     setPlan(null);
     setOutcome(null);
     setLoaderOutcome(null);
+    setPreviewAnnouncement(null);
     try {
       setPlan(normalizeShellSetupPlan(
         await tauriInvoke("shell_setup_plan", shellSetupArgs(shell, override)),
       ));
+      const announcement = nextStatusAnnouncement(
+        previewSlot.current,
+        t("shellSetup.shellPreviewReady", { shell: shellLabel(shell, language) }),
+      );
+      previewSlot.current = announcement.slot;
+      setPreviewAnnouncement(announcement.announcement);
     } catch (reason) {
       setError(t("shellSetup.applyFailed", { error: setupErrorMessage(reason, language) }));
     } finally {
@@ -188,11 +201,18 @@ export function ShellSettingsPanel({
     setError(null);
     setNotice(null);
     setLoaderOutcome(null);
+    setResultAnnouncement(null);
     try {
       const result = normalizeShellSetupOutcome(
         await tauriInvoke("shell_setup_apply", shellSetupArgs(shell, overrides[shell])),
       );
       setOutcome(result);
+      const announcement = nextStatusAnnouncement(
+        resultSlot.current,
+        t("shellSetup.shellResultReady", { shell: shellLabel(shell, language) }),
+      );
+      resultSlot.current = announcement.slot;
+      setResultAnnouncement(announcement.announcement);
       await load();
       setNotice(t("shellSetup.resultConfigSaved", { shell: shellLabel(shell, language) }));
       onChanged?.();
@@ -281,6 +301,18 @@ export function ShellSettingsPanel({
       {notice && <p role="status">{notice}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {loading && statuses.length === 0 && <p role="status">{t("shellSetup.scanning")}</p>}
+      <p className="visually-hidden" role="status" data-testid="shell-preview-status">
+        {previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="shell-preview-status-alt">
+        {previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="shell-result-status">
+        {resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="shell-result-status-alt">
+        {resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}
+      </p>
 
       <ul className="shell-list">
         {statuses.map((status) => {
@@ -380,25 +412,6 @@ export function ShellSettingsPanel({
                   {t("shellSetup.removeLoader")}
                 </button>
               </div>
-
-              <p
-                className="visually-hidden"
-                role="status"
-                data-testid={`shell-preview-status-${status.shell}`}
-              >
-                {plan && plan.shell === status.shell
-                  ? t("shellSetup.shellPreviewReady", { shell: shellLabel(status.shell, language) })
-                  : ""}
-              </p>
-              <p
-                className="visually-hidden"
-                role="status"
-                data-testid={`shell-result-status-${status.shell}`}
-              >
-                {outcome && outcome.shell === status.shell
-                  ? t("shellSetup.shellResultReady", { shell: shellLabel(status.shell, language) })
-                  : ""}
-              </p>
 
               {loaderOutcome && loaderOutcome.shell === status.shell && (
                 <div

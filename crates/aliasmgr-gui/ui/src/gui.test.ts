@@ -37,6 +37,7 @@ import {
   mergeEditedAlias,
   nextDataVersion,
   nextDeleteFocusTarget,
+  nextStatusAnnouncement,
   normalizeDoctorFindings,
   normalizeFixedArgs,
   normalizeImportReport,
@@ -2587,6 +2588,7 @@ test("R7: Escape dismisses the settings discard confirmation and returns focus",
     "onKeyDown={(event) => {",
     "if (!pendingDiscard || busy) return;",
     'if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;',
+    `if (event.target instanceof Element && event.target.closest('[role="dialog"][aria-modal="true"]')) return;`,
     "event.preventDefault();",
     "returnFocusRef.current = pendingDiscard;",
     "setPendingDiscard(null);",
@@ -2596,8 +2598,11 @@ test("R7: Escape dismisses the settings discard confirmation and returns focus",
   const handler = settings.indexOf("onKeyDown={(event) => {");
   assert.ok(handler > settings.indexOf("if (!draft)"), "the Escape handler lives on the draft editor, not the load branch");
   const guard = settings.indexOf('if (event.key !== "Escape"');
+  const modalGuard = settings.indexOf("event.target instanceof Element", guard);
+  const prevent = settings.indexOf("event.preventDefault();", guard);
   const close = settings.indexOf("setPendingDiscard(null);", guard);
-  assert.ok(guard > handler && close > guard, "Escape closes the confirmation after the guards");
+  assert.ok(modalGuard > guard && prevent > modalGuard && close > prevent,
+    "an open modal dialog owns Escape before the background discard confirmation closes");
 });
 
 test("R9: async previews, results and rescans announce completion", async () => {
@@ -2605,55 +2610,101 @@ test("R9: async previews, results and rescans announce completion", async () => 
   for (const fragment of [
     'className="visually-hidden" role="status"',
     'data-testid="generated-preview-status"',
+    'data-testid="generated-preview-status-alt"',
     'data-testid="generated-reload-status"',
-    '{preview ? t("generated.previewReady") : ""}',
-    '{reload ? t("generated.reloadReady", { shell: shellLabel(shell, language) }) : ""}',
+    'data-testid="generated-reload-status-alt"',
+    "const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);",
+    "const [reloadAnnouncement, setReloadAnnouncement] = useState<StatusAnnouncement | null>(null);",
+    'nextStatusAnnouncement(previewSlot.current, t("generated.previewReady"))',
+    '{reloadAnnouncement?.slot === 0 ? reloadAnnouncement.text : ""}',
+    '{reloadAnnouncement?.slot === 1 ? reloadAnnouncement.text : ""}',
+    "setPreviewAnnouncement(null);",
+    "setReloadAnnouncement(null);",
   ]) {
     assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
   }
+  assert.equal(generated.includes('{preview ? t("generated.previewReady") : ""}'), false,
+    "announcements must not derive from the preview body, so repeats stay silent");
   assert.ok(generated.includes('className="sync-results" aria-live="polite"'),
     "the existing sync result live region stays in place");
+  const generatedStart = generated.indexOf("useEffect(() => {");
+  const generatedLanguage = generated.slice(generatedStart, generated.indexOf("[language]", generatedStart));
+  assert.ok(generatedLanguage.includes("setPreviewAnnouncement(null);")
+    && generatedLanguage.includes("setReloadAnnouncement(null);"),
+    "a language switch clears resolved announcements instead of replaying them");
 
   const panel = await source("ShellSettingsPanel");
   for (const fragment of [
-    'data-testid={`shell-preview-status-${status.shell}`}',
-    'data-testid={`shell-result-status-${status.shell}`}',
-    't("shellSetup.shellPreviewReady", { shell: shellLabel(status.shell, language) })',
-    't("shellSetup.shellResultReady", { shell: shellLabel(status.shell, language) })',
+    "const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);",
+    "const [resultAnnouncement, setResultAnnouncement] = useState<StatusAnnouncement | null>(null);",
+    'data-testid="shell-preview-status"',
+    'data-testid="shell-preview-status-alt"',
+    'data-testid="shell-result-status"',
+    'data-testid="shell-result-status-alt"',
+    't("shellSetup.shellPreviewReady", { shell: shellLabel(shell, language) })',
+    't("shellSetup.shellResultReady", { shell: shellLabel(shell, language) })',
+    "setPreviewAnnouncement(null);",
+    "setResultAnnouncement(null);",
   ]) {
     assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
   }
-  assert.ok(panel.indexOf('data-testid={`shell-preview-status-${status.shell}`}')
-    < panel.indexOf("{isEditing && ("), "row statuses stay mounted even when the editor is closed");
+  assert.equal(panel.includes("shell-preview-status-${status.shell}"), false,
+    "announcements live in panel-level alternating regions, not per row");
+  const previewStart = panel.indexOf("const preview = async");
+  const previewBody = panel.slice(previewStart, panel.indexOf("const startEditing", previewStart));
+  assert.ok(previewBody.indexOf("setPreviewAnnouncement(null);") < previewBody.indexOf('tauriInvoke("shell_setup_plan"'),
+    "each preview clears the previous preview announcement before running");
+  const applyStart = panel.indexOf("const apply = async");
+  const applyBody = panel.slice(applyStart, panel.indexOf("const openLoaderPlan", applyStart));
+  assert.ok(applyBody.indexOf("setResultAnnouncement(null);") < applyBody.indexOf('tauriInvoke("shell_setup_apply"'),
+    "each apply clears the previous result announcement before running");
+  assert.ok(applyBody.indexOf("setOutcome(result);") < applyBody.indexOf("setResultAnnouncement(announcement.announcement);"));
 
   const wizard = await source("ShellSetupWizard");
   for (const fragment of [
+    "const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);",
+    "const [resultAnnouncement, setResultAnnouncement] = useState<StatusAnnouncement | null>(null);",
     'data-testid="shell-setup-preview-status"',
+    'data-testid="shell-setup-preview-status-alt"',
     'data-testid="shell-setup-result-status"',
-    't("shellSetup.wizardPreviewReady", { count: plans.length })',
-    't("shellSetup.wizardResultReady", { count: outcomes.length })',
+    'data-testid="shell-setup-result-status-alt"',
+    't("shellSetup.wizardPreviewReady", { count: next.length })',
+    't("shellSetup.wizardResultReady", { count: results.length })',
+    "setPreviewAnnouncement(null);",
+    "setResultAnnouncement(null);",
   ]) {
     assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
   }
   assert.equal(wizard.includes('aria-live="polite"'), false,
     "the wizard uses hidden role=status regions, not a loose live attribute");
+  const wizardApplyStart = wizard.indexOf("const apply = async");
+  const wizardApply = wizard.slice(wizardApplyStart, wizard.indexOf("const skip = async", wizardApplyStart));
+  assert.ok(wizardApply.indexOf("setResultAnnouncement(null);") > 0
+    && wizardApply.indexOf("setResultAnnouncement(null);") < wizardApply.indexOf('tauriInvoke("shell_setup_apply"'),
+    "each wizard apply clears the previous result announcement before running");
 
   const doctor = await source("DoctorPanel");
   for (const fragment of [
-    "const [rescanSummary, setRescanSummary] = useState<number | null>(null);",
-    "setRescanSummary(null);",
+    "const [rescanAnnouncement, setRescanAnnouncement] = useState<StatusAnnouncement | null>(null);",
+    "setRescanAnnouncement(null);",
     "let findingCount: number | null = null;",
-    "if (reloadToken > 0 && findingCount !== null) setRescanSummary(findingCount);",
+    "const announcement = nextStatusAnnouncement(",
     'data-testid="doctor-rescan-status"',
-    '{rescanSummary !== null ? t("doctor.rescanComplete", { count: rescanSummary }) : ""}',
+    'data-testid="doctor-rescan-status-alt"',
+    '{rescanAnnouncement?.slot === 0 ? rescanAnnouncement.text : ""}',
+    '{rescanAnnouncement?.slot === 1 ? rescanAnnouncement.text : ""}',
   ]) {
     assert.ok(doctor.includes(fragment), `DoctorPanel is missing ${fragment}`);
   }
   const rescanStart = doctor.indexOf("let cancelled = false;");
   assert.ok(rescanStart > 0);
   const rescanEffect = doctor.slice(rescanStart);
-  assert.ok(rescanEffect.indexOf("setRescanSummary(null);") < rescanEffect.indexOf('tauriInvoke("doctor_status")'),
+  assert.ok(rescanEffect.indexOf("setRescanAnnouncement(null);") < rescanEffect.indexOf('tauriInvoke("doctor_status")'),
     "each rescan clears the previous announcement before reloading");
+  const doctorStart = doctor.indexOf("useEffect(() => {");
+  const doctorLanguage = doctor.slice(doctorStart, doctor.indexOf("[language]", doctorStart));
+  assert.ok(doctorLanguage.includes("setRescanAnnouncement(null);"),
+    "a language switch clears the resolved rescan announcement");
 });
 
 test("R10: uninstall steps and the first-run wizard hand focus to the next context", async () => {
@@ -2670,6 +2721,8 @@ test("R10: uninstall steps and the first-run wizard hand focus to the next conte
     '} else if (stage === "done") {',
     "doneHeadingRef.current?.focus();",
     '} else if (previous !== "idle") {',
+    "const active = document.activeElement;",
+    "if (!active || active === document.body || !active.isConnected) {",
     "reviewButtonRef.current?.focus();",
     '<h3 ref={reviewHeadingRef} tabIndex={-1}>{t("uninstall.reviewTitle")}</h3>',
     '<h3 ref={doneHeadingRef} tabIndex={-1}>{t("uninstall.cleanupComplete")}</h3>',
@@ -2680,7 +2733,9 @@ test("R10: uninstall steps and the first-run wizard hand focus to the next conte
   const stageEffect = uninstall.slice(uninstall.indexOf("const previous = previousStage.current;"));
   assert.ok(stageEffect.indexOf('if (stage === "reviewed")') < stageEffect.indexOf("reviewHeadingRef.current?.focus()"));
   assert.ok(stageEffect.indexOf('} else if (stage === "done")') < stageEffect.indexOf("doneHeadingRef.current?.focus()"));
-  assert.ok(stageEffect.indexOf('} else if (previous !== "idle")') < stageEffect.indexOf("reviewButtonRef.current?.focus()"));
+  assert.ok(stageEffect.indexOf('} else if (previous !== "idle")') < stageEffect.indexOf("const active = document.activeElement;"));
+  assert.ok(stageEffect.indexOf("const active = document.activeElement;") < stageEffect.indexOf("reviewButtonRef.current?.focus()"),
+    "returning to Review must only happen when the reset actually lost focus");
 
   const wizard = await source("ShellSetupWizard");
   for (const fragment of [
@@ -2708,4 +2763,13 @@ test("R10: uninstall steps and the first-run wizard hand focus to the next conte
   }
   assert.equal(app.includes("onClose={() => { setShowShellWizard(false); void loadShellState(); }}"), false,
     "closing the wizard must go through the focus-restoring handler");
+});
+
+test("nextStatusAnnouncement alternates slots for repeated identical copy", () => {
+  const first = nextStatusAnnouncement(0, "Ready.");
+  assert.deepEqual(first, { announcement: { text: "Ready.", slot: 0 }, slot: 1 });
+  const second = nextStatusAnnouncement(first.slot, "Ready.");
+  assert.deepEqual(second, { announcement: { text: "Ready.", slot: 1 }, slot: 0 });
+  assert.notEqual(first.announcement.slot, second.announcement.slot,
+    "repeated identical copy must land in the other live region slot");
 });

@@ -4,9 +4,11 @@ import type {
   ShellSetupOutcome,
   ShellSetupPlan,
   ShellStatus,
+  StatusAnnouncement,
 } from "../lib";
 import {
   defaultWizardSelection,
+  nextStatusAnnouncement,
   normalizeShellSetupOutcome,
   normalizeShellSetupPlan,
   shellLabel,
@@ -49,7 +51,11 @@ export function ShellSetupWizard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"preview" | "apply" | "skip" | null>(null);
   const [applied, setApplied] = useState(false);
+  const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);
+  const [resultAnnouncement, setResultAnnouncement] = useState<StatusAnnouncement | null>(null);
   const initialized = useRef(false);
+  const previewSlot = useRef<0 | 1>(0);
+  const resultSlot = useRef<0 | 1>(0);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
   // First-run setup takes the initial focus so keyboard users start on the
@@ -79,6 +85,8 @@ export function ShellSetupWizard({
     setOutcomes([]);
     setApplied(false);
     setActionError(null);
+    setPreviewAnnouncement(null);
+    setResultAnnouncement(null);
   };
 
   const toggle = (shell: string) => {
@@ -109,6 +117,8 @@ export function ShellSetupWizard({
     setPlans([]);
     setOutcomes([]);
     setApplied(false);
+    setPreviewAnnouncement(null);
+    setResultAnnouncement(null);
     try {
       const next: ShellSetupPlan[] = [];
       for (const shell of selected) {
@@ -118,6 +128,12 @@ export function ShellSetupWizard({
         next.push(plan);
       }
       setPlans(next);
+      const announcement = nextStatusAnnouncement(
+        previewSlot.current,
+        t("shellSetup.wizardPreviewReady", { count: next.length }),
+      );
+      previewSlot.current = announcement.slot;
+      setPreviewAnnouncement(announcement.announcement);
     } catch (reason) {
       setActionError(t("shellSetup.applyFailed", { error: setupErrorMessage(reason, language) }));
     } finally {
@@ -136,6 +152,7 @@ export function ShellSetupWizard({
       return;
     }
     setBusy("apply");
+    setResultAnnouncement(null);
     const results: ShellSetupOutcome[] = [];
     try {
       for (const shell of selected) {
@@ -150,7 +167,15 @@ export function ShellSetupWizard({
       }
       setOutcomes(results);
       setApplied(results.length > 0);
-      if (results.length > 0) onApplied();
+      if (results.length > 0) {
+        const announcement = nextStatusAnnouncement(
+          resultSlot.current,
+          t("shellSetup.wizardResultReady", { count: results.length }),
+        );
+        resultSlot.current = announcement.slot;
+        setResultAnnouncement(announcement.announcement);
+        onApplied();
+      }
     } finally {
       setBusy(null);
     }
@@ -186,10 +211,16 @@ export function ShellSetupWizard({
       <p className="hint">{t("shellSetup.selectHint")}</p>
 
       <p className="visually-hidden" role="status" data-testid="shell-setup-preview-status">
-        {plans.length > 0 ? t("shellSetup.wizardPreviewReady", { count: plans.length }) : ""}
+        {previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="shell-setup-preview-status-alt">
+        {previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}
       </p>
       <p className="visually-hidden" role="status" data-testid="shell-setup-result-status">
-        {outcomes.length > 0 ? t("shellSetup.wizardResultReady", { count: outcomes.length }) : ""}
+        {resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="shell-setup-result-status-alt">
+        {resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}
       </p>
 
       {error && <p className="form-error" role="alert">{t("shellSetup.wizardFailed", { error })}</p>}

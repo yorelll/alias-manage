@@ -250,6 +250,9 @@ export function SettingsPanel({
       onKeyDown={(event) => {
         if (!pendingDiscard || busy) return;
         if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
+        // A modal dialog owns Escape while it is open; never close the
+        // background discard confirmation behind it.
+        if (event.target instanceof Element && event.target.closest('[role="dialog"][aria-modal="true"]')) return;
         event.preventDefault();
         // Close the safe confirmation and return focus to its trigger.
         returnFocusRef.current = pendingDiscard;

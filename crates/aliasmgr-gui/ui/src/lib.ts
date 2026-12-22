@@ -183,6 +183,19 @@ export function isImeComposing(event: ImeKeyLike | null | undefined): boolean {
 }
 
 /**
+ * Alternating slot for visually-hidden status regions: repeated operations
+ * with identical copy must still change the DOM so screen readers re-announce.
+ */
+export interface StatusAnnouncement {
+  text: string;
+  slot: 0 | 1;
+}
+
+export function nextStatusAnnouncement(slot: 0 | 1, text: string): { announcement: StatusAnnouncement; slot: 0 | 1 } {
+  return { announcement: { text, slot }, slot: slot === 0 ? 1 : 0 };
+}
+
+/**
  * Escape only cancels a pending delete when it comes from inside that row's
  * confirmation cell and the row is visible; Escape in a search box or on a
  * hidden page must not cancel the confirmation or steal focus.

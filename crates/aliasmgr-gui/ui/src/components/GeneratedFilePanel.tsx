@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { SyncRun } from "../lib";
+import type { StatusAnnouncement, SyncRun } from "../lib";
 import {
   SHELLS,
   copyToClipboard,
   generatedPreviewErrorMessage,
   loaderErrorMessage,
+  nextStatusAnnouncement,
   normalizeSyncRun,
   reloadCommandExplanation,
   reloadCommandLabel,
@@ -32,7 +33,11 @@ export function GeneratedFilePanel() {
   const [syncRun, setSyncRun] = useState<SyncRun | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);
+  const [reloadAnnouncement, setReloadAnnouncement] = useState<StatusAnnouncement | null>(null);
   const requestToken = useRef(0);
+  const previewSlot = useRef<0 | 1>(0);
+  const reloadSlot = useRef<0 | 1>(0);
 
   // Copy/sync notices and localized errors are cleared on language change so a
   // stale message cannot survive a switch.
@@ -43,6 +48,9 @@ export function GeneratedFilePanel() {
     setError(null);
     setSyncMessage(null);
     setSyncError(null);
+    // Resolved announcements are not replayed in the new language.
+    setPreviewAnnouncement(null);
+    setReloadAnnouncement(null);
   }, [language]);
 
   const changeShell = (value: string) => {
@@ -50,6 +58,8 @@ export function GeneratedFilePanel() {
     setShell(value);
     setPreview("");
     setReload("");
+    setPreviewAnnouncement(null);
+    setReloadAnnouncement(null);
     setError(null);
     setCopied(null);
     setCopiedKey(null);
@@ -64,11 +74,25 @@ export function GeneratedFilePanel() {
     setCopied(null);
     setCopiedKey(null);
     setCopyError(null);
+    if (command === "generated_preview") setPreviewAnnouncement(null);
+    else setReloadAnnouncement(null);
     try {
       const result = String(await tauriInvoke(command, { shell }));
       if (requestToken.current !== token) return;
-      if (command === "generated_preview") setPreview(result);
-      else setReload(result);
+      if (command === "generated_preview") {
+        setPreview(result);
+        const announcement = nextStatusAnnouncement(previewSlot.current, t("generated.previewReady"));
+        previewSlot.current = announcement.slot;
+        setPreviewAnnouncement(announcement.announcement);
+      } else {
+        setReload(result);
+        const announcement = nextStatusAnnouncement(
+          reloadSlot.current,
+          t("generated.reloadReady", { shell: shellLabel(shell, language) }),
+        );
+        reloadSlot.current = announcement.slot;
+        setReloadAnnouncement(announcement.announcement);
+      }
     } catch (reason) {
       if (requestToken.current === token) {
         setError(
@@ -101,6 +125,7 @@ export function GeneratedFilePanel() {
       }
       // The selected shell's preview is stale after a sync.
       setPreview("");
+      setPreviewAnnouncement(null);
       setError(null);
     } catch (reason) {
       setSyncRun(null);
@@ -163,10 +188,16 @@ export function GeneratedFilePanel() {
       </div>
 
       <p className="visually-hidden" role="status" data-testid="generated-preview-status">
-        {preview ? t("generated.previewReady") : ""}
+        {previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="generated-preview-status-alt">
+        {previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}
       </p>
       <p className="visually-hidden" role="status" data-testid="generated-reload-status">
-        {reload ? t("generated.reloadReady", { shell: shellLabel(shell, language) }) : ""}
+        {reloadAnnouncement?.slot === 0 ? reloadAnnouncement.text : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="generated-reload-status-alt">
+        {reloadAnnouncement?.slot === 1 ? reloadAnnouncement.text : ""}
       </p>
 
       {syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage}</p>}
