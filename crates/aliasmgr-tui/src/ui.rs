@@ -242,14 +242,31 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             let (fields, side) = editor_panes(body);
             let inner_width = fields.width.saturating_sub(2).max(1);
             let inner_height = fields.height.saturating_sub(2).max(1) as usize;
-            let (lines, selected_line) = editor_lines(editor, language, theme);
+            let (lines, selected_line, cursor_line) = editor_lines(editor, language, theme);
             let last = selected_line.min(lines.len().saturating_sub(1));
             let up_to_selected = lines[..=last].to_vec();
             // Paragraph::line_count accounts for word wrapping at the real pane
             // width; the old height-only estimate was wrong in narrow layouts
             // and for wrapped rows.
             let rows = wrapped_rows(&up_to_selected, inner_width as usize);
-            editor.scroll = rows.saturating_sub(inner_height) as u16;
+            let mut scroll = rows.saturating_sub(inner_height);
+            // Keep the real cursor row inside the viewport too (for example
+            // after Home in a long wrapped field), so the terminal cursor can
+            // always be placed where the user is typing.
+            if let Some(cursor_line) = cursor_line {
+                if let Some(line) = lines.get(cursor_line) {
+                    if let Some((line_row, _)) = wrapped_line_cursor(line, inner_width as usize) {
+                        let cursor_row =
+                            wrapped_rows(&lines[..cursor_line], inner_width as usize) + line_row;
+                        if cursor_row < scroll {
+                            scroll = cursor_row;
+                        } else if cursor_row >= scroll + inner_height {
+                            scroll = cursor_row + 1 - inner_height;
+                        }
+                    }
+                }
+            }
+            editor.scroll = scroll.min(u16::MAX as usize) as u16;
             let side_lines = editor_side_lines(editor, language, theme);
             let side_metrics = scroll_metrics(&side_lines, side);
             let status_key = editor_side_status_key(editor, language);
@@ -333,7 +350,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     }
 
     let app = &*app;
-    render_header(frame, chunks[0], app);
+    let header_cursor = render_header(frame, chunks[0], app);
     match &app.screen {
         Screen::Browse => render_browser(frame, body, app),
         Screen::Editor(editor) => render_editor(frame, body, app, editor),
@@ -356,6 +373,209 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     render_modal(frame, area, app);
     if app.theme.ascii {
         text::fold_ascii_buffer(frame.buffer_mut());
+    }
+    // Place the real terminal cursor over the active input (IME candidate
+    // placement, cursor shape, magnifiers/readers). Hidden when no text input
+    // is active or a non-text modal covers the screen.
+    let cursor = if let Some(modal) = &app.modal {
+        modal_cursor_cell(modal, app, area)
+    } else {
+        screen_cursor_cell(app, body, header_cursor)
+    };
+    if let Some((x, y)) = cursor {
+        frame.set_cursor_position((x, y));
+    }
+}
+
+/// Geometry for the terminal cursor: absolute cell of the reverse-video cursor
+/// rendered by `input_spans` inside a wrapped logical line. Exact wrapping,
+/// CJK width and whitespace follow the same Paragraph rules as the screen.
+pub(crate) fn wrapped_line_cursor(line: &Line<'static>, width: usize) -> Option<(usize, usize)> {
+    if width == 0 {
+        return None;
+    }
+    let rows = wrapped_rows(std::slice::from_ref(line), width).max(1);
+    if rows > 1024 {
+        return None;
+    }
+    let area = Rect::new(0, 0, width.min(u16::MAX as usize) as u16, rows as u16);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    let paragraph = Paragraph::new(Text::from(vec![line.clone()])).wrap(Wrap { trim: false });
+    ratatui::widgets::Widget::render(&paragraph, area, &mut buffer);
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if buffer[(x, y)].modifier.contains(Modifier::REVERSED) {
+                return Some((y as usize, x as usize));
+            }
+        }
+    }
+    None
+}
+
+/// Maps a wrapped-line cursor offset into an absolute viewport cell, applying
+/// the pane origin, scroll offset and visible bounds.
+pub(crate) fn viewport_cursor_cell(
+    row: usize,
+    col: usize,
+    scroll: u16,
+    origin: (u16, u16),
+    visible_height: usize,
+    inner_width: usize,
+) -> Option<(u16, u16)> {
+    let scroll = scroll as usize;
+    let view_row = row.checked_sub(scroll)?;
+    if visible_height == 0 || view_row >= visible_height || col >= inner_width.max(1) {
+        return None;
+    }
+    Some((
+        origin.0.saturating_add(col as u16),
+        origin.1.saturating_add(view_row as u16),
+    ))
+}
+
+/// Cursor cell for a specific logical line in a wrapped, scrolled pane.
+fn cursor_for_lines(
+    lines: &[Line<'static>],
+    cursor_line: usize,
+    width: usize,
+    origin: (u16, u16),
+    scroll: u16,
+    visible_height: usize,
+) -> Option<(u16, u16)> {
+    if width == 0 || visible_height == 0 {
+        return None;
+    }
+    let line = lines.get(cursor_line)?;
+    let rows_before = wrapped_rows(&lines[..cursor_line], width);
+    let (line_row, col) = wrapped_line_cursor(line, width)?;
+    viewport_cursor_cell(
+        rows_before + line_row,
+        col,
+        scroll,
+        origin,
+        visible_height,
+        width,
+    )
+}
+
+/// Cursor cell inside a text-input modal (Rename, BulkTag).
+fn modal_cursor_cell(modal: &Modal, app: &App, area: Rect) -> Option<(u16, u16)> {
+    if !matches!(modal, Modal::Rename { .. } | Modal::BulkTag { .. }) {
+        return None;
+    }
+    let (_, lines) = modal_lines(modal, app, area);
+    let width = area.width.saturating_sub(4).clamp(20, 72).min(area.width);
+    let footer_height = footer_line_count(app, area.width as usize) as u16;
+    let above_footer = area.height.saturating_sub(footer_height);
+    let max_height = above_footer.max(4).min(area.height);
+    let max_inner = max_height.saturating_sub(2).max(1) as usize;
+    let layout = modal_layout(modal, &lines, width, max_inner);
+    let height = (layout.inner_height as u16 + 2).min(area.height);
+    let scroll = app.modal_scroll.min(layout.scroll_max);
+    let x = area.x + area.width.saturating_sub(width) / 2;
+    let y = area.y + above_footer.saturating_sub(height) / 2;
+    let inner_width = width.saturating_sub(2).max(1) as usize;
+    let inner_height = height.saturating_sub(2) as usize;
+    cursor_for_lines(&lines, 0, inner_width, (x + 1, y + 1), scroll, inner_height)
+}
+
+/// Cursor cell for the active screen text input, or None when no input is
+/// active (or the input is not currently visible).
+fn screen_cursor_cell(
+    app: &App,
+    body: Rect,
+    header_cursor: Option<(u16, u16)>,
+) -> Option<(u16, u16)> {
+    let pane_inner = |rect: Rect| -> (usize, usize) {
+        (
+            rect.width.saturating_sub(2).max(1) as usize,
+            rect.height.saturating_sub(2).max(1) as usize,
+        )
+    };
+    match &app.screen {
+        Screen::Browse => {
+            if app.filter.active {
+                header_cursor
+            } else {
+                None
+            }
+        }
+        Screen::Editor(editor) => {
+            let (fields, _) = editor_panes(body);
+            let (inner_width, inner_height) = pane_inner(fields);
+            let (lines, _, cursor_line) = editor_lines(editor, app.lang, app.theme);
+            cursor_for_lines(
+                &lines,
+                cursor_line?,
+                inner_width,
+                (fields.x + 1, fields.y + 1),
+                editor.scroll,
+                inner_height,
+            )
+        }
+        Screen::Settings(state) => {
+            if !state.field.is_text() {
+                return None;
+            }
+            let (inner_width, inner_height) = pane_inner(body);
+            let (lines, field_lines, _) = settings_lines(app.lang, state, app.theme);
+            let index = SettingsField::ALL
+                .iter()
+                .position(|field| *field == state.field)?;
+            let cursor_line = *field_lines.get(index)?;
+            cursor_for_lines(
+                &lines,
+                cursor_line,
+                inner_width,
+                (body.x + 1, body.y + 1),
+                state.scroll,
+                inner_height,
+            )
+        }
+        Screen::Import(state) if state.phase == ImportPhase::Input && !state.busy => {
+            let (inner_width, inner_height) = pane_inner(body);
+            let lines = import_lines(app.lang, state, app.theme);
+            cursor_for_lines(
+                &lines,
+                0,
+                inner_width,
+                (body.x + 1, body.y + 1),
+                state.scroll,
+                inner_height,
+            )
+        }
+        Screen::Export(state) if state.phase == ExportPhase::Input && !state.busy => {
+            let (inner_width, inner_height) = pane_inner(body);
+            let lines = export_lines(app.lang, state, app.theme, app.snapshot.aliases.len());
+            cursor_for_lines(
+                &lines,
+                0,
+                inner_width,
+                (body.x + 1, body.y + 1),
+                state.scroll,
+                inner_height,
+            )
+        }
+        Screen::ShellSetup(state) => {
+            // Embedded layout: 2-row title + panel filling the rest of body.
+            let panel = Rect::new(
+                body.x,
+                body.y.saturating_add(2),
+                body.width,
+                body.height.saturating_sub(2),
+            );
+            let (inner_width, inner_height) = pane_inner(panel);
+            let (lines, cursor_line) = state.cursor_lines(app.theme)?;
+            cursor_for_lines(
+                &lines,
+                cursor_line,
+                inner_width,
+                (panel.x + 1, panel.y + 1),
+                0,
+                inner_height,
+            )
+        }
+        _ => None,
     }
 }
 
@@ -474,6 +694,8 @@ struct HeaderPart {
     priority: u8,
     spans: Vec<Span<'static>>,
     width: usize,
+    /// Cell offset within this part of the active input cursor, when any.
+    cursor: Option<usize>,
 }
 
 fn header_part(priority: u8, spans: Vec<Span<'static>>) -> HeaderPart {
@@ -485,6 +707,7 @@ fn header_part(priority: u8, spans: Vec<Span<'static>>) -> HeaderPart {
         priority,
         spans,
         width,
+        cursor: None,
     }
 }
 
@@ -512,16 +735,18 @@ fn take_tail_width(value: &str, width: usize) -> String {
 /// full value is too wide the window is centred on the cursor, adding an
 /// ellipsis on each clipped side, so typing at the start/middle/end of a long
 /// query always shows the real cursor position.
-fn search_window(before: &str, after: &str, budget: usize, ascii: bool) -> String {
+/// Renders the cursor-centred search window and returns the cell offset of
+/// the cursor `_` inside the returned string.
+fn search_window(before: &str, after: &str, budget: usize, ascii: bool) -> (String, usize) {
     let before = text::one_line(before);
     let after = text::one_line(after);
     if budget <= 1 {
-        return "_".to_string();
+        return ("_".to_string(), 0);
     }
     let left_w = text::display_width(&before);
     let right_w = text::display_width(&after);
     if left_w + 1 + right_w <= budget {
-        return format!("{before}_{after}");
+        return (format!("{before}_{after}"), left_w);
     }
     let marker = text::ellipsis(ascii);
     let marker_w = text::display_width(marker).max(1);
@@ -564,10 +789,13 @@ fn search_window(before: &str, after: &str, budget: usize, ascii: bool) -> Strin
             marker
         )
     };
-    format!("{left}_{right}")
+    let cursor_offset = text::display_width(&left);
+    (format!("{left}_{right}"), cursor_offset)
 }
 
-fn render_header(frame: &mut Frame, area: Rect, app: &App) {
+/// Draws the two-line header and returns the cell of the active filter cursor
+/// (second header row) when search input is active.
+fn render_header(frame: &mut Frame, area: Rect, app: &App) -> Option<(u16, u16)> {
     let language = app.lang;
     let width = area.width as usize;
     let revision = tr!(language, Key::RevLabel, app.snapshot.revision);
@@ -614,11 +842,13 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             .max(label_width + 2);
         let query_budget = budget.saturating_sub(label_width + 1);
         let (before, after) = app.filter.input.split_at_cursor();
-        let window = search_window(&before, &after, query_budget, app.theme.ascii);
-        parts.push(header_part(
+        let (window, window_cursor) = search_window(&before, &after, query_budget, app.theme.ascii);
+        let mut search_part = header_part(
             1,
             vec![span(format!("{label}{window}"), app.theme.accent())],
-        ));
+        );
+        search_part.cursor = Some(label_width + window_cursor);
+        parts.push(search_part);
     }
     parts.push(header_part(
         30,
@@ -711,6 +941,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     }
     let mut second_spans: Vec<Span<'static>> = Vec::new();
     let mut used = 0usize;
+    let mut search_cursor_x: Option<usize> = None;
     for (index, part) in parts.iter().enumerate() {
         if !selected[index] {
             continue;
@@ -718,6 +949,9 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         if !second_spans.is_empty() {
             second_spans.push(span(separator, app.theme.muted()));
             used += separator_width;
+        }
+        if let Some(offset) = part.cursor {
+            search_cursor_x = Some(used + offset);
         }
         second_spans.extend(part.spans.iter().cloned());
         used += part.width;
@@ -736,6 +970,9 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(Text::from(vec![first, line(second_spans)])),
         area,
     );
+    search_cursor_x
+        .filter(|x| *x < width)
+        .map(|x| (area.x + x as u16, area.y + 1))
 }
 
 /// `(text, needs_sync)` for the header.
@@ -1292,7 +1529,7 @@ fn render_editor(frame: &mut Frame, area: Rect, app: &App, editor: &Editor) {
         format!("{}{focus}", editor.title_in(language))
     };
     let (fields, side) = editor_panes(area);
-    let (lines, _) = editor_lines(editor, language, app.theme);
+    let (lines, _, _) = editor_lines(editor, language, app.theme);
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .block(block(&title, app.theme))
@@ -1342,9 +1579,14 @@ fn field_prefix(selected: bool) -> &'static str {
     }
 }
 
-fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<'static>>, usize) {
+fn editor_lines(
+    editor: &Editor,
+    language: Language,
+    theme: Theme,
+) -> (Vec<Line<'static>>, usize, Option<usize>) {
     let mut lines = Vec::new();
     let mut selected_line = 0;
+    let mut cursor_line = None;
     if let Some(error) = &editor.error {
         let label = error
             .field
@@ -1367,6 +1609,7 @@ fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<
                     span(format!("{}: ", field.label_in(language)), theme.label()),
                 ];
                 if selected {
+                    cursor_line = Some(lines.len());
                     spans.extend(input_spans(&editor.input, theme));
                 } else {
                     spans.push(span(
@@ -1431,6 +1674,7 @@ fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<
                         let mut spans =
                             vec![span(tr!(language, Key::EditListPrefix), theme.accent())];
                         spans.extend(input_spans(input, theme));
+                        cursor_line = Some(lines.len());
                         lines.push(line(spans));
                     }
                 }
@@ -1516,6 +1760,7 @@ fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<
                         let mut spans =
                             vec![span(tr!(language, Key::EditListPrefix), theme.accent())];
                         spans.extend(input_spans(input, theme));
+                        cursor_line = Some(lines.len());
                         lines.push(line(spans));
                     }
                 }
@@ -1573,6 +1818,7 @@ fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<
                             theme.accent(),
                         )];
                         spans.extend(input_spans(input, theme));
+                        cursor_line = Some(lines.len());
                         lines.push(line(spans));
                     }
                 }
@@ -1635,6 +1881,7 @@ fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<
                         let mut spans =
                             vec![span(tr!(language, Key::EditListPrefix), theme.accent())];
                         spans.extend(input_spans(input, theme));
+                        cursor_line = Some(lines.len());
                         lines.push(line(spans));
                     }
                 }
@@ -1649,7 +1896,7 @@ fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<
         },
         theme.muted(),
     )]));
-    (lines, selected_line)
+    (lines, selected_line, cursor_line)
 }
 
 fn editor_side_status_key(editor: &Editor, language: Language) -> String {
@@ -9403,6 +9650,215 @@ mod tests {
             crossterm::event::KeyModifiers::NONE,
         ));
         assert!(matches!(app.screen, Screen::Settings(_)));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    fn render_with_cursor(
+        app: &mut App,
+        width: u16,
+        height: u16,
+    ) -> (String, ratatui::layout::Position, bool) {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, app)).unwrap();
+        let position = terminal.backend().cursor_position();
+        let visible = terminal.backend().cursor_visible();
+        let buffer = terminal.backend().buffer();
+        let mut output = String::new();
+        for y in 0..height {
+            let mut continuation = 0usize;
+            for x in 0..width {
+                if continuation > 0 {
+                    continuation -= 1;
+                    continue;
+                }
+                let symbol = buffer[(x, y)].symbol();
+                output.push_str(symbol);
+                if symbol.chars().count() == 1 && text::display_width(symbol) == 2 {
+                    continuation = 1;
+                }
+            }
+            output.push('\n');
+        }
+        (output, position, visible)
+    }
+
+    fn line_cursor_cell(rendered: &str, needle: &str) -> (u16, u16) {
+        let line = rendered
+            .lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?} in:\n{rendered}"));
+        let y = rendered
+            .lines()
+            .position(|candidate| candidate == line)
+            .unwrap() as u16;
+        let byte_index = line.find(needle).unwrap() + needle.len();
+        let x = text::display_width(&line[..byte_index]) as u16;
+        (x, y)
+    }
+
+    #[test]
+    fn wrapped_cursor_geometry_handles_wide_characters_wrapping_and_scroll() {
+        let theme = Theme::color();
+        let input = crate::input::TextInput::new("中文abc");
+        let mut spans = vec![span("prefix: ", Style::default())];
+        spans.extend(input_spans(&input, theme));
+        let line = Line::from(spans);
+        let (row, col) = super::wrapped_line_cursor(&line, 10).unwrap();
+        // "prefix: " fills the first row; the unbroken wide token wraps whole.
+        assert_eq!((row, col), (1, 7));
+
+        // Scroll/origin/bounds geometry.
+        assert_eq!(
+            super::viewport_cursor_cell(2, 5, 2, (10, 3), 5, 20),
+            Some((15, 3))
+        );
+        assert_eq!(super::viewport_cursor_cell(1, 5, 2, (10, 3), 5, 20), None);
+        assert_eq!(super::viewport_cursor_cell(6, 5, 0, (10, 3), 5, 20), None);
+        assert_eq!(super::viewport_cursor_cell(0, 20, 0, (0, 0), 5, 20), None);
+        assert_eq!(super::viewport_cursor_cell(0, 0, 0, (0, 0), 0, 20), None);
+    }
+
+    #[test]
+    fn terminal_cursor_tracks_active_inputs_at_80x24() {
+        let (root, mut app) = test_app("cursor-all");
+        seed(&app, "gs", "tool");
+        seed(&app, "beta", "tool");
+        app.reload();
+
+        // No input target: cursor stays hidden.
+        let (_, _, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(!visible, "cursor must be hidden outside text input");
+
+        // Browse filter: cursor sits on the search `_`, including wide text.
+        press(&mut app, crossterm::event::KeyCode::Char('/'));
+        type_text(&mut app, "中文a");
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let line = rendered.lines().nth(1).unwrap();
+        let query_at = line.find("search: 中文a_").unwrap_or_else(|| {
+            panic!("search cursor not rendered: {line}");
+        });
+        let expected_x = text::display_width(&line[..query_at + "search: 中文a".len()]);
+        assert_eq!((position.x as usize, position.y as usize), (expected_x, 1));
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Rename modal: cursor at the end then moved into the middle.
+        press(&mut app, crossterm::event::KeyCode::Char('r'));
+        if let Some(Modal::Rename { input, .. }) = &mut app.modal {
+            input.set_value("中ab");
+        }
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let (expected_x, expected_y) = line_cursor_cell(&rendered, "New name: 中ab");
+        assert_eq!((position.x, position.y), (expected_x, expected_y));
+        press(&mut app, crossterm::event::KeyCode::Left);
+        press(&mut app, crossterm::event::KeyCode::Left);
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        // Value is 中ab; after two Lefts the cursor is between 中 and a.
+        let line_index = rendered
+            .lines()
+            .position(|line| line.contains("New name:"))
+            .unwrap() as u16;
+        let line = rendered.lines().nth(line_index as usize).unwrap();
+        let after = line.find("New name: 中").unwrap() + "New name: 中".len();
+        assert_eq!(
+            (position.x as usize, position.y),
+            (text::display_width(&line[..after]), line_index)
+        );
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Editor text field (empty name) and list sub-input with CJK.
+        press(&mut app, crossterm::event::KeyCode::Char('n'));
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let (expected_x, expected_y) = line_cursor_cell(&rendered, "> Name: ");
+        assert_eq!((position.x, position.y), (expected_x, expected_y));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.field = crate::model::Field::FixedArgs;
+            editor.list_input = Some(crate::input::TextInput::new("中文"));
+        }
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let (expected_x, expected_y) = line_cursor_cell(&rendered, "edit: 中文");
+        assert_eq!((position.x, position.y), (expected_x, expected_y));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.list_input = None;
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Long editor field: Home keeps the cursor visible at the field start.
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.set_field(crate::model::Field::Description);
+            let long = format!("START {}", "word ".repeat(120));
+            editor.input = crate::input::TextInput::new(long);
+            editor.draft.description = editor.input.value().to_string();
+        }
+        press(&mut app, crossterm::event::KeyCode::Home);
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        assert!(rendered.contains("START"), "{rendered}");
+        let (expected_x, expected_y) = line_cursor_cell(&rendered, "> Description: ");
+        assert_eq!((position.x, position.y), (expected_x, expected_y));
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Char('y'));
+
+        // Settings numeric field (after reveal scroll).
+        press(&mut app, crossterm::event::KeyCode::Char('S'));
+        for _ in 0..3 {
+            press(&mut app, crossterm::event::KeyCode::Tab);
+        }
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let (expected_x, expected_y) = line_cursor_cell(&rendered, "> backups.rc_keep: 10");
+        assert_eq!((position.x, position.y), (expected_x, expected_y));
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Import and export path inputs.
+        press(&mut app, crossterm::event::KeyCode::Char('I'));
+        type_text(&mut app, "in.json");
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let (expected_x, expected_y) = line_cursor_cell(&rendered, "File: in.json");
+        assert_eq!((position.x, position.y), (expected_x, expected_y));
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Char('X'));
+        type_text(&mut app, "out.json");
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let (expected_x, expected_y) = line_cursor_cell(&rendered, "File: out.json");
+        assert_eq!((position.x, position.y), (expected_x, expected_y));
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Shell setup path input (executable field).
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(setup_rows_for_test());
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let (expected_x, expected_y) = line_cursor_cell(&rendered, "Executable: ");
+        assert_eq!((position.x, position.y), (expected_x, expected_y));
+
+        // A non-text modal hides the cursor even over an otherwise active input.
+        app.modal = Some(Modal::ConfirmDelete {
+            alias: Box::new(AliasRecord {
+                name: "gs".into(),
+                executable: "tool".into(),
+                shells: vec![ShellKind::Bash],
+                ..Default::default()
+            }),
+        });
+        let (_, _, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(!visible, "non-text modal must hide the terminal cursor");
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

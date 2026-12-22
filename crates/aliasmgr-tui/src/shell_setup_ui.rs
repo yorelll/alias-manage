@@ -312,6 +312,22 @@ impl SetupApp {
         self.dirty = true;
     }
 
+    /// Lines and focused-line index for the PathInput panel (used by the main
+    /// TUI to place the terminal cursor over the active field).
+    pub(crate) fn cursor_lines(&self, theme: Theme) -> Option<(Vec<Line<'static>>, usize)> {
+        match &self.mode {
+            Mode::PathInput {
+                kind,
+                executable,
+                profile,
+                focus,
+            } => Some(path_input_lines(
+                self.lang, kind, executable, profile, focus, theme,
+            )),
+            _ => None,
+        }
+    }
+
     /// Test hook: current path-input field values and focus (profile when true).
     #[cfg(test)]
     pub(crate) fn path_input_values_for_test(&self) -> Option<(String, String, bool)> {
@@ -1479,6 +1495,48 @@ pub(crate) fn render_in(
     }
 }
 
+/// Localized PathInput lines with the editable fields and their reverse-video
+/// cursor spans, plus the source-line index of the focused field (used for the
+/// terminal cursor position).
+fn path_input_lines(
+    language: Language,
+    kind: &ShellKind,
+    executable: &TextInput,
+    profile: &TextInput,
+    focus: &PathFocus,
+    theme: Theme,
+) -> (Vec<Line<'static>>, usize) {
+    let marker = |is_focus: bool| if is_focus { ">" } else { " " };
+    let base = tr!(
+        language,
+        Key::SetupPathInputBody,
+        kind.label(),
+        marker(*focus == PathFocus::Executable),
+        "",
+        marker(*focus == PathFocus::Profile),
+        ""
+    );
+    let mut lines = base
+        .split('\n')
+        .map(|row| Line::from(row.to_string()))
+        .collect::<Vec<_>>();
+    let mut cursor_line = 0;
+    if lines.len() >= 3 {
+        lines[1]
+            .spans
+            .extend(crate::ui::input_spans(executable, theme));
+        lines[2]
+            .spans
+            .extend(crate::ui::input_spans(profile, theme));
+        cursor_line = if *focus == PathFocus::Executable {
+            1
+        } else {
+            2
+        };
+    }
+    (lines, cursor_line)
+}
+
 fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, embedded: bool) {
     let list_mode = matches!(app.mode, Mode::List);
     // Embedded: title + content only; the app footer carries the mode keys and
@@ -1618,30 +1676,7 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, emb
             profile,
             focus,
         } => {
-            let marker = |is_focus: bool| if is_focus { ">" } else { " " };
-            // Keep the localized prompt text and inject the editable inputs
-            // with their reverse-video cursor on the two field rows.
-            let base = tr!(
-                app.lang,
-                Key::SetupPathInputBody,
-                kind.label(),
-                marker(*focus == PathFocus::Executable),
-                "",
-                marker(*focus == PathFocus::Profile),
-                ""
-            );
-            let mut lines = base
-                .split('\n')
-                .map(|row| Line::from(row.to_string()))
-                .collect::<Vec<_>>();
-            if lines.len() >= 3 {
-                lines[1]
-                    .spans
-                    .extend(crate::ui::input_spans(executable, theme));
-                lines[2]
-                    .spans
-                    .extend(crate::ui::input_spans(profile, theme));
-            }
+            let (lines, _) = path_input_lines(app.lang, kind, executable, profile, focus, theme);
             Paragraph::new(Text::from(lines))
                 .block(styled_block(theme, tr!(app.lang, Key::SetupPathsTitle)))
                 .wrap(Wrap { trim: false })
