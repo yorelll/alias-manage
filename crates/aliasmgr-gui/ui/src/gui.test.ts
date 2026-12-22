@@ -2599,3 +2599,59 @@ test("R7: Escape dismisses the settings discard confirmation and returns focus",
   const close = settings.indexOf("setPendingDiscard(null);", guard);
   assert.ok(guard > handler && close > guard, "Escape closes the confirmation after the guards");
 });
+
+test("R9: async previews, results and rescans announce completion", async () => {
+  const generated = await source("GeneratedFilePanel");
+  for (const fragment of [
+    'className="visually-hidden" role="status"',
+    'data-testid="generated-preview-status"',
+    'data-testid="generated-reload-status"',
+    '{preview ? t("generated.previewReady") : ""}',
+    '{reload ? t("generated.reloadReady", { shell: shellLabel(shell, language) }) : ""}',
+  ]) {
+    assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
+  }
+  assert.ok(generated.includes('className="sync-results" aria-live="polite"'),
+    "the existing sync result live region stays in place");
+
+  const panel = await source("ShellSettingsPanel");
+  for (const fragment of [
+    'data-testid={`shell-preview-status-${status.shell}`}',
+    'data-testid={`shell-result-status-${status.shell}`}',
+    't("shellSetup.shellPreviewReady", { shell: shellLabel(status.shell, language) })',
+    't("shellSetup.shellResultReady", { shell: shellLabel(status.shell, language) })',
+  ]) {
+    assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
+  }
+  assert.ok(panel.indexOf('data-testid={`shell-preview-status-${status.shell}`}')
+    < panel.indexOf("{isEditing && ("), "row statuses stay mounted even when the editor is closed");
+
+  const wizard = await source("ShellSetupWizard");
+  for (const fragment of [
+    'data-testid="shell-setup-preview-status"',
+    'data-testid="shell-setup-result-status"',
+    't("shellSetup.wizardPreviewReady", { count: plans.length })',
+    't("shellSetup.wizardResultReady", { count: outcomes.length })',
+  ]) {
+    assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
+  }
+  assert.equal(wizard.includes('aria-live="polite"'), false,
+    "the wizard uses hidden role=status regions, not a loose live attribute");
+
+  const doctor = await source("DoctorPanel");
+  for (const fragment of [
+    "const [rescanSummary, setRescanSummary] = useState<number | null>(null);",
+    "setRescanSummary(null);",
+    "let findingCount: number | null = null;",
+    "if (reloadToken > 0 && findingCount !== null) setRescanSummary(findingCount);",
+    'data-testid="doctor-rescan-status"',
+    '{rescanSummary !== null ? t("doctor.rescanComplete", { count: rescanSummary }) : ""}',
+  ]) {
+    assert.ok(doctor.includes(fragment), `DoctorPanel is missing ${fragment}`);
+  }
+  const rescanStart = doctor.indexOf("let cancelled = false;");
+  assert.ok(rescanStart > 0);
+  const rescanEffect = doctor.slice(rescanStart);
+  assert.ok(rescanEffect.indexOf("setRescanSummary(null);") < rescanEffect.indexOf('tauriInvoke("doctor_status")'),
+    "each rescan clears the previous announcement before reloading");
+});

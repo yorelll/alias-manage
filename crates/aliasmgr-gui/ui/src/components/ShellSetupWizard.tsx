@@ -176,6 +176,13 @@ export function ShellSetupWizard({
       <p className="hint">{firstRun ? t("shellSetup.firstRunIntro") : t("shellSetup.settingsHint")}</p>
       <p className="hint">{t("shellSetup.selectHint")}</p>
 
+      <p className="visually-hidden" role="status" data-testid="shell-setup-preview-status">
+        {plans.length > 0 ? t("shellSetup.wizardPreviewReady", { count: plans.length }) : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="shell-setup-result-status">
+        {outcomes.length > 0 ? t("shellSetup.wizardResultReady", { count: outcomes.length }) : ""}
+      </p>
+
       {error && <p className="form-error" role="alert">{t("shellSetup.wizardFailed", { error })}</p>}
       {actionError && <p className="form-error" role="alert">{actionError}</p>}
       {loading && statuses.length === 0 && <p role="status">{t("shellSetup.scanning")}</p>}

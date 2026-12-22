@@ -381,6 +381,25 @@ export function ShellSettingsPanel({
                 </button>
               </div>
 
+              <p
+                className="visually-hidden"
+                role="status"
+                data-testid={`shell-preview-status-${status.shell}`}
+              >
+                {plan && plan.shell === status.shell
+                  ? t("shellSetup.shellPreviewReady", { shell: shellLabel(status.shell, language) })
+                  : ""}
+              </p>
+              <p
+                className="visually-hidden"
+                role="status"
+                data-testid={`shell-result-status-${status.shell}`}
+              >
+                {outcome && outcome.shell === status.shell
+                  ? t("shellSetup.shellResultReady", { shell: shellLabel(status.shell, language) })
+                  : ""}
+              </p>
+
               {loaderOutcome && loaderOutcome.shell === status.shell && (
                 <div
                   className="shell-result"

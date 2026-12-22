@@ -162,6 +162,13 @@ export function GeneratedFilePanel() {
         </button>
       </div>
 
+      <p className="visually-hidden" role="status" data-testid="generated-preview-status">
+        {preview ? t("generated.previewReady") : ""}
+      </p>
+      <p className="visually-hidden" role="status" data-testid="generated-reload-status">
+        {reload ? t("generated.reloadReady", { shell: shellLabel(shell, language) }) : ""}
+      </p>
+
       {syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage}</p>}
       {syncError && <p className="form-error" role="alert">{syncError}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}

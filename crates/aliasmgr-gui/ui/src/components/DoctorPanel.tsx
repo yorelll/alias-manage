@@ -45,6 +45,7 @@ export function DoctorPanel() {
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [rescanSummary, setRescanSummary] = useState<number | null>(null);
 
   // Copy/action notices and localized errors are rebuilt from i18n; drop them
   // when the language changes so no stale message survives the switch.
@@ -61,6 +62,7 @@ export function DoctorPanel() {
     setLoading(true);
     setError(null);
     setOverrideError(null);
+    setRescanSummary(null);
     // A rescan replaces the findings, so any old copy feedback is stale.
     setCopyNotice(null);
     setCopyError(null);
@@ -71,8 +73,11 @@ export function DoctorPanel() {
       tauriInvoke("scan_overrides"),
     ]).then(([doctorResult, overrideResult]) => {
       if (cancelled) return;
+      let findingCount: number | null = null;
       if (doctorResult.status === "fulfilled") {
-        setFindings(normalizeDoctorFindings(doctorResult.value));
+        const next = normalizeDoctorFindings(doctorResult.value);
+        setFindings(next);
+        findingCount = next.length;
       } else {
         setError(String(doctorResult.reason));
       }
@@ -81,6 +86,9 @@ export function DoctorPanel() {
       } else {
         setOverrideError(String(overrideResult.reason));
       }
+      // Only user-triggered rescans announce completion; the initial load
+      // already announces its own loading status.
+      if (reloadToken > 0 && findingCount !== null) setRescanSummary(findingCount);
       setLoading(false);
     });
 
@@ -208,6 +216,10 @@ export function DoctorPanel() {
         {t("doctor.purpose")}
       </p>
       <p className="boundary-note" data-testid="manual-boundary" title={t("doctor.purposeHover")}>{manualOnlyBoundary(language)}</p>
+
+      <p className="visually-hidden" role="status" data-testid="doctor-rescan-status">
+        {rescanSummary !== null ? t("doctor.rescanComplete", { count: rescanSummary }) : ""}
+      </p>
 
       {actionNotice && <p role="status">{actionNotice}</p>}
       {actionError && <p className="form-error" role="alert">{actionError}</p>}

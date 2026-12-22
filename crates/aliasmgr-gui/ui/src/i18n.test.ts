@@ -296,6 +296,13 @@ test("tier B busy and search copy exists in both languages", () => {
 test("tier A accessibility copy exists in both languages", () => {
   for (const key of [
     "settings.retry",
+    "generated.previewReady",
+    "generated.reloadReady",
+    "shellSetup.shellPreviewReady",
+    "shellSetup.shellResultReady",
+    "shellSetup.wizardPreviewReady",
+    "shellSetup.wizardResultReady",
+    "doctor.rescanComplete",
   ] as const) {
     const enValue = t("en", key);
     const zhValue = t("zh", key);
@@ -305,6 +312,10 @@ test("tier A accessibility copy exists in both languages", () => {
   }
   assert.equal(t("en", "settings.retry"), "Retry");
   assert.equal(t("zh", "settings.retry"), "重试");
+  assert.equal(t("en", "doctor.rescanComplete", { count: 3 }), "Rescan complete: 3 finding(s).");
+  assert.equal(t("zh", "doctor.rescanComplete", { count: 3 }), "重新扫描完成：3 个问题。");
+  assert.equal(t("en", "shellSetup.wizardPreviewReady", { count: 2 }), "Preview ready for 2 shell(s).");
+  assert.equal(t("zh", "shellSetup.shellResultReady", { shell: "Bash" }), "Bash 的设置结果已就绪。");
 });
 
 test("tier C copy is translated, action-oriented, and free of icon glyphs", () => {
