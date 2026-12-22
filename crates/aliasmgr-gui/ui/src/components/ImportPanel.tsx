@@ -3,12 +3,12 @@ import type { ChangeEvent } from "react";
 import type { ImportReport, ImportSkipEntry } from "../lib";
 import {
   autoSyncNotice,
-  captureBusyTrigger,
   importContentArgs,
   importReportCounts,
   importSkipEntries,
   isImportableFilename,
   normalizeImportReport,
+  resolveBusyTrigger,
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
@@ -124,7 +124,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
   const confirm = async () => {
     if (!file || !report || busy) return;
     focusRef.current = {
-      target: captureBusyTrigger(confirmButtonRef.current),
+      target: resolveBusyTrigger(confirmButtonRef.current),
       fallback: () => summaryRef.current ?? errorRef.current,
     };
     const token = ++requestToken.current;

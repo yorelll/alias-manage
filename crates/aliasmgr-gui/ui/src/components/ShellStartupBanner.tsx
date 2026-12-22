@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import type { MouseEvent } from "react";
 import type { ShellSetupOutcome, ShellStartupState } from "../lib";
 import {
-  activeBusyTrigger,
   normalizeShellSetupOutcome,
+  resolveBusyTrigger,
   shellDismissDetectedArgs,
   shellLabel,
   shellSetShellEnabledArgs,
@@ -73,10 +74,10 @@ export function ShellStartupBanner({
   }
 
   /** `refresh` is false while setup results are waiting for acknowledgement. */
-  const run = async (key: string, action: () => Promise<boolean>) => {
-    const trigger = activeBusyTrigger();
-    lastTriggerRef.current = trigger;
-    focusRef.current = { target: trigger, fallback: visiblePageHeading };
+  const run = async (key: string, action: () => Promise<boolean>, trigger?: Element | null) => {
+    const target = resolveBusyTrigger(trigger);
+    lastTriggerRef.current = target;
+    focusRef.current = { target, fallback: visiblePageHeading };
     setBusy(key);
     setError(null);
     try {
@@ -101,28 +102,28 @@ export function ShellStartupBanner({
     return false;
   };
 
-  const acknowledge = () => {
-    lastTriggerRef.current = activeBusyTrigger();
+  const acknowledge = (event: MouseEvent<HTMLButtonElement>) => {
+    lastTriggerRef.current = resolveBusyTrigger(event.currentTarget);
     setOutcomes([]);
     setError(null);
     onChanged();
   };
 
-  const disable = (shell: string) => run(`disable-${shell}`, async () => {
+  const disable = (shell: string, trigger?: Element | null) => run(`disable-${shell}`, async () => {
     // Per-shell backend toggle re-reads shared config, so a shell enabled by
     // another entry point is preserved. Disabling also records `shells.seen`.
     await tauriInvoke("shell_set_shell_enabled", shellSetShellEnabledArgs(shell, false));
     return true;
-  });
+  }, trigger);
 
-  const reenable = (shell: string) => run(`enable-${shell}`, async () => {
+  const reenable = (shell: string, trigger?: Element | null) => run(`enable-${shell}`, async () => {
     const outcome = normalizeShellSetupOutcome(
       await tauriInvoke("shell_setup_apply", shellSetupArgs(shell)),
     );
     return recordOutcomes([outcome]);
-  });
+  }, trigger);
 
-  const enableDetected = () => run("detected", async () => {
+  const enableDetected = (trigger?: Element | null) => run("detected", async () => {
     const next: ShellSetupOutcome[] = [];
     let firstError: unknown = null;
     for (const shell of detected) {
@@ -139,15 +140,15 @@ export function ShellStartupBanner({
     recordOutcomes(next);
     if (firstError !== null) throw firstError;
     return false;
-  });
+  }, trigger);
 
-  const ignoreDetected = () => run("detected-ignore", async () => {
+  const ignoreDetected = (trigger?: Element | null) => run("detected-ignore", async () => {
     // Persist the dismissed executable so the prompt does not reappear on the
     // next launch; a reinstall at a different path prompts again.
     await tauriInvoke("shell_dismiss_detected", shellDismissDetectedArgs(detected));
     detected.forEach((shell) => onIgnore(shell));
     return true;
-  });
+  }, trigger);
 
   const outcomeFailed = outcomes.some(setupOutcomeFailed);
 
@@ -210,30 +211,38 @@ export function ShellStartupBanner({
             <button
               type="button"
               className="btn-primary"
-              onClick={() => void reenable(shell)}
+              onClick={(event) => void reenable(shell, event.currentTarget)}
               disabled={busy !== null}
               aria-busy={busy === `enable-${shell}` || undefined}
-              aria-label={t("shellSetup.reenableAria", { shell: shellLabel(shell, language) })}
+              aria-label={t(
+                busy === `enable-${shell}` ? "shellSetup.reenableBusyAria" : "shellSetup.reenableAria",
+                { shell: shellLabel(shell, language) },
+              )}
             >
               {busy === `enable-${shell}` ? t("shellSetup.reenabling") : t("shellSetup.reenable")}
             </button>
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => onIgnore(shell)}
+              onClick={(event) => {
+                lastTriggerRef.current = resolveBusyTrigger(event.currentTarget);
+                onIgnore(shell);
+              }}
               disabled={busy !== null}
               aria-label={t("shellSetup.ignoreAria", { shell: shellLabel(shell, language) })}
-              onFocus={(event) => { lastTriggerRef.current = event.currentTarget; }}
             >
               {t("shellSetup.ignore")}
             </button>
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => void disable(shell)}
+              onClick={(event) => void disable(shell, event.currentTarget)}
               disabled={busy !== null}
               aria-busy={busy === `disable-${shell}` || undefined}
-              aria-label={t("shellSetup.disableShellAria", { shell: shellLabel(shell, language) })}
+              aria-label={t(
+                busy === `disable-${shell}` ? "shellSetup.disableShellBusyAria" : "shellSetup.disableShellAria",
+                { shell: shellLabel(shell, language) },
+              )}
             >
               {busy === `disable-${shell}` ? t("shellSetup.disabling") : t("shellSetup.disableShell")}
             </button>
@@ -253,20 +262,26 @@ export function ShellStartupBanner({
             <button
               type="button"
               className="btn-primary"
-              onClick={() => void enableDetected()}
+              onClick={(event) => void enableDetected(event.currentTarget)}
               disabled={busy !== null}
               aria-busy={busy === "detected" || undefined}
-              aria-label={t("shellSetup.enableDetectedAria", { shells: detectedShellText })}
+              aria-label={t(
+                busy === "detected" ? "shellSetup.enableDetectedBusyAria" : "shellSetup.enableDetectedAria",
+                { shells: detectedShellText },
+              )}
             >
               {busy === "detected" ? t("shellSetup.enablingDetected") : t("shellSetup.enableDetected")}
             </button>
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => void ignoreDetected()}
+              onClick={(event) => void ignoreDetected(event.currentTarget)}
               disabled={busy !== null}
               aria-busy={busy === "detected-ignore" || undefined}
-              aria-label={t("shellSetup.ignoreDetectedAria", { shells: detectedShellText })}
+              aria-label={t(
+                busy === "detected-ignore" ? "shellSetup.ignoreDetectedBusyAria" : "shellSetup.ignoreDetectedAria",
+                { shells: detectedShellText },
+              )}
             >
               {busy === "detected-ignore" ? t("shellSetup.ignoringDetected") : t("shellSetup.ignoreDetected")}
             </button>

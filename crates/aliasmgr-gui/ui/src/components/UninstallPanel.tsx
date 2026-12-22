@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  captureBusyTrigger,
   normalizeUninstallPreview,
+  resolveBusyTrigger,
   tauriInvoke,
   uninstallErrorMessage,
   uninstallIssueText,
@@ -79,7 +79,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const review = async () => {
     if (stage !== "idle" || busy) return;
     actionFocusRef.current = {
-      target: captureBusyTrigger(reviewButtonRef.current),
+      target: resolveBusyTrigger(reviewButtonRef.current),
       fallback: () => errorRef.current ?? reviewButtonRef.current,
     };
     const token = ++requestToken.current;
@@ -101,7 +101,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     // Two-step guard: the destructive command is unreachable until review completed.
     if (stage !== "reviewed" || busy || !impact || !impact.canApply) return;
     actionFocusRef.current = {
-      target: captureBusyTrigger(confirmButtonRef.current),
+      target: resolveBusyTrigger(confirmButtonRef.current),
       fallback: () => errorRef.current ?? confirmButtonRef.current,
     };
     const token = ++requestToken.current;

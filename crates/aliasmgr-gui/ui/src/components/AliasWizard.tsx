@@ -15,7 +15,6 @@ import type {
 import {
   SHELLS,
   TARGET_TYPES,
-  activeBusyTrigger,
   aliasArgvPreview,
   aliasDraftIssues,
   aliasSaveFocusTarget,
@@ -30,6 +29,7 @@ import {
   normalizeShellStatuses,
   preflightMessage,
   previewAliasArgs,
+  resolveBusyTrigger,
   rowsToEnvironment,
   shellLabel,
   shellLoaderLabel,
@@ -225,7 +225,7 @@ export function AliasWizard({
     void save();
   };
 
-  const runPreview = async () => {
+  const runPreview = async (trigger?: Element | null) => {
     const token = ++previewToken.current;
     const finalized = finalizeAliasDraft(currentDraft());
     const errors = validateAliasDraft(finalized, language);
@@ -235,7 +235,7 @@ export function AliasWizard({
       setPreviews(null);
       return;
     }
-    previewFocusRef.current = { target: activeBusyTrigger() };
+    previewFocusRef.current = { target: resolveBusyTrigger(trigger) };
     setPreviewing(true);
     setPreviewError(null);
     setPreviews(null);
@@ -630,7 +630,7 @@ export function AliasWizard({
       <div className="preview-block">
         <div className="preview-header">
           <h3>{t("wizard.preview")}</h3>
-          <button type="button" onClick={runPreview} disabled={previewing}>
+          <button type="button" onClick={(event) => void runPreview(event.currentTarget)} disabled={previewing}>
             {previewing ? t("wizard.rendering") : t("wizard.renderPreview")}
           </button>
         </div>

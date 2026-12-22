@@ -7,11 +7,11 @@ import type {
   StatusAnnouncement,
 } from "../lib";
 import {
-  captureBusyTrigger,
   defaultWizardSelection,
   nextStatusAnnouncement,
   normalizeShellSetupOutcome,
   normalizeShellSetupPlan,
+  resolveBusyTrigger,
   shellLabel,
   shellLoaderLabel,
   shellOptionState,
@@ -224,7 +224,7 @@ export function ShellSetupWizard({
           type="button"
           onClick={(event) => {
             rescanFocusRef.current = {
-              target: captureBusyTrigger(event.currentTarget),
+              target: resolveBusyTrigger(event.currentTarget),
               fallback: () => titleRef.current,
             };
             onRescan();
@@ -366,7 +366,7 @@ export function ShellSetupWizard({
           <button
             type="button"
             onClick={(event) => {
-              busyFocusRef.current = { target: captureBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
+              busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
               void skip();
             }}
             disabled={busy !== null}
@@ -377,7 +377,7 @@ export function ShellSetupWizard({
         <button
           type="button"
           onClick={(event) => {
-            busyFocusRef.current = { target: captureBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
+            busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
             void preview();
           }}
           disabled={busy !== null || !readiness.ready}
@@ -388,7 +388,7 @@ export function ShellSetupWizard({
           type="button"
           className="btn-primary"
           onClick={(event) => {
-            busyFocusRef.current = { target: captureBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
+            busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
             void apply();
           }}
           disabled={busy !== null || !readiness.ready || plans.length !== selected.length}

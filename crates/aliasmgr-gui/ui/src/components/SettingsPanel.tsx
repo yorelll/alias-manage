@@ -5,12 +5,12 @@ import {
   configDirExampleCommand,
   configDirExplanation,
   configDirPlatformLabel,
-  captureBusyTrigger,
   copyToClipboard,
   detectPathPlatform,
   isImeComposing,
   normalizeSettings,
   parseKeepCountInput,
+  resolveBusyTrigger,
   settingsDirty,
   settingsValidation,
   shouldAdoptExternalSettings,
@@ -208,7 +208,7 @@ export function SettingsPanel({
     }
   };
 
-  const save = async () => {
+  const save = async (trigger?: Element | null) => {
     if (!draft || busy) return;
     setPendingDiscard(null);
     const errors = settingsValidation(draft, language);
@@ -217,7 +217,7 @@ export function SettingsPanel({
       setError(errors.join(" "));
       return;
     }
-    saveFocusRef.current = { target: captureBusyTrigger(saveButtonRef.current) };
+    saveFocusRef.current = { target: resolveBusyTrigger(trigger) ?? saveButtonRef.current };
     setBusy(true);
     setSaved(null);
     setError(null);
@@ -380,7 +380,7 @@ export function SettingsPanel({
       <div className="form-actions">
         <button type="button" ref={cancelButtonRef} onClick={requestCancel} disabled={busy} aria-label={t("settings.cancelAria")}>{t("common.cancel")}</button>
         <button type="button" ref={reloadButtonRef} onClick={requestReload} disabled={busy}>{t("settings.reload")}</button>
-        <button type="button" ref={saveButtonRef} className="btn-primary" onClick={save} disabled={busy}>
+        <button type="button" ref={saveButtonRef} className="btn-primary" onClick={(event) => void save(event.currentTarget)} disabled={busy}>
           {busy ? t("common.saving") : t("settings.save")}
         </button>
       </div>

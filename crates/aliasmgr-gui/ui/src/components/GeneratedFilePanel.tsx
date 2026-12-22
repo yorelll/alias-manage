@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { StatusAnnouncement, SyncRun } from "../lib";
 import {
   SHELLS,
-  activeBusyTrigger,
   copyToClipboard,
   generatedPreviewErrorMessage,
   loaderErrorMessage,
@@ -11,6 +10,7 @@ import {
   reloadCommandExplanation,
   reloadCommandLabel,
   reloadHover,
+  resolveBusyTrigger,
   shellLabel,
   syncAliasesArgs,
   syncErrorMessage,
@@ -75,8 +75,8 @@ export function GeneratedFilePanel() {
     setBusy(null);
   };
 
-  const run = async (command: RunKind) => {
-    focusRef.current = { target: activeBusyTrigger() };
+  const run = async (command: RunKind, trigger?: Element | null) => {
+    focusRef.current = { target: resolveBusyTrigger(trigger) };
     const token = ++requestToken.current;
     setBusy(command);
     setError(null);
@@ -115,8 +115,8 @@ export function GeneratedFilePanel() {
     }
   };
 
-  const runSync = async () => {
-    focusRef.current = { target: activeBusyTrigger() };
+  const runSync = async (trigger?: Element | null) => {
+    focusRef.current = { target: resolveBusyTrigger(trigger) };
     setBusy("sync_aliases");
     setSyncError(null);
     setSyncMessage(null);
@@ -181,15 +181,15 @@ export function GeneratedFilePanel() {
       </label>
 
       <div className="form-actions">
-        <button type="button" className="btn-primary" onClick={() => void runSync()} disabled={busy !== null}>
+        <button type="button" className="btn-primary" onClick={(event) => void runSync(event.currentTarget)} disabled={busy !== null}>
           {busy === "sync_aliases" ? t("generated.syncing") : t("generated.syncNow")}
         </button>
-        <button type="button" onClick={() => void run("generated_preview")} disabled={busy !== null}>
+        <button type="button" onClick={(event) => void run("generated_preview", event.currentTarget)} disabled={busy !== null}>
           {busy === "generated_preview" ? t("common.loading") : t("generated.showFile")}
         </button>
         <button
           type="button"
-          onClick={() => void run("reload_command")}
+          onClick={(event) => void run("reload_command", event.currentTarget)}
           disabled={busy !== null}
           title={reloadHover(language)}
         >

@@ -10,7 +10,6 @@ import type {
   StatusAnnouncement,
 } from "../lib";
 import {
-  captureBusyTrigger,
   focusIsLost,
   loaderActionErrorMessage,
   loaderActionOutcomeLines,
@@ -20,6 +19,7 @@ import {
   normalizeShellSetupPlan,
   normalizeShellStatuses,
   nextStatusAnnouncement,
+  resolveBusyTrigger,
   shellLabel,
   shellLoaderActionArgs,
   shellLoaderLabel,
@@ -104,13 +104,12 @@ export function ShellSettingsPanel({
   useBusyFocus(busy !== null, actionFocusRef);
   useBusyFocus(loading, rescanFocusRef);
 
-  // Opening the path editor moves keyboard focus into its first field rather
-  // than leaving it on <body> after the trigger button turns disabled.
+  // Opening the path editor is an explicit user action, so its first field
+  // takes focus even when another control held it before the click.
   useEffect(() => {
     const shell = editorFocusRef.current;
     if (!shell) return;
     editorFocusRef.current = null;
-    if (!focusIsLost(document.activeElement, document.body)) return;
     firstEditorInputRef.current?.focus();
   }, [editorFocusToken]);
 
@@ -135,7 +134,7 @@ export function ShellSettingsPanel({
 
   const rememberActionFocus = (trigger: Element | null, shell?: string) => {
     actionFocusRef.current = {
-      target: captureBusyTrigger(trigger instanceof HTMLElement ? trigger : null),
+      target: resolveBusyTrigger(trigger),
       fallback: () => (shell ? rowActionButton(shell) : null) ?? rescanButtonRef.current,
     };
   };
@@ -371,7 +370,7 @@ export function ShellSettingsPanel({
           type="button"
           ref={rescanButtonRef}
           onClick={(event) => {
-            rescanFocusRef.current = { target: captureBusyTrigger(event.currentTarget) };
+            rescanFocusRef.current = { target: resolveBusyTrigger(event.currentTarget) };
             void load();
           }}
           disabled={loading || busy !== null}
@@ -630,7 +629,10 @@ export function ShellSettingsPanel({
                       type="button"
                       onClick={(event) => void preview(status.shell, overrides[status.shell] ?? {}, event.currentTarget)}
                       disabled={busy !== null}
-                      aria-label={t("shellSetup.previewEditorAria", { shell: shellLabel(status.shell, language) })}
+                      aria-label={t(
+                        busy === `preview-${status.shell}` ? "shellSetup.previewEditorBusyAria" : "shellSetup.previewEditorAria",
+                        { shell: shellLabel(status.shell, language) },
+                      )}
                     >
                       {busy === `preview-${status.shell}` ? t("shellSetup.previewing") : t("shellSetup.preview")}
                     </button>
@@ -639,7 +641,10 @@ export function ShellSettingsPanel({
                       className="btn-primary"
                       onClick={(event) => void apply(status.shell, event.currentTarget)}
                       disabled={busy !== null || !plan || plan.shell !== status.shell}
-                      aria-label={t("shellSetup.applyEditorAria", { shell: shellLabel(status.shell, language) })}
+                      aria-label={t(
+                        busy === `apply-${status.shell}` ? "shellSetup.applyEditorBusyAria" : "shellSetup.applyEditorAria",
+                        { shell: shellLabel(status.shell, language) },
+                      )}
                     >
                       {busy === `apply-${status.shell}` ? t("shellSetup.applying") : t("shellSetup.apply")}
                     </button>

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DoctorFinding, OverriddenDefinition, StatusAnnouncement } from "../lib";
 import {
-  captureBusyTrigger,
   definitionKindLabel,
   doctorActionFor,
   doctorActionLabel,
@@ -17,6 +16,7 @@ import {
   orderedSeverities,
   overrideMetadataText,
   overrideSummary,
+  resolveBusyTrigger,
   severityCounts,
   severityLabel,
   shellInstallArgs,
@@ -155,7 +155,7 @@ export function DoctorPanel() {
    * Doctor automatically. The action set is decided by `doctorActionFor`, so
    * read-only findings never grow a button by accident.
    */
-  const runAction = useCallback(async (finding: DoctorFinding, index: number, trigger: Element | null) => {
+  const runAction = useCallback(async (finding: DoctorFinding, index: number) => {
     const action = doctorActionFor(finding);
     if (!action || actionBusy !== null) return;
     const key = `${finding.code}-${finding.shell ?? "global"}-${index}`;
@@ -246,7 +246,7 @@ export function DoctorPanel() {
           ref={rescanButtonRef}
           onClick={(event) => {
             rescanFocusRef.current = {
-              target: captureBusyTrigger(event.currentTarget),
+              target: resolveBusyTrigger(event.currentTarget),
               fallback: headingElement,
             };
             setReloadToken((value) => value + 1);
@@ -320,7 +320,7 @@ export function DoctorPanel() {
                     <button
                       type="button"
                       className="btn-primary"
-                      onClick={(event) => void runAction(finding, index, event.currentTarget)}
+                      onClick={() => void runAction(finding, index)}
                       disabled={actionBusy !== null || loading}
                       aria-busy={actionBusy === actionKey}
                       aria-label={t("doctor.actionAria", {
@@ -347,7 +347,7 @@ export function DoctorPanel() {
             type="button"
             onClick={(event) => {
               overridesFocusRef.current = {
-                target: captureBusyTrigger(event.currentTarget),
+                target: resolveBusyTrigger(event.currentTarget),
                 fallback: headingElement,
               };
               void scanOverrides();

@@ -444,3 +444,32 @@ test("tier B accessible names stay distinct across shells, findings and override
     assert.equal(new Set(actions).size, shells.length, `${language}: finding action names must differ per target`);
   }
 });
+
+test("tier B busy accessible names keep the visible busy label prefix", () => {
+  const cases = [
+    ["shellSetup.reenableBusyAria", "shellSetup.reenabling", "shell"],
+    ["shellSetup.disableShellBusyAria", "shellSetup.disabling", "shell"],
+    ["shellSetup.enableDetectedBusyAria", "shellSetup.enablingDetected", "shells"],
+    ["shellSetup.ignoreDetectedBusyAria", "shellSetup.ignoringDetected", "shells"],
+    ["shellSetup.previewEditorBusyAria", "shellSetup.previewing", "shell"],
+    ["shellSetup.applyEditorBusyAria", "shellSetup.applying", "shell"],
+  ] as const;
+  for (const [aria, visible, param] of cases) {
+    for (const language of ["en", "zh"] as const) {
+      const params = { shell: "Bash", shells: "Bash, Zsh" };
+      const label = t(language, aria, params);
+      assert.ok(label.trim().length > 0, `${language}:${aria} is empty`);
+      assert.ok(label.startsWith(t(language, visible)),
+        `${language}:${aria} (${label}) must start with visible busy label ${t(language, visible)}`);
+      const names = ["Bash", "Zsh", "PowerShell 5.1"].map((shell) => t(language, aria, { [param]: shell }));
+      assert.equal(new Set(names).size, names.length, `${language}:${aria} must stay unique per shell`);
+    }
+    assert.notEqual(
+      t("en", aria, { shell: "Bash", shells: "Bash" }),
+      t("zh", aria, { shell: "Bash", shells: "Bash" }),
+      `${aria} must be translated`,
+    );
+  }
+  assert.equal(t("en", "shellSetup.reenableBusyAria", { shell: "Bash" }), "Re-enabling…: Bash");
+  assert.equal(t("zh", "shellSetup.previewEditorBusyAria", { shell: "Bash" }), "预览中…：Bash");
+});

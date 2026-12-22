@@ -1026,9 +1026,9 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
     "const rescanFocusRef = useRef<BusyFocusRequest | null>(null);",
     "useBusyFocus(busy !== null, busyFocusRef);",
     "useBusyFocus(loading, rescanFocusRef);",
-    "busyFocusRef.current = { target: captureBusyTrigger(event.currentTarget), fallback: () => titleRef.current };",
+    "busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };",
     "rescanFocusRef.current = {",
-    "target: captureBusyTrigger(event.currentTarget),",
+    "target: resolveBusyTrigger(event.currentTarget),",
     "disabled={busy !== null}",
     "disabled={busy !== null || !readiness.ready}",
     "disabled={busy !== null || !readiness.ready || plans.length !== selected.length}",
@@ -1049,12 +1049,18 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
     "const focusRef = useRef<BusyFocusRequest | null>(null);",
     "const lastTriggerRef = useRef<HTMLElement | null>(null);",
     "useBusyFocus(busy !== null, focusRef);",
-    "const trigger = activeBusyTrigger();",
-    "lastTriggerRef.current = trigger;",
-    "focusRef.current = { target: trigger, fallback: visiblePageHeading };",
-    "lastTriggerRef.current = activeBusyTrigger();",
-    "onFocus={(event) => { lastTriggerRef.current = event.currentTarget; }}",
-    "onClick={() => onIgnore(shell)}",
+    "const run = async (key: string, action: () => Promise<boolean>, trigger?: Element | null) => {",
+    "const target = resolveBusyTrigger(trigger);",
+    "lastTriggerRef.current = target;",
+    "focusRef.current = { target, fallback: visiblePageHeading };",
+    "const acknowledge = (event: MouseEvent<HTMLButtonElement>) => {",
+    "lastTriggerRef.current = resolveBusyTrigger(event.currentTarget);",
+    "onClick={(event) => void reenable(shell, event.currentTarget)}",
+    "onClick={(event) => void disable(shell, event.currentTarget)}",
+    "onClick={(event) => void enableDetected(event.currentTarget)}",
+    "onClick={(event) => void ignoreDetected(event.currentTarget)}",
+    "onClick={(event) => {",
+    "onIgnore(shell);",
     "const visiblePageHeading = (): HTMLElement | null =>",
     ".page-area > div:not([hidden]) h1",
     "if (!trigger || trigger.isConnected) return;",
@@ -1064,10 +1070,13 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
   ]) {
     assert.ok(banner.includes(fragment), `ShellStartupBanner is missing ${fragment}`);
   }
+  assert.equal(banner.includes("onFocus="), false, "click handlers, not focus events, record the banner trigger");
+  assert.equal(banner.includes("onClick={() => onIgnore(shell)}"), false,
+    "clicking without prior focus must still record the clicked Ignore button");
   const runBlock = banner.indexOf("const run = async");
-  assert.ok(banner.indexOf("const trigger = activeBusyTrigger();") > runBlock
-    && banner.indexOf("const trigger = activeBusyTrigger();") < banner.indexOf("setBusy(key);", runBlock),
-    "banner actions remember the trigger before busy");
+  assert.ok(banner.indexOf("const target = resolveBusyTrigger(trigger);") > runBlock
+    && banner.indexOf("const target = resolveBusyTrigger(trigger);") < banner.indexOf("setBusy(key);", runBlock),
+    "banner actions remember the clicked trigger before busy");
 });
 
 // ── tier B: contextual accessible names (B2) ──────────────────────
@@ -1076,11 +1085,13 @@ test("B2: startup banner and setup wizard actions name their shell context", asy
   const banner = await component("ShellStartupBanner");
   for (const fragment of [
     'const detectedShellText = detected.map((shell) => shellLabel(shell, language)).join(", ");',
-    'aria-label={t("shellSetup.reenableAria", { shell: shellLabel(shell, language) })}',
+    'busy === `enable-${shell}` ? "shellSetup.reenableBusyAria" : "shellSetup.reenableAria"',
+    'busy === `disable-${shell}` ? "shellSetup.disableShellBusyAria" : "shellSetup.disableShellAria"',
+    'busy === "detected" ? "shellSetup.enableDetectedBusyAria" : "shellSetup.enableDetectedAria"',
+    'busy === "detected-ignore" ? "shellSetup.ignoreDetectedBusyAria" : "shellSetup.ignoreDetectedAria"',
     'aria-label={t("shellSetup.ignoreAria", { shell: shellLabel(shell, language) })}',
-    'aria-label={t("shellSetup.disableShellAria", { shell: shellLabel(shell, language) })}',
-    'aria-label={t("shellSetup.enableDetectedAria", { shells: detectedShellText })}',
-    'aria-label={t("shellSetup.ignoreDetectedAria", { shells: detectedShellText })}',
+    "{ shells: detectedShellText },",
+    "{ shell: shellLabel(shell, language) },",
     'aria-label={t("shellSetup.closeResultAria", {',
     "shells: outcomes.map((outcome) => shellLabel(outcome.shell, language)).join(\", \"),",
     ': t("shellSetup.reenable")}',

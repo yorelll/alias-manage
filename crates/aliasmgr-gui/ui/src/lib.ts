@@ -172,15 +172,14 @@ export function focusIsLost(
 }
 
 /**
- * Remember the control that started an async action only when it currently
- * holds focus; a pointer click on something unfocused must not later pull
- * focus back.
+ * The control a busy action should return focus to: prefer the clicked
+ * trigger even when it was not focused before the click (pointer activation
+ * from <body> or another field), and fall back to the focused control for
+ * programmatic calls. Restoration still requires focus to have been lost.
  */
-export function captureBusyTrigger<T extends Element>(
-  target: T | null,
-  active: Element | null = typeof document !== "undefined" ? document.activeElement : null,
-): T | null {
-  return target && active === target ? target : null;
+export function resolveBusyTrigger(trigger: Element | null | undefined): HTMLElement | null {
+  if (typeof HTMLElement !== "undefined" && trigger instanceof HTMLElement) return trigger;
+  return activeBusyTrigger();
 }
 
 /** The focused element when it is a real control (not <body> or null). */
