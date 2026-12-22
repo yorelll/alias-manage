@@ -124,16 +124,19 @@ export function DoctorPanel() {
     return () => { cancelled = true; };
   }, [reloadToken]);
 
-  const copy = useCallback(async (text: string, label: string, key: string) => {
+  const copy = useCallback(async (text: string, label: () => string, key: string) => {
     setCopyError(null);
     setCopyNotice(null);
     setCopiedKey(key);
     try {
       await navigator.clipboard.writeText(text);
-      setCopyNotice(latest.t("doctor.copied", { label }));
+      // Re-arm the feedback key after a language switch cleared it mid-copy.
+      setCopiedKey(key);
+      setCopyNotice(latest.t("doctor.copied", { label: label() }));
     } catch (reason) {
+      setCopiedKey(key);
       setCopyNotice(null);
-      setCopyError(latest.t("doctor.copyFailed", { label, error: String(reason) }));
+      setCopyError(latest.t("doctor.copyFailed", { label: label(), error: String(reason) }));
     }
   }, [latest]);
 
@@ -307,7 +310,7 @@ export function DoctorPanel() {
                     <span className="copy-feedback">
                       <button
                         type="button"
-                        onClick={() => void copy(text.action ?? "", t("doctor.labelSuggestion"), `suggestion-${index}`)}
+                        onClick={() => void copy(text.action ?? "", () => latest.t("doctor.labelSuggestion"), `suggestion-${index}`)}
                         aria-label={t("doctor.copySuggestionAria", { index: index + 1, title: text.title })}
                       >
                         {t("doctor.copySuggestion")}
@@ -385,7 +388,7 @@ export function DoctorPanel() {
                   <div className="copy-feedback">
                     <button
                       type="button"
-                      onClick={() => void copy(metadata, t("doctor.labelOverrideMetadata"), `override-${index}`)}
+                      onClick={() => void copy(metadata, () => latest.t("doctor.labelOverrideMetadata"), `override-${index}`)}
                       aria-label={t("doctor.copyMetadataAria", { summary: overrideSummary(entry, language) })}
                     >
                       {t("doctor.copyMetadata")}

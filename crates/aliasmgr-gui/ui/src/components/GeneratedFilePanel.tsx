@@ -146,17 +146,20 @@ export function GeneratedFilePanel() {
     }
   };
 
-  const copy = async (text: string, label: string, key: string) => {
+  const copy = async (text: string, label: () => string, key: string) => {
     setError(null);
     setCopyError(null);
     setCopied(null);
     setCopiedKey(key);
     try {
       await copyToClipboard(text, latest.language());
-      setCopied(latest.t("generated.copied", { label }));
+      // Re-arm the feedback key after a language switch cleared it mid-copy.
+      setCopiedKey(key);
+      setCopied(latest.t("generated.copied", { label: label() }));
     } catch (reason) {
+      setCopiedKey(key);
       setCopied(null);
-      setCopyError(latest.t("generated.copyFailed", { label, error: String(reason) }));
+      setCopyError(latest.t("generated.copyFailed", { label: label(), error: String(reason) }));
     }
   };
   const copyFeedback = (key: string) => (
@@ -249,7 +252,7 @@ export function GeneratedFilePanel() {
                     <span className="copy-feedback">
                       <button
                         type="button"
-                        onClick={() => void copy(result.reload_command, reloadCommandLabel(result.shell, language), `shell-${result.shell}`)}
+                        onClick={() => void copy(result.reload_command, () => reloadCommandLabel(result.shell, latest.language()), `shell-${result.shell}`)}
                         aria-label={t("generated.copySyncResultAria", { shell: shellLabel(result.shell, language) })}
                       >
                         {t("common.copy")}
@@ -280,7 +283,7 @@ export function GeneratedFilePanel() {
             <span className="copy-feedback">
               <button
                 type="button"
-                onClick={() => void copy(preview, t("generated.previewTitle"), "preview")}
+                onClick={() => void copy(preview, () => latest.t("generated.previewTitle"), "preview")}
                 aria-label={t("generated.copyPreviewAria")}
               >{t("common.copy")}</button>
               {copyFeedback("preview")}
@@ -297,7 +300,7 @@ export function GeneratedFilePanel() {
             <span className="copy-feedback">
               <button
                 type="button"
-                onClick={() => void copy(reload, reloadCommandLabel(shell, language), "reload")}
+                onClick={() => void copy(reload, () => reloadCommandLabel(shell, latest.language()), "reload")}
                 aria-label={t("generated.copyReloadAria", { shell: shellLabel(shell, language) })}
               >{t("common.copy")}</button>
               {copyFeedback("reload")}

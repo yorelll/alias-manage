@@ -156,7 +156,7 @@ export function ShellSettingsPanel({
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, [latest]);
 
   // Adopt only genuinely new App snapshots (a changed array reference), so
   // wizard/banner actions appear without Rescan while local status updates
@@ -177,13 +177,20 @@ export function ShellSettingsPanel({
     }
   }, [active, statuses.length, load]);
 
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const statusesRef = useRef(statuses);
+  statusesRef.current = statuses;
+
+  // A focus request runs only when the token changes: later language or
+  // status updates must not steal focus from the control the user reached or
+  // scroll Settings back to Shell integration.
   useEffect(() => {
-    if (focusToken > 0) {
-      revealInMainScroll(headingRef.current, 64);
-      headingRef.current?.focus?.();
-      if (statuses.length === 0) void load();
-    }
-  }, [focusToken, statuses.length, load]);
+    if (focusToken <= 0) return;
+    revealInMainScroll(headingRef.current, 64);
+    headingRef.current?.focus?.();
+    if (statusesRef.current.length === 0) void loadRef.current();
+  }, [focusToken]);
 
   const replaceStatuses = (next: ShellStatus[]) => {
     setStatuses(normalizeShellStatuses(next));

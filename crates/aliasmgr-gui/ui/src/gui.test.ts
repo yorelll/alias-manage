@@ -2431,7 +2431,7 @@ test("GeneratedFilePanel keeps copy failures next to the trigger", async () => {
   const generated = await source("GeneratedFilePanel");
   for (const fragment of [
     "const [copyError, setCopyError] = useState<string | null>(null);",
-    'setCopyError(latest.t("generated.copyFailed", { label, error: String(reason) }));',
+    'setCopyError(latest.t("generated.copyFailed", { label: label(), error: String(reason) }));',
     "copiedKey === key && copyError",
     'className="form-error" role="alert">{copyError}',
     "copiedKey === key && copied",
@@ -2442,7 +2442,7 @@ test("GeneratedFilePanel keeps copy failures next to the trigger", async () => {
   const copyEnd = generated.indexOf("const copyFeedback", copyStart);
   assert.ok(copyStart > 0 && copyEnd > copyStart);
   const copyBody = generated.slice(copyStart, copyEnd);
-  assert.ok(copyBody.includes('setCopyError(latest.t("generated.copyFailed"'));
+  assert.ok(copyBody.includes('setCopyError(latest.t("generated.copyFailed", { label: label()'));
   assert.equal(copyBody.includes("setError(String(reason))"), false,
     "copy errors must not travel to the panel-top error region");
   assert.ok(generated.indexOf("const copyFeedback = (key: string)") >= copyEnd && copyEnd > 0);
@@ -3185,8 +3185,17 @@ test("C1: localized notices, errors and action errors clear on a language switch
   assert.ok(generated.includes('latest.t("generated.syncComplete"'));
   assert.ok(generated.includes('latest.t("generated.syncError"'));
   assert.ok(generated.includes('latest.t("generated.copied"'));
+  assert.ok(generated.includes("const copy = async (text: string, label: () => string, key: string)"));
+  assert.ok(generated.includes('() => latest.t("generated.previewTitle")'));
+  assert.ok(generated.includes('() => reloadCommandLabel(result.shell, latest.language())'));
+  assert.ok(generated.includes('() => reloadCommandLabel(shell, latest.language())'));
+  assert.ok((generated.match(/setCopiedKey\(key\);/g) ?? []).length >= 3,
+    "copy feedback re-arms copiedKey after a language switch cleared it mid-copy");
   const doctor = await source("DoctorPanel");
   assert.ok(doctor.includes("const latest = useLatestI18n();"));
+  assert.ok(doctor.includes("const copy = useCallback(async (text: string, label: () => string, key: string)"));
+  assert.ok(doctor.includes('latest.t("doctor.labelSuggestion")'));
+  assert.ok(doctor.includes('latest.t("doctor.labelOverrideMetadata")'));
   assert.ok(doctor.includes('latest.t("doctor.rescanComplete"'));
   assert.ok(doctor.includes('latest.t("doctor.copyFailed"'));
   assert.ok(doctor.includes('latest.t("doctor.actionFailed"'));
@@ -3524,3 +3533,34 @@ test("C10: a keyboard skip link precedes the sidebar and targets the main region
   assert.match(css, /--focus-ring-on-dark:\s*#8ab4ff;/);
   assert.match(css, /--surface-sidebar:\s*#162033;/);
 });
+
+test("C2 follow-up: ShellSettingsPanel focusToken reacts only to token changes", async () => {
+  const panel = await source("ShellSettingsPanel");
+  const loadStart = panel.indexOf("const load = useCallback");
+  const loadEnd = panel.indexOf("// Adopt only", loadStart);
+  assert.ok(loadStart > 0 && loadEnd > loadStart);
+  const loadBody = panel.slice(loadStart, loadEnd);
+  assert.ok(loadBody.includes("}, [latest]);"), "load identity must stay stable across language switches");
+  assert.equal(loadBody.includes("}, [t]);"), false, "a translated load callback rebuilds on every language switch");
+  for (const fragment of [
+    "const loadRef = useRef(load);",
+    "loadRef.current = load;",
+    "const statusesRef = useRef(statuses);",
+    "statusesRef.current = statuses;",
+    "if (focusToken <= 0) return;",
+    "revealInMainScroll(headingRef.current, 64);",
+    "headingRef.current?.focus?.();",
+    "if (statusesRef.current.length === 0) void loadRef.current();",
+  ]) {
+    assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
+  }
+  assert.match(panel, /useEffect\(\(\) => \{\s*if \(focusToken <= 0\) return;[\s\S]*?\}, \[focusToken\]\);/);
+  assert.equal(panel.includes("[focusToken, statuses.length, load]"), false,
+    "language/status changes must not re-run the focus/scroll handoff");
+  const focusEffectStart = panel.indexOf("if (focusToken <= 0) return;");
+  assert.ok(panel.indexOf("A focus request runs only when the token changes") < focusEffectStart);
+  const language = await readFile(new URL("./language.tsx", import.meta.url), "utf8");
+  assert.ok(language.includes("const latest = useRef<LatestI18n>({"));
+  assert.ok(language.includes("return latest.current;"), "the latest-i18n accessor object must be referentially stable");
+});
+
