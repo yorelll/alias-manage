@@ -3,6 +3,7 @@ import type { ChangeEvent } from "react";
 import type { ImportReport, ImportSkipEntry } from "../lib";
 import {
   autoSyncNotice,
+  captureBusyTrigger,
   importContentArgs,
   importReportCounts,
   importSkipEntries,
@@ -11,6 +12,8 @@ import {
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
+import { useBusyFocus } from "../useBusyFocus";
+import type { BusyFocusRequest } from "../useBusyFocus";
 import { Icon } from "./Icon";
 
 interface SelectedFile {
@@ -59,7 +62,15 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"preview" | "confirm" | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const summaryRef = useRef<HTMLParagraphElement | null>(null);
+  const errorRef = useRef<HTMLParagraphElement | null>(null);
+  const focusRef = useRef<BusyFocusRequest | null>(null);
   const requestToken = useRef(0);
+
+  // Preview/import disable their controls while running; once finished,
+  // return focus to the trigger or land on the summary/error result.
+  useBusyFocus(busy !== null, focusRef);
 
   // Invalid-file/import errors are localized at render time; clear stale copy.
   useEffect(() => { setError(null); }, [language]);
@@ -88,6 +99,10 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
       event.target.value = "";
       return;
     }
+    focusRef.current = {
+      target: null,
+      fallback: () => summaryRef.current ?? errorRef.current ?? confirmButtonRef.current,
+    };
     setBusy("preview");
     try {
       const content = await selected.text();
@@ -108,6 +123,10 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
 
   const confirm = async () => {
     if (!file || !report || busy) return;
+    focusRef.current = {
+      target: captureBusyTrigger(confirmButtonRef.current),
+      fallback: () => summaryRef.current ?? errorRef.current,
+    };
     const token = ++requestToken.current;
     setBusy("confirm");
     setError(null);
@@ -171,11 +190,11 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
           {busy === "confirm" ? t("import.importing") : t("import.reading")}
         </p>
       )}
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error}</p>}
 
       {report && counts && (
         <div className="import-report">
-          <p role="status" className="import-summary">
+          <p ref={summaryRef} role="status" className="import-summary" tabIndex={-1}>
             {t("import.summary", {
               status: t(confirmed ? "import.complete" : "import.previewOnly"),
               imported: counts.imported,
@@ -217,6 +236,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
           {t("common.cancel")}
         </button>
         <button
+          ref={confirmButtonRef}
           type="button"
           className="btn-primary"
           onClick={confirm}

@@ -4,10 +4,12 @@ import { readFile } from "node:fs/promises";
 import {
   SHELLS,
   TARGET_TYPES,
+  activeBusyTrigger,
   aliasArgvPreview,
   aliasDraftIssues,
   aliasFiltersActive,
   aliasSaveFocusTarget,
+  captureBusyTrigger,
   claimAliasBusy,
   clearAliasFilters,
   configDirExampleCommand,
@@ -22,6 +24,7 @@ import {
   finalizeAliasDraft,
   findingCodeLabel,
   fixedArgsPlaceholderHint,
+  focusIsLost,
   foldRestrictionPath,
   formatCapturedAt,
   generatedPreviewErrorMessage,
@@ -70,6 +73,7 @@ import {
   shellInstallArgs,
   shellLabel,
   shouldCancelDeleteConfirm,
+  shouldRestoreBusyFocus,
   shouldRestoreRowFocus,
   statusShellText,
   statusSummaryText,
@@ -2801,4 +2805,203 @@ test("nextStatusAnnouncement alternates slots for repeated identical copy", () =
   assert.deepEqual(second, { announcement: { text: "Ready.", slot: 1 }, slot: 0 });
   assert.notEqual(first.announcement.slot, second.announcement.slot,
     "repeated identical copy must land in the other live region slot");
+});
+
+// ── tier B: async busy focus recovery (B1) ────────────────────────
+
+test("B1: busy focus helpers return focus only when it was truly lost", async () => {
+  const base = { stillBusy: false, connected: true, disabled: false, activeIsLost: true };
+  assert.equal(shouldRestoreBusyFocus(base), true);
+  assert.equal(shouldRestoreBusyFocus({ ...base, stillBusy: true }), false);
+  assert.equal(shouldRestoreBusyFocus({ ...base, connected: false }), false);
+  assert.equal(shouldRestoreBusyFocus({ ...base, disabled: true }), false);
+  assert.equal(shouldRestoreBusyFocus({ ...base, activeIsLost: false }), false,
+    "focus moved by the user must never be stolen");
+
+  const body = { isConnected: true };
+  const active = { isConnected: true };
+  assert.equal(focusIsLost(null, body), true);
+  assert.equal(focusIsLost(undefined, body), true);
+  assert.equal(focusIsLost(body, body), true);
+  assert.equal(focusIsLost({ isConnected: false }, body), true);
+  assert.equal(focusIsLost(active, body), false);
+
+  const target = { isConnected: true } as unknown as Element;
+  assert.equal(captureBusyTrigger(target, target), target);
+  assert.equal(captureBusyTrigger(target, body as unknown as Element), null,
+    "an unfocused click must not be remembered as a focus trigger");
+  assert.equal(captureBusyTrigger(null, target), null);
+  assert.equal(activeBusyTrigger(), null, "node has no document; helper is a safe no-op");
+
+  const hook = await readFile(new URL("./useBusyFocus.ts", import.meta.url), "utf8");
+  for (const fragment of [
+    "export function useBusyFocus(",
+    "if (busy) return;",
+    "pendingRef.current = null;",
+    "focusIsLost(document.activeElement, document.body)",
+    "shouldRestoreBusyFocus(",
+    "target.focus();",
+    "if (!lost) return;",
+    "pending.fallback?.()",
+    "if (fallback?.isConnected && !isUnavailable(fallback)) fallback.focus();",
+    "aria-disabled",
+    "element.hasAttribute(\"disabled\")",
+  ]) {
+    assert.ok(hook.includes(fragment), `useBusyFocus is missing ${fragment}`);
+  }
+});
+
+test("B1: Settings save and GeneratedFilePanel actions restore lost busy focus", async () => {
+  const settings = await source("SettingsPanel");
+  for (const fragment of [
+    "const saveFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "useBusyFocus(busy, saveFocusRef);",
+    "saveFocusRef.current = { target: captureBusyTrigger(saveButtonRef.current) };",
+    "ref={saveButtonRef} className=\"btn-primary\" onClick={save} disabled={busy}",
+    "disabled={busy}",
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
+  }
+  assert.ok(
+    settings.indexOf("saveFocusRef.current = { target: captureBusyTrigger(saveButtonRef.current) };")
+      < settings.indexOf("setBusy(true);"),
+    "Settings must capture the Save trigger before the busy flag disables it",
+  );
+
+  const generated = await source("GeneratedFilePanel");
+  for (const fragment of [
+    "const focusRef = useRef<BusyFocusRequest | null>(null);",
+    "useBusyFocus(busy !== null, focusRef);",
+    "focusRef.current = { target: activeBusyTrigger() };",
+    "disabled={busy !== null}",
+    "activeBusyTrigger",
+  ]) {
+    assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
+  }
+  assert.equal((generated.match(/focusRef\.current = \{ target: activeBusyTrigger\(\) \};/g) ?? []).length, 2,
+    "both preview/reload and sync actions remember their trigger");
+  const runPreview = generated.indexOf("const run = async");
+  const runSync = generated.indexOf("const runSync = async");
+  assert.ok(generated.indexOf("focusRef.current = { target: activeBusyTrigger() };", runPreview)
+    < generated.indexOf("setBusy(command);", runPreview), "run remembers focus before setBusy");
+  assert.ok(generated.indexOf("focusRef.current = { target: activeBusyTrigger() };", runSync)
+    < generated.indexOf('setBusy("sync_aliases");', runSync), "runSync remembers focus before setBusy");
+});
+
+test("B1: ShellSettingsPanel restores row focus, rescan focus and the editor first field", async () => {
+  const panel = await source("ShellSettingsPanel");
+  for (const fragment of [
+    "const actionFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "const rescanFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "const firstEditorInputRef = useRef<HTMLInputElement | null>(null);",
+    "useBusyFocus(busy !== null, actionFocusRef);",
+    "useBusyFocus(loading, rescanFocusRef);",
+    "firstEditorInputRef.current?.focus();",
+    "ref={isEditing ? firstEditorInputRef : undefined}",
+    "rememberActionFocus(trigger ?? null, shell);",
+    "const rowActionButton = (shell: string): HTMLButtonElement | null => {",
+    "rescanFocusRef.current = { target: captureBusyTrigger(event.currentTarget) };",
+    "editorTriggerRef.current = trigger instanceof HTMLElement ? trigger : rowActionButton(status.shell);",
+    "editorFocusRef.current = status.shell;",
+    "setEditorFocusToken((value) => value + 1);",
+    "returnEditorFocusRef.current = editorTriggerRef.current;",
+    "disabled={loading || busy !== null}",
+    "disabled={busy !== null}",
+    "disabled={busy !== null || !plan || plan.shell !== status.shell}",
+    "target: loaderOpenerRef.current && loaderOpenerRef.current.isConnected ? loaderOpenerRef.current : null,",
+  ]) {
+    assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
+  }
+  assert.ok(panel.indexOf("rememberActionFocus(trigger ?? null, shell);") < panel.indexOf("setBusy(`disable-${shell}`);"),
+    "disable remembers focus before busy");
+  assert.ok(panel.indexOf("rememberActionFocus(trigger ?? null, shell);") < panel.indexOf("setBusy(`preview-${shell}`);"),
+    "preview remembers focus before busy");
+  assert.ok(panel.indexOf("rememberActionFocus(trigger ?? null, shell);") < panel.indexOf("setBusy(`apply-${shell}`);"),
+    "apply remembers focus before busy");
+  assert.ok(panel.indexOf("setEditorFocusToken((value) => value + 1);") < panel.indexOf("setEditing(status.shell);"),
+    "opening the editor queues the first-field focus before rendering it");
+
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    "const previewFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "useBusyFocus(previewing, previewFocusRef);",
+    "previewFocusRef.current = { target: activeBusyTrigger() };",
+    "disabled={previewing}",
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  assert.ok(wizard.indexOf("previewFocusRef.current = { target: activeBusyTrigger() };") < wizard.indexOf("setPreviewing(true);"),
+    "preview remembers focus before setPreviewing");
+});
+
+test("B1: Import, Doctor and Uninstall busy actions keep a sensible focus landing", async () => {
+  const importer = await source("ImportPanel");
+  for (const fragment of [
+    "const focusRef = useRef<BusyFocusRequest | null>(null);",
+    "useBusyFocus(busy !== null, focusRef);",
+    "fallback: () => summaryRef.current ?? errorRef.current ?? confirmButtonRef.current,",
+    "target: captureBusyTrigger(confirmButtonRef.current),",
+    "fallback: () => summaryRef.current ?? errorRef.current,",
+    "ref={errorRef} className=\"form-error\" role=\"alert\" tabIndex={-1}",
+    "ref={summaryRef} role=\"status\" className=\"import-summary\" tabIndex={-1}",
+    "ref={confirmButtonRef}",
+    "disabled={busy === \"confirm\"}",
+    "disabled={!report || confirmed || busy !== null}",
+  ]) {
+    assert.ok(importer.includes(fragment), `ImportPanel is missing ${fragment}`);
+  }
+  assert.ok(
+    importer.indexOf("focusRef.current = {", importer.indexOf("const confirm = async"))
+      < importer.indexOf('setBusy("confirm");', importer.indexOf("const confirm = async")),
+    "confirm remembers focus before setBusy",
+  );
+  assert.ok(
+    importer.indexOf("focusRef.current = {", importer.indexOf("const selectFile = async"))
+      < importer.indexOf('setBusy("preview");', importer.indexOf("const selectFile = async")),
+    "preview remembers the fallback before setBusy",
+  );
+
+  const doctor = await source("DoctorPanel");
+  for (const fragment of [
+    "const rescanFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "const overridesFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "const actionFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "useBusyFocus(loading, rescanFocusRef);",
+    "useBusyFocus(overridesLoading, overridesFocusRef);",
+    "useBusyFocus(actionBusy !== null, actionFocusRef);",
+    "rescanFocusRef.current = {",
+    "overridesFocusRef.current = {",
+    "actionFocusRef.current = {",
+    "fallback: () => actionErrorRef.current ?? actionNoticeRef.current ?? headingElement(),",
+    "ref={actionNoticeRef} role=\"status\" tabIndex={-1}",
+    "ref={actionErrorRef} className=\"form-error\" role=\"alert\" tabIndex={-1}",
+    "disabled={loading}",
+    "disabled={overridesLoading || loading}",
+    "disabled={actionBusy !== null || loading}",
+    "setReloadToken((value) => value + 1)",
+  ]) {
+    assert.ok(doctor.includes(fragment), `DoctorPanel is missing ${fragment}`);
+  }
+
+  const uninstall = await source("UninstallPanel");
+  for (const fragment of [
+    "const actionFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "useBusyFocus(busy, actionFocusRef);",
+    "target: captureBusyTrigger(reviewButtonRef.current),",
+    "target: captureBusyTrigger(confirmButtonRef.current),",
+    "fallback: () => errorRef.current ?? confirmButtonRef.current,",
+    "ref={errorRef} className=\"form-error\" role=\"alert\" tabIndex={-1}",
+    "ref={confirmButtonRef}",
+    "disabled={busy || !impact || !impact.canApply}",
+  ]) {
+    assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
+  }
+  const stageEffect = uninstall.indexOf("const previous = previousStage.current;");
+  const busyHook = uninstall.indexOf("useBusyFocus(busy, actionFocusRef);");
+  assert.ok(stageEffect > 0 && busyHook > stageEffect,
+    "the busy focus hook runs after the stage handoff so headings win");
+  assert.ok(uninstall.indexOf("target: captureBusyTrigger(reviewButtonRef.current),") < uninstall.indexOf("setBusy(true);", uninstall.indexOf("const review = async")),
+    "review remembers focus before setBusy");
+  assert.ok(uninstall.indexOf("target: captureBusyTrigger(confirmButtonRef.current),") < uninstall.indexOf("setBusy(true);", uninstall.indexOf("const confirm = async")),
+    "confirm remembers focus before setBusy");
 });

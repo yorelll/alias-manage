@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ShellSetupOutcome, ShellStartupState } from "../lib";
 import {
+  activeBusyTrigger,
   normalizeShellSetupOutcome,
   shellDismissDetectedArgs,
   shellLabel,
@@ -12,6 +13,8 @@ import {
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
+import { useBusyFocus } from "../useBusyFocus";
+import type { BusyFocusRequest } from "../useBusyFocus";
 
 interface ShellStartupBannerProps {
   state: ShellStartupState;
@@ -39,6 +42,25 @@ export function ShellStartupBanner({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [outcomes, setOutcomes] = useState<ShellSetupOutcome[]>([]);
+  const focusRef = useRef<BusyFocusRequest | null>(null);
+  const lastTriggerRef = useRef<HTMLElement | null>(null);
+
+  const visiblePageHeading = (): HTMLElement | null =>
+    document.querySelector<HTMLElement>(".page-area > div:not([hidden]) h1");
+
+  // Buttons disabled while a banner action runs must hand focus back once the
+  // action settles; a stale banner is replaced by the current page heading.
+  useBusyFocus(busy !== null, focusRef);
+
+  // After a successful action the refreshed startup state can unmount the
+  // whole banner row; move focus to the page heading if that dropped it.
+  useEffect(() => {
+    const trigger = lastTriggerRef.current;
+    if (!trigger || trigger.isConnected) return;
+    lastTriggerRef.current = null;
+    const active = document.activeElement;
+    if (!active || active === document.body || !active.isConnected) visiblePageHeading()?.focus();
+  }, [state, ignored, outcomes]);
 
   const invalid = state.invalidEnabled.filter((shell) => !ignored.includes(shell));
   const detected = state.newlyDetected.filter((shell) => !ignored.includes(shell));
@@ -51,6 +73,9 @@ export function ShellStartupBanner({
 
   /** `refresh` is false while setup results are waiting for acknowledgement. */
   const run = async (key: string, action: () => Promise<boolean>) => {
+    const trigger = activeBusyTrigger();
+    lastTriggerRef.current = trigger;
+    focusRef.current = { target: trigger, fallback: visiblePageHeading };
     setBusy(key);
     setError(null);
     try {
@@ -76,6 +101,7 @@ export function ShellStartupBanner({
   };
 
   const acknowledge = () => {
+    lastTriggerRef.current = activeBusyTrigger();
     setOutcomes([]);
     setError(null);
     onChanged();

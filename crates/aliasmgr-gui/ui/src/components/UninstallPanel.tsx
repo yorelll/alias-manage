@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  captureBusyTrigger,
   normalizeUninstallPreview,
   tauriInvoke,
   uninstallErrorMessage,
@@ -12,6 +13,8 @@ import {
   type UninstallPreview,
 } from "../lib";
 import { useI18n } from "../language";
+import { useBusyFocus } from "../useBusyFocus";
+import type { BusyFocusRequest } from "../useBusyFocus";
 
 type Stage = "idle" | "reviewed" | "done";
 
@@ -26,6 +29,9 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const reviewHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const doneHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const reviewButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const errorRef = useRef<HTMLParagraphElement | null>(null);
+  const actionFocusRef = useRef<BusyFocusRequest | null>(null);
   const previousStage = useRef<Stage>("idle");
   const risk = uninstallRiskSummary(purge, language);
 
@@ -52,6 +58,11 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     }
   }, [stage]);
 
+  // Busy disables Review/Confirm before the step changes (or the request
+  // fails); restores only run after the step effect above, so a heading
+  // focus handoff is never overwritten.
+  useBusyFocus(busy, actionFocusRef);
+
   const reset = () => {
     requestToken.current += 1;
     setStage("idle");
@@ -67,6 +78,10 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
 
   const review = async () => {
     if (stage !== "idle" || busy) return;
+    actionFocusRef.current = {
+      target: captureBusyTrigger(reviewButtonRef.current),
+      fallback: () => errorRef.current ?? reviewButtonRef.current,
+    };
     const token = ++requestToken.current;
     setBusy(true);
     setError(null);
@@ -85,6 +100,10 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const confirm = async () => {
     // Two-step guard: the destructive command is unreachable until review completed.
     if (stage !== "reviewed" || busy || !impact || !impact.canApply) return;
+    actionFocusRef.current = {
+      target: captureBusyTrigger(confirmButtonRef.current),
+      fallback: () => errorRef.current ?? confirmButtonRef.current,
+    };
     const token = ++requestToken.current;
     setBusy(true);
     setError(null);
@@ -232,7 +251,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
         </div>
       )}
 
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error}</p>}
 
       <div className="form-actions">
         {stage === "reviewed" && <button type="button" onClick={reset} disabled={busy}>{t("common.cancel")}</button>}
@@ -244,6 +263,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
         )}
         {stage === "reviewed" && (
           <button
+            ref={confirmButtonRef}
             type="button"
             className="btn-danger"
             onClick={confirm}

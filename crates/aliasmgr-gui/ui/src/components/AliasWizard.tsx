@@ -15,6 +15,7 @@ import type {
 import {
   SHELLS,
   TARGET_TYPES,
+  activeBusyTrigger,
   aliasArgvPreview,
   aliasDraftIssues,
   aliasSaveFocusTarget,
@@ -43,6 +44,8 @@ import {
   wizardEnterSubmits,
 } from "../lib";
 import { useI18n } from "../language";
+import { useBusyFocus } from "../useBusyFocus";
+import type { BusyFocusRequest } from "../useBusyFocus";
 import { TagInput } from "./TagInput";
 
 interface AliasWizardProps {
@@ -87,6 +90,7 @@ export function AliasWizard({
   const errorSummaryRef = useRef<HTMLParagraphElement | null>(null);
   const preflightRef = useRef<HTMLDivElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const previewFocusRef = useRef<BusyFocusRequest | null>(null);
 
   useEffect(() => {
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -114,6 +118,10 @@ export function AliasWizard({
 
   // Localized validation/save/preview messages must not survive a language switch.
   useEffect(() => { setError(null); setFieldErrors({}); setPreviewError(null); setPreflight(null); }, [language]);
+
+  // Disabling "Render preview" while it runs drops focus to <body>; return it
+  // to the button when the preview settles unless focus moved elsewhere.
+  useBusyFocus(previewing, previewFocusRef);
 
   // Shell availability labels (enabled / disabled / not installed) come from
   // the same core-backed status command the setup panels use. Prefer App's
@@ -227,6 +235,7 @@ export function AliasWizard({
       setPreviews(null);
       return;
     }
+    previewFocusRef.current = { target: activeBusyTrigger() };
     setPreviewing(true);
     setPreviewError(null);
     setPreviews(null);

@@ -7,6 +7,7 @@ import type {
   StatusAnnouncement,
 } from "../lib";
 import {
+  captureBusyTrigger,
   defaultWizardSelection,
   nextStatusAnnouncement,
   normalizeShellSetupOutcome,
@@ -23,6 +24,8 @@ import {
   wizardReadiness,
 } from "../lib";
 import { useI18n } from "../language";
+import { useBusyFocus } from "../useBusyFocus";
+import type { BusyFocusRequest } from "../useBusyFocus";
 
 interface ShellSetupWizardProps {
   statuses: ShellStatus[];
@@ -57,6 +60,13 @@ export function ShellSetupWizard({
   const previewSlot = useRef<0 | 1>(0);
   const resultSlot = useRef<0 | 1>(0);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const busyFocusRef = useRef<BusyFocusRequest | null>(null);
+  const rescanFocusRef = useRef<BusyFocusRequest | null>(null);
+
+  // Preview/apply/skip disable their triggers while running; return focus
+  // once the action settles unless the user moved it or the wizard closed.
+  useBusyFocus(busy !== null, busyFocusRef);
+  useBusyFocus(loading, rescanFocusRef);
 
   // First-run setup takes the initial focus so keyboard users start on the
   // wizard heading; never steal focus from a control the user already reached.
@@ -210,7 +220,17 @@ export function ShellSetupWizard({
         <h1 id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>
           {firstRun ? t("shellSetup.firstRunTitle") : t("shellSetup.title")}
         </h1>
-        <button type="button" onClick={onRescan} disabled={loading || busy !== null}>
+        <button
+          type="button"
+          onClick={(event) => {
+            rescanFocusRef.current = {
+              target: captureBusyTrigger(event.currentTarget),
+              fallback: () => titleRef.current,
+            };
+            onRescan();
+          }}
+          disabled={loading || busy !== null}
+        >
           {loading ? t("shellSetup.scanning") : t("shellSetup.rescan")}
         </button>
       </div>
@@ -342,17 +362,34 @@ export function ShellSetupWizard({
 
       <div className="form-actions">
         {!applied && (
-          <button type="button" onClick={() => void skip()} disabled={busy !== null}>
+          <button
+            type="button"
+            onClick={(event) => {
+              busyFocusRef.current = { target: captureBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
+              void skip();
+            }}
+            disabled={busy !== null}
+          >
             {busy === "skip" ? t("shellSetup.applying") : t("shellSetup.skip")}
           </button>
         )}
-        <button type="button" onClick={() => void preview()} disabled={busy !== null || !readiness.ready}>
+        <button
+          type="button"
+          onClick={(event) => {
+            busyFocusRef.current = { target: captureBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
+            void preview();
+          }}
+          disabled={busy !== null || !readiness.ready}
+        >
           {busy === "preview" ? t("shellSetup.previewing") : t("shellSetup.preview")}
         </button>
         <button
           type="button"
           className="btn-primary"
-          onClick={() => void apply()}
+          onClick={(event) => {
+            busyFocusRef.current = { target: captureBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
+            void apply();
+          }}
           disabled={busy !== null || !readiness.ready || plans.length !== selected.length}
         >
           {busy === "apply" ? t("shellSetup.applying") : t("shellSetup.apply")}

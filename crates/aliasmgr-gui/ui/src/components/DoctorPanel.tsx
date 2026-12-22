@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DoctorFinding, OverriddenDefinition, StatusAnnouncement } from "../lib";
 import {
+  captureBusyTrigger,
   definitionKindLabel,
   doctorActionFor,
   doctorActionLabel,
@@ -26,6 +27,8 @@ import {
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
+import { useBusyFocus } from "../useBusyFocus";
+import type { BusyFocusRequest } from "../useBusyFocus";
 
 function severityClass(severity: string): string {
   return `severity-badge severity-${severity}`;
@@ -48,6 +51,21 @@ export function DoctorPanel() {
   const [reloadToken, setReloadToken] = useState(0);
   const [rescanAnnouncement, setRescanAnnouncement] = useState<StatusAnnouncement | null>(null);
   const rescanSlot = useRef<0 | 1>(0);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const rescanButtonRef = useRef<HTMLButtonElement | null>(null);
+  const actionNoticeRef = useRef<HTMLParagraphElement | null>(null);
+  const actionErrorRef = useRef<HTMLParagraphElement | null>(null);
+  const rescanFocusRef = useRef<BusyFocusRequest | null>(null);
+  const overridesFocusRef = useRef<BusyFocusRequest | null>(null);
+  const actionFocusRef = useRef<BusyFocusRequest | null>(null);
+
+  // Busy controls disable themselves; once the request settles, return focus
+  // to the trigger or a result/error target unless the user moved on.
+  useBusyFocus(loading, rescanFocusRef);
+  useBusyFocus(overridesLoading, overridesFocusRef);
+  useBusyFocus(actionBusy !== null, actionFocusRef);
+
+  const headingElement = (): HTMLElement | null => panelRef.current?.querySelector<HTMLElement>("h1") ?? null;
 
   // Copy/action notices and localized errors are rebuilt from i18n; drop them
   // when the language changes so no stale message survives the switch.
@@ -137,10 +155,16 @@ export function DoctorPanel() {
    * Doctor automatically. The action set is decided by `doctorActionFor`, so
    * read-only findings never grow a button by accident.
    */
-  const runAction = useCallback(async (finding: DoctorFinding, index: number) => {
+  const runAction = useCallback(async (finding: DoctorFinding, index: number, trigger: Element | null) => {
     const action = doctorActionFor(finding);
     if (!action || actionBusy !== null) return;
     const key = `${finding.code}-${finding.shell ?? "global"}-${index}`;
+    // The action rescan disables the trigger again immediately, so land on the
+    // result notice (or error) instead of trying to restore the button.
+    actionFocusRef.current = {
+      target: null,
+      fallback: () => actionErrorRef.current ?? actionNoticeRef.current ?? headingElement(),
+    };
     setActionBusy(key);
     setActionError(null);
     setActionNotice(null);
@@ -214,10 +238,21 @@ export function DoctorPanel() {
   );
 
   return (
-    <section className="panel">
+    <section className="panel" ref={panelRef}>
       <div className="panel-header">
         <h1 className="page-title" tabIndex={-1}>{t("doctor.title")}</h1>
-        <button type="button" onClick={() => setReloadToken((value) => value + 1)} disabled={loading}>
+        <button
+          type="button"
+          ref={rescanButtonRef}
+          onClick={(event) => {
+            rescanFocusRef.current = {
+              target: captureBusyTrigger(event.currentTarget),
+              fallback: headingElement,
+            };
+            setReloadToken((value) => value + 1);
+          }}
+          disabled={loading}
+        >
           {loading ? t("doctor.scanning") : t("doctor.rescan")}
         </button>
       </div>
@@ -234,8 +269,8 @@ export function DoctorPanel() {
         {rescanAnnouncement?.slot === 1 ? rescanAnnouncement.text : ""}
       </p>
 
-      {actionNotice && <p role="status">{actionNotice}</p>}
-      {actionError && <p className="form-error" role="alert">{actionError}</p>}
+      {actionNotice && <p ref={actionNoticeRef} role="status" tabIndex={-1}>{actionNotice}</p>}
+      {actionError && <p ref={actionErrorRef} className="form-error" role="alert" tabIndex={-1}>{actionError}</p>}
       {error && <p className="form-error" role="alert">{t("doctor.loadError", { error })}</p>}
 
       {severities.length > 0 && (
@@ -280,7 +315,7 @@ export function DoctorPanel() {
                     <button
                       type="button"
                       className="btn-primary"
-                      onClick={() => void runAction(finding, index)}
+                      onClick={(event) => void runAction(finding, index, event.currentTarget)}
                       disabled={actionBusy !== null || loading}
                       aria-busy={actionBusy === actionKey}
                     >
@@ -299,7 +334,17 @@ export function DoctorPanel() {
       <section className="overridden-section" aria-labelledby="overridden-title">
         <div className="panel-header">
           <h2 id="overridden-title">{t("doctor.overriddenTitle")}</h2>
-          <button type="button" onClick={() => void scanOverrides()} disabled={overridesLoading || loading}>
+          <button
+            type="button"
+            onClick={(event) => {
+              overridesFocusRef.current = {
+                target: captureBusyTrigger(event.currentTarget),
+                fallback: headingElement,
+              };
+              void scanOverrides();
+            }}
+            disabled={overridesLoading || loading}
+          >
             {overridesLoading ? t("doctor.scanningOverrides") : t("doctor.scanOverrides")}
           </button>
         </div>

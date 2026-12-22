@@ -1016,3 +1016,54 @@ test("C7: shell loader actions keep their disabled reason visible and described"
   assert.equal(panel.includes('{status.wsl && <p className="hint warning">'), false,
     "the WSL reason is folded into the single described reason line");
 });
+
+// ── tier B: async busy focus recovery (B1) ────────────────────────
+
+test("B1: shell setup wizard and startup banner restore lost busy focus", async () => {
+  const wizard = await component("ShellSetupWizard");
+  for (const fragment of [
+    "const busyFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "const rescanFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "useBusyFocus(busy !== null, busyFocusRef);",
+    "useBusyFocus(loading, rescanFocusRef);",
+    "busyFocusRef.current = { target: captureBusyTrigger(event.currentTarget), fallback: () => titleRef.current };",
+    "rescanFocusRef.current = {",
+    "target: captureBusyTrigger(event.currentTarget),",
+    "disabled={busy !== null}",
+    "disabled={busy !== null || !readiness.ready}",
+    "disabled={busy !== null || !readiness.ready || plans.length !== selected.length}",
+    "disabled={loading || busy !== null}",
+  ]) {
+    assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
+  }
+  // The trigger is captured before each action starts.
+  for (const call of ['void skip();', 'void preview();', 'void apply();']) {
+    const callIndex = wizard.indexOf(call);
+    assert.ok(callIndex > 0, `missing ${call}`);
+    assert.ok(wizard.lastIndexOf("busyFocusRef.current = {", callIndex) > wizard.lastIndexOf("onClick=", callIndex),
+      `${call} must record the clicked trigger before running`);
+  }
+
+  const banner = await component("ShellStartupBanner");
+  for (const fragment of [
+    "const focusRef = useRef<BusyFocusRequest | null>(null);",
+    "const lastTriggerRef = useRef<HTMLElement | null>(null);",
+    "useBusyFocus(busy !== null, focusRef);",
+    "const trigger = activeBusyTrigger();",
+    "lastTriggerRef.current = trigger;",
+    "focusRef.current = { target: trigger, fallback: visiblePageHeading };",
+    "lastTriggerRef.current = activeBusyTrigger();",
+    "const visiblePageHeading = (): HTMLElement | null =>",
+    ".page-area > div:not([hidden]) h1",
+    "if (!trigger || trigger.isConnected) return;",
+    "if (!active || active === document.body || !active.isConnected) visiblePageHeading()?.focus();",
+    "disabled={busy !== null}",
+    "className=\"btn-secondary\" onClick={acknowledge}",
+  ]) {
+    assert.ok(banner.includes(fragment), `ShellStartupBanner is missing ${fragment}`);
+  }
+  const runBlock = banner.indexOf("const run = async");
+  assert.ok(banner.indexOf("const trigger = activeBusyTrigger();") > runBlock
+    && banner.indexOf("const trigger = activeBusyTrigger();") < banner.indexOf("setBusy(key);", runBlock),
+    "banner actions remember the trigger before busy");
+});

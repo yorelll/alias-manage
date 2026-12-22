@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { StatusAnnouncement, SyncRun } from "../lib";
 import {
   SHELLS,
+  activeBusyTrigger,
   copyToClipboard,
   generatedPreviewErrorMessage,
   loaderErrorMessage,
@@ -17,6 +18,8 @@ import {
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
+import { useBusyFocus } from "../useBusyFocus";
+import type { BusyFocusRequest } from "../useBusyFocus";
 
 type RunKind = "generated_preview" | "reload_command" | "sync_aliases";
 
@@ -38,6 +41,11 @@ export function GeneratedFilePanel() {
   const requestToken = useRef(0);
   const previewSlot = useRef<0 | 1>(0);
   const reloadSlot = useRef<0 | 1>(0);
+  const focusRef = useRef<BusyFocusRequest | null>(null);
+
+  // Every action button is disabled while a request runs; once it settles,
+  // return focus to that button unless the user moved on.
+  useBusyFocus(busy !== null, focusRef);
 
   // Copy/sync notices and localized errors are cleared on language change so a
   // stale message cannot survive a switch.
@@ -68,6 +76,7 @@ export function GeneratedFilePanel() {
   };
 
   const run = async (command: RunKind) => {
+    focusRef.current = { target: activeBusyTrigger() };
     const token = ++requestToken.current;
     setBusy(command);
     setError(null);
@@ -107,6 +116,7 @@ export function GeneratedFilePanel() {
   };
 
   const runSync = async () => {
+    focusRef.current = { target: activeBusyTrigger() };
     setBusy("sync_aliases");
     setSyncError(null);
     setSyncMessage(null);

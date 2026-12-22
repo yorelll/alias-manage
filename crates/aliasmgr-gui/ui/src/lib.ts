@@ -150,6 +150,47 @@ export function shouldRestoreRowFocus(options: {
 }
 
 /**
+ * Whether focus dropped while a busy control was disabled should return to its
+ * trigger: only once the action finished, the target is usable and focus was
+ * actually lost (to <body>) rather than moved elsewhere by the user.
+ */
+export function shouldRestoreBusyFocus(options: {
+  stillBusy: boolean;
+  connected: boolean;
+  disabled: boolean;
+  activeIsLost: boolean;
+}): boolean {
+  return !options.stillBusy && options.connected && !options.disabled && options.activeIsLost;
+}
+
+/** True when focus fell back to <body> or its former node left the document. */
+export function focusIsLost(
+  active: { isConnected?: boolean } | null | undefined,
+  body: { isConnected?: boolean } | null | undefined,
+): boolean {
+  return !active || active === body || active.isConnected === false;
+}
+
+/**
+ * Remember the control that started an async action only when it currently
+ * holds focus; a pointer click on something unfocused must not later pull
+ * focus back.
+ */
+export function captureBusyTrigger<T extends Element>(
+  target: T | null,
+  active: Element | null = typeof document !== "undefined" ? document.activeElement : null,
+): T | null {
+  return target && active === target ? target : null;
+}
+
+/** The focused element when it is a real control (not <body> or null). */
+export function activeBusyTrigger(): HTMLElement | null {
+  if (typeof document === "undefined" || typeof HTMLElement === "undefined") return null;
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active !== document.body ? active : null;
+}
+
+/**
  * Index a modal focus trap should move to for Tab/Shift+Tab, or null when the
  * browser's own next/previous movement already stays inside the trapped set.
  */

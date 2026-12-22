@@ -5,6 +5,7 @@ import {
   configDirExampleCommand,
   configDirExplanation,
   configDirPlatformLabel,
+  captureBusyTrigger,
   copyToClipboard,
   detectPathPlatform,
   isImeComposing,
@@ -19,6 +20,8 @@ import {
 import type { Language } from "../i18n";
 import { LANGUAGES, isLanguage } from "../i18n";
 import { useI18n } from "../language";
+import { useBusyFocus } from "../useBusyFocus";
+import type { BusyFocusRequest } from "../useBusyFocus";
 import { ShellSettingsPanel } from "./ShellSettingsPanel";
 
 export function SettingsPanel({
@@ -59,7 +62,13 @@ export function SettingsPanel({
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const reloadButtonRef = useRef<HTMLButtonElement | null>(null);
   const returnFocusRef = useRef<"cancel" | "reload" | null>(null);
+  const saveFocusRef = useRef<BusyFocusRequest | null>(null);
+  const saveButtonRef = useRef<HTMLButtonElement | null>(null);
   const exampleCommand = configDirExampleCommand(platform);
+
+  // Disabling Save while it runs drops keyboard focus to <body>; return it
+  // once the save settles unless the user moved focus elsewhere.
+  useBusyFocus(busy, saveFocusRef);
 
   // Opening the discard confirmation focuses the safe "Keep editing" action;
   // closing returns focus to the trigger that opened it (or the main Cancel
@@ -208,6 +217,7 @@ export function SettingsPanel({
       setError(errors.join(" "));
       return;
     }
+    saveFocusRef.current = { target: captureBusyTrigger(saveButtonRef.current) };
     setBusy(true);
     setSaved(null);
     setError(null);
@@ -370,7 +380,7 @@ export function SettingsPanel({
       <div className="form-actions">
         <button type="button" ref={cancelButtonRef} onClick={requestCancel} disabled={busy}>{t("common.cancel")}</button>
         <button type="button" ref={reloadButtonRef} onClick={requestReload} disabled={busy}>{t("settings.reload")}</button>
-        <button type="button" className="btn-primary" onClick={save} disabled={busy}>
+        <button type="button" ref={saveButtonRef} className="btn-primary" onClick={save} disabled={busy}>
           {busy ? t("common.saving") : t("settings.save")}
         </button>
       </div>

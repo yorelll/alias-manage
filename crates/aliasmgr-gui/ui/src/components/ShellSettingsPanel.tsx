@@ -10,6 +10,8 @@ import type {
   StatusAnnouncement,
 } from "../lib";
 import {
+  captureBusyTrigger,
+  focusIsLost,
   loaderActionErrorMessage,
   loaderActionOutcomeLines,
   normalizeLoaderActionOutcome,
@@ -31,6 +33,8 @@ import {
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
+import { useBusyFocus } from "../useBusyFocus";
+import type { BusyFocusRequest } from "../useBusyFocus";
 import { ShellLoaderDialog } from "./ShellLoaderDialog";
 
 interface ShellSettingsPanelProps {
@@ -72,6 +76,15 @@ export function ShellSettingsPanel({
   const loaderOpenerRef = useRef<HTMLElement | null>(null);
   const previewSlot = useRef<0 | 1>(0);
   const resultSlot = useRef<0 | 1>(0);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const rescanButtonRef = useRef<HTMLButtonElement | null>(null);
+  const firstEditorInputRef = useRef<HTMLInputElement | null>(null);
+  const actionFocusRef = useRef<BusyFocusRequest | null>(null);
+  const rescanFocusRef = useRef<BusyFocusRequest | null>(null);
+  const editorTriggerRef = useRef<HTMLElement | null>(null);
+  const returnEditorFocusRef = useRef<HTMLElement | null>(null);
+  const editorFocusRef = useRef<string | null>(null);
+  const [editorFocusToken, setEditorFocusToken] = useState(0);
   // The last App snapshot this panel adopted. Comparing references (rather
   // than only the editing/busy flags) keeps a local Rescan/Disable result from
   // being reverted by the unchanged prop when busy clears.
@@ -85,6 +98,47 @@ export function ShellSettingsPanel({
     setPreviewAnnouncement(null);
     setResultAnnouncement(null);
   }, [language]);
+
+  // Row actions disable their own trigger; once the action settles, return
+  // focus to that trigger (or the row/rescan fallback) when it was lost.
+  useBusyFocus(busy !== null, actionFocusRef);
+  useBusyFocus(loading, rescanFocusRef);
+
+  // Opening the path editor moves keyboard focus into its first field rather
+  // than leaving it on <body> after the trigger button turns disabled.
+  useEffect(() => {
+    const shell = editorFocusRef.current;
+    if (!shell) return;
+    editorFocusRef.current = null;
+    if (!focusIsLost(document.activeElement, document.body)) return;
+    firstEditorInputRef.current?.focus();
+  }, [editorFocusToken]);
+
+  // Closing the editor unmounts the focused Cancel button; return focus to
+  // the row action that opened it unless the user moved on.
+  useEffect(() => {
+    if (editing !== null) return;
+    const opener = returnEditorFocusRef.current;
+    if (!opener) return;
+    returnEditorFocusRef.current = null;
+    if (!focusIsLost(document.activeElement, document.body)) return;
+    if (opener.isConnected && !(opener as HTMLButtonElement).disabled) opener.focus();
+  }, [editing]);
+
+  const rowActionButton = (shell: string): HTMLButtonElement | null => {
+    const rows = panelRef.current?.querySelectorAll<HTMLElement>(".shell-row") ?? [];
+    for (const row of Array.from(rows)) {
+      if (row.dataset.shell === shell) return row.querySelector<HTMLButtonElement>(".form-actions button");
+    }
+    return null;
+  };
+
+  const rememberActionFocus = (trigger: Element | null, shell?: string) => {
+    actionFocusRef.current = {
+      target: captureBusyTrigger(trigger instanceof HTMLElement ? trigger : null),
+      fallback: () => (shell ? rowActionButton(shell) : null) ?? rescanButtonRef.current,
+    };
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -138,7 +192,8 @@ export function ShellSettingsPanel({
     setLoaderOutcome(null);
   };
 
-  const disable = async (shell: string) => {
+  const disable = async (shell: string, trigger?: Element | null) => {
+    rememberActionFocus(trigger ?? null, shell);
     setBusy(`disable-${shell}`);
     setError(null);
     setNotice(null);
@@ -159,7 +214,8 @@ export function ShellSettingsPanel({
     }
   };
 
-  const preview = async (shell: string, override: ShellPathOverride) => {
+  const preview = async (shell: string, override: ShellPathOverride, trigger?: Element | null) => {
+    rememberActionFocus(trigger ?? null, shell);
     setBusy(`preview-${shell}`);
     setError(null);
     setNotice(null);
@@ -185,17 +241,20 @@ export function ShellSettingsPanel({
     }
   };
 
-  const startEditing = (status: ShellStatus) => {
+  const startEditing = (status: ShellStatus, trigger: Element | null = null) => {
     // Empty fields mean "use the detected/default path"; only typed values are
     // persisted as overrides. Placeholders show the current resolution.
     const override: ShellPathOverride = { executable: "", profile: "" };
+    editorTriggerRef.current = trigger instanceof HTMLElement ? trigger : rowActionButton(status.shell);
+    editorFocusRef.current = status.shell;
+    setEditorFocusToken((value) => value + 1);
     setEditing(status.shell);
     setOverrides((current) => ({ ...current, [status.shell]: override }));
-    void preview(status.shell, override);
+    void preview(status.shell, override, trigger);
   };
 
   /** Explicitly remove a stored override and preview the platform default. */
-  const clearOverride = (shell: string, field: "executable" | "profile") => {
+  const clearOverride = (shell: string, field: "executable" | "profile", trigger?: Element | null) => {
     // Flags (not the sentinel string) drive the UI, so the visible field stays
     // blank and the default/profile hint reflects the effective config.
     const next: ShellPathOverride = field === "executable"
@@ -203,10 +262,11 @@ export function ShellSettingsPanel({
       : { ...overrides[shell], profile: "", clearProfile: true };
     setOverrides((current) => ({ ...current, [shell]: next }));
     setPlan(null);
-    void preview(shell, next);
+    void preview(shell, next, trigger);
   };
 
-  const apply = async (shell: string) => {
+  const apply = async (shell: string, trigger?: Element | null) => {
+    rememberActionFocus(trigger ?? null, shell);
     setBusy(`apply-${shell}`);
     setError(null);
     setNotice(null);
@@ -234,12 +294,13 @@ export function ShellSettingsPanel({
   };
 
   /** Load the core impact preview for one shell; no profile is touched. */
-  const openLoaderPlan = async (shell: string, action: LoaderAction) => {
+  const openLoaderPlan = async (shell: string, action: LoaderAction, trigger?: Element | null) => {
     // The trigger is disabled while the plan loads, so remember it now: once
     // the dialog closes focus must return to the same action button.
     loaderOpenerRef.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
       ? document.activeElement
       : null;
+    rememberActionFocus(trigger ?? null, shell);
     setBusy(`loader-plan-${shell}`);
     setError(null);
     setNotice(null);
@@ -264,6 +325,10 @@ export function ShellSettingsPanel({
   const confirmLoaderAction = async () => {
     if (!loaderPlan || busy !== null) return;
     const { shell, action } = loaderPlan;
+    actionFocusRef.current = {
+      target: loaderOpenerRef.current && loaderOpenerRef.current.isConnected ? loaderOpenerRef.current : null,
+      fallback: () => rowActionButton(shell) ?? rescanButtonRef.current,
+    };
     setBusy(`loader-apply-${shell}`);
     setLoaderError(null);
     setError(null);
@@ -299,10 +364,18 @@ export function ShellSettingsPanel({
   };
 
   return (
-    <section className="panel shell-settings" aria-labelledby="shell-settings-title" data-testid="shell-settings-panel">
+    <section className="panel shell-settings" aria-labelledby="shell-settings-title" data-testid="shell-settings-panel" ref={panelRef}>
       <div className="panel-header">
         <h2 id="shell-settings-title" ref={headingRef} tabIndex={-1}>{t("shellSetup.title")}</h2>
-        <button type="button" onClick={() => void load()} disabled={loading || busy !== null}>
+        <button
+          type="button"
+          ref={rescanButtonRef}
+          onClick={(event) => {
+            rescanFocusRef.current = { target: captureBusyTrigger(event.currentTarget) };
+            void load();
+          }}
+          disabled={loading || busy !== null}
+        >
           {loading ? t("shellSetup.scanning") : t("shellSetup.rescan")}
         </button>
       </div>
@@ -379,7 +452,7 @@ export function ShellSettingsPanel({
                 {status.enabled ? (
                   <button
                     type="button"
-                    onClick={() => void disable(status.shell)}
+                    onClick={(event) => void disable(status.shell, event.currentTarget)}
                     disabled={busy !== null}
                   >
                     {t("shellSetup.disable")}
@@ -388,7 +461,7 @@ export function ShellSettingsPanel({
                   <button
                     type="button"
                     className="btn-primary"
-                    onClick={() => startEditing(status)}
+                    onClick={(event) => startEditing(status, event.currentTarget)}
                     disabled={busy !== null}
                   >
                     {t("shellSetup.enable")}
@@ -396,14 +469,14 @@ export function ShellSettingsPanel({
                 )}
                 <button
                   type="button"
-                  onClick={() => startEditing(status)}
+                  onClick={(event) => startEditing(status, event.currentTarget)}
                   disabled={busy !== null}
                 >
                   {t("shellSetup.update")}
                 </button>
                 <button
                   type="button"
-                  onClick={() => void openLoaderPlan(status.shell, "install_repair")}
+                  onClick={(event) => void openLoaderPlan(status.shell, "install_repair", event.currentTarget)}
                   disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
                   title={loaderReason ?? undefined}
                   aria-describedby={loaderReason ? loaderReasonId : undefined}
@@ -414,7 +487,7 @@ export function ShellSettingsPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void openLoaderPlan(status.shell, "uninstall")}
+                  onClick={(event) => void openLoaderPlan(status.shell, "uninstall", event.currentTarget)}
                   disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
                   title={loaderReason ?? undefined}
                   aria-describedby={loaderReason ? loaderReasonId : undefined}
@@ -443,6 +516,7 @@ export function ShellSettingsPanel({
                     <label className="field">
                       <span>{t("shellSetup.executable")}</span>
                       <input
+                        ref={isEditing ? firstEditorInputRef : undefined}
                         value={override.executable ?? ""}
                         placeholder={status.executable ?? ""}
                         onChange={(event) => setOverrides((current) => ({
@@ -483,14 +557,14 @@ export function ShellSettingsPanel({
                     <div className="form-actions field-full">
                       <button
                         type="button"
-                        onClick={() => clearOverride(status.shell, "executable")}
+                        onClick={(event) => clearOverride(status.shell, "executable", event.currentTarget)}
                         disabled={busy !== null}
                       >
                         {t("shellSetup.clearExecutable")}
                       </button>
                       <button
                         type="button"
-                        onClick={() => clearOverride(status.shell, "profile")}
+                        onClick={(event) => clearOverride(status.shell, "profile", event.currentTarget)}
                         disabled={busy !== null}
                       >
                         {t("shellSetup.clearProfile")}
@@ -532,14 +606,17 @@ export function ShellSettingsPanel({
                   <div className="form-actions">
                     <button
                       type="button"
-                      onClick={() => setEditing(null)}
+                      onClick={() => {
+                        returnEditorFocusRef.current = editorTriggerRef.current;
+                        setEditing(null);
+                      }}
                       disabled={busy !== null}
                     >
                       {t("common.cancel")}
                     </button>
                     <button
                       type="button"
-                      onClick={() => void preview(status.shell, overrides[status.shell] ?? {})}
+                      onClick={(event) => void preview(status.shell, overrides[status.shell] ?? {}, event.currentTarget)}
                       disabled={busy !== null}
                     >
                       {busy === `preview-${status.shell}` ? t("shellSetup.previewing") : t("shellSetup.preview")}
@@ -547,7 +624,7 @@ export function ShellSettingsPanel({
                     <button
                       type="button"
                       className="btn-primary"
-                      onClick={() => void apply(status.shell)}
+                      onClick={(event) => void apply(status.shell, event.currentTarget)}
                       disabled={busy !== null || !plan || plan.shell !== status.shell}
                     >
                       {busy === `apply-${status.shell}` ? t("shellSetup.applying") : t("shellSetup.apply")}
