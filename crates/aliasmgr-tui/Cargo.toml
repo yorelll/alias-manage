@@ -12,6 +12,6 @@ serde_json.workspace = true
 [dependencies]
 aliasmgr-core = { path = "../aliasmgr-core" }
 crossterm = "0.29"
-ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
 unicode-width = "0.2"
 uuid.workspace = true

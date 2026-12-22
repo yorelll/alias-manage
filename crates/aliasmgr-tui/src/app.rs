@@ -279,6 +279,7 @@ pub enum Modal {
     Message {
         title: String,
         lines: Vec<String>,
+        scroll: u16,
     },
 }
 
@@ -356,6 +357,9 @@ pub struct App {
     pub status: Status,
     /// Recent warning/error statuses, newest last, for the `!`/`m` message view.
     pub status_history: Vec<Status>,
+    /// Renderer-computed scroll bounds for `Modal::Message`.
+    pub message_max_scroll: u16,
+    pub message_page: u16,
     pub theme: Theme,
     /// Shared `runtime.language` mode read at startup / config reload.
     pub lang: Language,
@@ -454,6 +458,8 @@ impl App {
                 text: language.text(Key::Ready).to_string(),
             },
             status_history: Vec::new(),
+            message_max_scroll: 0,
+            message_page: 0,
             theme: Theme::detect(),
             lang: language,
             should_quit: false,
@@ -1179,11 +1185,12 @@ impl App {
         }
     }
 
-    /// True when the current screen routes printable characters (including
-    /// `!` and `m`) into a text field, so status-message shortcuts must not
-    /// steal them.
-    fn text_input_active(&self) -> bool {
-        if self.filter.active {
+    /// True when `!`/`m` must stay with the current context instead of
+    /// opening the status-message view: active text inputs (filter, editor,
+    /// settings, import/export paths, shell setup path), selection mode, and
+    /// modal dialogs (handled before this shortcut anyway).
+    fn status_shortcut_blocked(&self) -> bool {
+        if self.filter.active || self.selection_mode || self.modal.is_some() {
             return true;
         }
         match &self.screen {
@@ -1217,6 +1224,7 @@ impl App {
         self.modal = Some(Modal::Message {
             title: tr!(self.lang, Key::StatusHistoryTitle).to_string(),
             lines,
+            scroll: 0,
         });
         self.dirty = true;
     }
@@ -1252,7 +1260,7 @@ impl App {
         }
         // `!` and `m` open the full status/history view outside text fields;
         // long errors truncated in the footer stay retrievable.
-        if !self.text_input_active()
+        if !self.status_shortcut_blocked()
             && !key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Char('!') | KeyCode::Char('m'))
@@ -2934,12 +2942,31 @@ impl App {
                 }
                 _ => self.modal = Some(Modal::ShellNotice { notices, cursor }),
             },
-            Modal::Message { title, lines } => match key.code {
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
-                    let _ = (title, lines);
+            Modal::Message {
+                title,
+                lines,
+                scroll,
+            } => {
+                let max = self.message_max_scroll;
+                let page = self.message_page.max(1);
+                let next = match key.code {
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => None,
+                    KeyCode::Char('j') | KeyCode::Down => Some(scroll.saturating_add(1).min(max)),
+                    KeyCode::Char('k') | KeyCode::Up => Some(scroll.saturating_sub(1).min(max)),
+                    KeyCode::PageDown => Some(scroll.saturating_add(page).min(max)),
+                    KeyCode::PageUp => Some(scroll.saturating_sub(page).min(max)),
+                    KeyCode::Home | KeyCode::Char('g') => Some(0),
+                    KeyCode::End | KeyCode::Char('G') => Some(max),
+                    _ => Some(scroll.min(max)),
+                };
+                if let Some(scroll) = next {
+                    self.modal = Some(Modal::Message {
+                        title,
+                        lines,
+                        scroll,
+                    });
                 }
-                _ => self.modal = Some(Modal::Message { title, lines }),
-            },
+            }
         }
     }
 
@@ -4079,6 +4106,7 @@ pub fn help_lines_in(language: Language) -> Vec<String> {
         tr!(language, Key::HelpLineNotes3).to_string(),
         tr!(language, Key::HelpLineNotes4).to_string(),
         tr!(language, Key::HelpLineNotes5).to_string(),
+        tr!(language, Key::HelpLineNotes6).to_string(),
         String::new(),
         tr!(language, Key::HelpLineUninstall).to_string(),
         tr!(language, Key::HelpLineUninstall1).to_string(),

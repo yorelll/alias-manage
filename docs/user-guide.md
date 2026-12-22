@@ -316,7 +316,7 @@ aliasmgr tui
 aliasmgr --config-dir /tmp/aliasmgr-demo tui
 ```
 
-需要 stdin/stdout 都是交互式 TTY；管道/CI 会立即报错（退出码 1），不会进入 raw mode。最小可用尺寸 80x24；≥120 列显示列表+详情双栏，80–119 列单栏（`Enter` 打开详情、`Tab` 切换焦点、`Esc` 返回）；更小只接受 `q`/`Ctrl+C` 并显示“终端太小”。
+需要 stdin/stdout 都是交互式 TTY；管道/CI 会立即报错（退出码 1），不会进入 raw mode。最小可用尺寸 80x24；≥120 列显示列表+详情双栏（`Tab` 切换列表/详情焦点）；80–119 列单栏（`Enter` 或 `Tab` 打开详情并聚焦详情，详情中 `Tab`/`Esc` 返回列表）；窗口缩放后按新布局校准焦点；更小只接受 `q`/`Ctrl+C` 并显示“终端太小”。
 
 ### 5.1 浏览与常用键
 
@@ -327,12 +327,14 @@ aliasmgr --config-dir /tmp/aliasmgr-demo tui
 - `v` 批量模式：`Space` 标记/取消、`a` 全选当前可见、`e` 批量启用、`u` 批量禁用、`d` 批量删除（确认框列出数量、各别名 Shell、tombstone 修订与“目标文件不会删除”警告）、`t`/`T` 批量加/去标签（逗号分隔）、`Esc`/`v` 退出；逐项结果/摘要；成功后按受影响 Shell 自动同步一次
 - `R` 手动刷新并检测外部变更；`I` 导入；`X` 导出；`S` 设置；`U` 卸载；`L` 切换语言；`?` 帮助；`q`/`Ctrl+C` 退出
 - 结果屏：同步/批量结果屏 `s` 触发同步或重试失败 Shell；`r` 仅重试失败 Shell（同步结果）；`Esc` 返回
+- 详情焦点：`j/k`、`PgUp/PgDn`、`Home/End`（`g/G`）滚动详情，标题显示 `rows a-b/N`；`Esc`/`Tab` 返回列表（`Esc` 同时清除已应用筛选）
 - 编辑：`Tab`/`Shift+Tab` 切换字段，`Ctrl+S` 保存，`Esc` 取消；固定参数逐行编辑（空格、引号、空字符串、CJK、`{{args}}` 原样保留，不拆分/不求值）；Shell 行显示 `[enabled]`/`[disabled]`/`[not installed]`/loader invalid
-- 文本输入模式中普通字符只用于输入，不触发全局键
+- 窄屏（<100 列）编辑页 Draft checks 将实时校验/冲突与目标类型语义置顶，`PgUp/PgDn` 滚动查看 argv 预览与保存/重载说明；校验或冲突变化时自动回到顶部
+- 文本输入（筛选、重命名、批量标签、导入/导出路径、设置文本、编辑器字段与列表子输入）：普通字符只用于输入，不触发全局键；`Ctrl+W` 删前一词、`Ctrl+U`/`Ctrl+K` 删至行首/行尾、`Ctrl+A`/`Ctrl+E` 或 `Ctrl+Home`/`Ctrl+End` 移行首/行尾、`Ctrl+Left/Right` 按词移动；`Ctrl+S`/`Ctrl+C` 等保留给界面/全局快捷键
 
 ### 5.2 Footer 与显示
 
-底部键栏按逻辑分组（导航 / 编辑操作 / 同步查看 / 配置 / 帮助退出）：快捷键使用主强调色加粗，标签中性色；组间 `│`、组内 `·`；`ALIASMGR_TUI_ASCII=1` 回退为 `|`/`-`；`NO_COLOR`/无颜色终端仍可读。80x24 优先保留高优先级整组，丢弃低优先级配置组，不截断单个键位；状态行保留。删除操作带 `(!)` 标记，不只靠颜色。
+底部键栏按逻辑分组（导航 / 编辑操作 / 同步查看 / 配置 / 消息 / 帮助退出）：快捷键使用主强调色加粗，标签跟随终端默认前景并使用 DIM（浅色/深色主题均可读）；组间 `│`、组内 `·`；`ALIASMGR_TUI_ASCII=1` 回退为 `|`/`-` 并将 `—`/`–` 替换为 `-`；`NO_COLOR` 仅在非空时禁用颜色，无颜色终端仍可读。80x24 优先保留高优先级整组，丢弃低优先级配置组，不截断单个键位，并用 `? help/more` 与 `! msg` 提示更多键位与完整消息；详情焦点时键栏切换为详情滚动/返回键。状态行保留：警告/错误最多占两行（保留 `press s to retry` 等尾部恢复指引），`!` 或 `m` 打开最近警告/错误完整消息（`j/k`、`PgUp/PgDn`、`Home/End`/`g/G` 滚动，`Esc`/`Enter` 关闭）；文本输入、多选模式与弹窗内不抢占 `!`/`m`。删除操作带 `(!)` 标记，不只靠颜色。
 
 四层状态：DB 已写入 / 生成文件已更新 / loader 已安装 / 当前终端是否已加载（无法确认，显示需手动 reload）。预览只读并脱敏环境变量值；不自动 reload。
 
@@ -341,7 +343,7 @@ aliasmgr --config-dir /tmp/aliasmgr-demo tui
 - 首次引导与后续启动检查见第 3.3 节。
 - 导入 `I`：路径输入 → 格式识别（`.toml` 为 TOML，其他 JSON）→ 只读预览 → 冲突策略（Ask/Skip/Overwrite/Rename）→ 确认原子导入 → 刷新；文件在预览后变化会拒绝并要求重新预览；后台执行。
 - 导出 `X`：路径、JSON/TOML、覆盖确认、无敏感环境变量、结果/路径。
-- 设置 `S`：默认 Shell、语言、`allow_relative_paths`、备份/日志保留、`runtime.auto_sync`；配置目录只读并提示 `ALIASMGR_CONFIG_DIR` 重启；保存前重读共享配置并合并编辑字段，原子写。
+- 设置 `S`：默认 Shell、语言、`allow_relative_paths`、备份/日志保留、`runtime.auto_sync`；`Tab`/`Up/Down` 切换字段（`Left/Right`/`Space` 切换值），`PgUp/PgDn`/`Home/End` 滚动并保持选中字段与 `Effects` 说明可达；配置目录只读并提示 `ALIASMGR_CONFIG_DIR` 重启；保存前重读共享配置并合并编辑字段，原子写。
 - Shell 面板（`S` → `shells.enabled` → Enter）：启用/禁用、重新检测、路径覆盖/清除、`i` 安装/修复 loader、`u` 移除 loader（影响确认）。
 - 卸载 `U`：Retain 默认 / Purge 可选；只读影响预览（loader 状态、purge 删除清单、保留的备份/config、目标文件永不删除、警告/阻塞）；Purge 需要第二次显式 `y` 确认；后台执行；完成后结果报告。Purge 后返回浏览会创建新的空 `aliases.db`；从结果屏直接退出则保持已清理状态；若重开 DB 失败会停留结果屏并拒绝写入。
 - 语言：`L` 或设置页切换，立即重绘并写回共享配置；外部修改在 `R`/打开设置/下次启动生效。

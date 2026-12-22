@@ -95,6 +95,14 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         }
         return;
     }
+    // The footer height depends on the Browse focus/layout (list vs detail
+    // key bar), so reconcile the layout against this frame before laying out
+    // header/body/footer. Otherwise a resize leaves a stale footer height for
+    // one frame and can swallow a whole key-bar line.
+    if matches!(app.screen, Screen::Browse) {
+        app.wide_layout = area.width >= 120;
+        app.reconcile_focus(app.wide_layout);
+    }
     let footer_height = footer_line_count(app, area.width as usize) as u16;
     let chunks = Layout::vertical([
         Constraint::Length(2),
@@ -244,6 +252,11 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             editor.scroll = rows.saturating_sub(inner_height) as u16;
             let side_lines = editor_side_lines(editor, language, theme);
             let side_metrics = scroll_metrics(&side_lines, side);
+            let status_key = editor_side_status_key(editor, language);
+            if editor.side_status_key.as_deref() != Some(status_key.as_str()) {
+                editor.side_scroll = 0;
+                editor.side_status_key = Some(status_key);
+            }
             editor.side_height = side_metrics.height;
             editor.side_max_scroll = side_metrics.max_scroll;
             editor.side_scroll = editor.side_scroll.min(side_metrics.max_scroll);
@@ -277,6 +290,25 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         app.detail_metrics = metrics;
         app.detail_height = metrics.height as u16;
         app.detail_scroll = app.detail_scroll.min(metrics.max_scroll);
+    }
+
+    // Message modal scroll bounds are needed by its key handler; compute them
+    // from the same wrapped-line rules used by `render_modal`.
+    if let Some(Modal::Message { lines, scroll, .. }) = app.modal.clone() {
+        let width = area.width.saturating_sub(4).clamp(20, 72).min(area.width);
+        let rendered = lines
+            .iter()
+            .map(|value| Line::from(value.clone()))
+            .collect::<Vec<_>>();
+        let content_rows = wrapped_rows(&rendered, width.saturating_sub(2).max(1) as usize);
+        let height = message_modal_height(&*app, area, content_rows);
+        let inner = height.saturating_sub(2) as usize;
+        let max_scroll = content_rows.saturating_sub(inner).min(u16::MAX as usize) as u16;
+        app.message_max_scroll = max_scroll;
+        app.message_page = inner.max(1) as u16;
+        if let Some(Modal::Message { scroll: stored, .. }) = &mut app.modal {
+            *stored = scroll.min(max_scroll);
+        }
     }
 
     let app = &*app;
@@ -435,38 +467,83 @@ fn header_part(priority: u8, spans: Vec<Span<'static>>) -> HeaderPart {
     }
 }
 
-/// Keeps the tail of `value` within `width` cells, prefixing the ellipsis when
-/// characters are removed. Used for the active search query so the cursor at
-/// the end stays visible in a narrow header.
-fn tail_truncate_display(value: &str, width: usize, ascii: bool) -> String {
-    if text::display_width(value) <= width {
-        return value.to_string();
-    }
-    let marker = text::ellipsis(ascii);
-    let marker_width = text::display_width(marker);
-    if width <= marker_width {
-        return text::take_width(value, width);
-    }
-    let keep = width - marker_width;
-    let chars = value.chars().collect::<Vec<_>>();
-    let mut kept = Vec::new();
+/// Takes up to `width` display cells from the end of `value`.
+fn take_tail_width(value: &str, width: usize) -> String {
     let mut used = 0usize;
-    for character in chars.iter().rev() {
+    let mut kept = Vec::new();
+    for character in value.chars().rev() {
         let character_width = if character.is_control() {
             0
         } else {
-            unicode_width::UnicodeWidthChar::width(*character).unwrap_or(0)
+            unicode_width::UnicodeWidthChar::width(character).unwrap_or(0)
         };
-        if used + character_width > keep {
+        if used + character_width > width {
             break;
         }
         used += character_width;
-        kept.push(*character);
+        kept.push(character);
     }
     kept.reverse();
-    let mut output = marker.to_string();
-    output.extend(kept);
-    output
+    kept.into_iter().collect()
+}
+
+/// Renders `before` + cursor (`_`) + `after` within `budget` cells. When the
+/// full value is too wide the window is centred on the cursor, adding an
+/// ellipsis on each clipped side, so typing at the start/middle/end of a long
+/// query always shows the real cursor position.
+fn search_window(before: &str, after: &str, budget: usize, ascii: bool) -> String {
+    let before = text::one_line(before);
+    let after = text::one_line(after);
+    if budget <= 1 {
+        return "_".to_string();
+    }
+    let left_w = text::display_width(&before);
+    let right_w = text::display_width(&after);
+    if left_w + 1 + right_w <= budget {
+        return format!("{before}_{after}");
+    }
+    let marker = text::ellipsis(ascii);
+    let marker_w = text::display_width(marker).max(1);
+    let avail = budget - 1;
+    let mut left_budget = if left_w == 0 {
+        0
+    } else if right_w == 0 {
+        avail
+    } else {
+        (avail / 2).min(left_w)
+    };
+    let mut right_budget = avail - left_budget;
+    if right_budget > right_w && left_budget < left_w {
+        left_budget = (avail - right_w).min(left_w);
+        right_budget = avail - left_budget;
+    }
+    let left = if left_w <= left_budget {
+        before
+    } else if left_budget == 0 {
+        String::new()
+    } else if left_budget <= marker_w {
+        take_tail_width(&before, left_budget)
+    } else {
+        format!(
+            "{}{}",
+            marker,
+            take_tail_width(&before, left_budget - marker_w)
+        )
+    };
+    let right = if right_w <= right_budget {
+        after
+    } else if right_budget == 0 {
+        String::new()
+    } else if right_budget <= marker_w {
+        text::take_width(&after, right_budget)
+    } else {
+        format!(
+            "{}{}",
+            text::take_width(&after, right_budget - marker_w),
+            marker
+        )
+    };
+    format!("{left}_{right}")
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &App) {
@@ -515,14 +592,11 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             .saturating_sub(sync_width + 5 + 4)
             .max(label_width + 2);
         let query_budget = budget.saturating_sub(label_width + 1);
-        let query = tail_truncate_display(
-            &text::one_line(app.filter.input.value()),
-            query_budget,
-            app.theme.ascii,
-        );
+        let (before, after) = app.filter.input.split_at_cursor();
+        let window = search_window(&before, &after, query_budget, app.theme.ascii);
         parts.push(header_part(
             1,
-            vec![span(format!("{label}{query}_"), app.theme.accent())],
+            vec![span(format!("{label}{window}"), app.theme.accent())],
         ));
     }
     parts.push(header_part(
@@ -532,10 +606,17 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
             app.theme.muted(),
         )],
     ));
+    let summary_filter = if searching {
+        let mut filter = app.filter.clone();
+        filter.input.clear();
+        filter
+    } else {
+        app.filter.clone()
+    };
     parts.push(header_part(
         if searching { 40 } else { 10 },
         vec![span(
-            filter_summary_with_counts_in(language, &app.filter, &app.tag_counts),
+            filter_summary_with_counts_in(language, &summary_filter, &app.tag_counts),
             app.theme.muted(),
         )],
     ));
@@ -1144,74 +1225,26 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
     lines
 }
 
-/// Approximates the wrapped row count of a list of styled lines at `width`.
-/// Ratatui's exact line-count API is unstable, so count words and break
-/// over-long tokens the way `Wrap { trim: false }` does. Overestimating only
-/// scrolls a little further; it can never leave the selected field invisible.
+/// Wrapped row count using ratatui's own `Paragraph::line_count` (WordWrapper
+/// with grapheme and UnicodeWidthStr rules), so scroll bounds match what
+/// actually renders for grapheme clusters (ZWJ emoji), NBSP, indentation and
+/// long tokens. All wrapped panes use `Wrap { trim: false }`.
 fn wrapped_rows(lines: &[Line<'static>], width: usize) -> usize {
     if width == 0 {
         return lines.len().max(1);
     }
-    lines
-        .iter()
-        .map(|line| {
-            let text = line
-                .spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>();
-            wrapped_text_rows(&text, width)
-        })
-        .sum::<usize>()
+    let text = Text::from(lines.to_vec());
+    Paragraph::new(text)
+        .wrap(Wrap { trim: false })
+        .line_count(width.min(u16::MAX as usize) as u16)
 }
 
 fn wrapped_text_rows(text: &str, width: usize) -> usize {
     if width == 0 {
         return 1;
     }
-    // Tokenise into whitespace and non-whitespace runs so leading indentation
-    // and repeated spaces consume their real cells (the earlier per-word
-    // heuristic over-counted every indented Help line by one or more rows).
-    let mut rows = 1usize;
-    let mut used = 0usize;
-    let chars = text.chars().collect::<Vec<_>>();
-    let mut index = 0usize;
-    while index < chars.len() {
-        let whitespace = chars[index].is_whitespace();
-        let mut token_width = 0usize;
-        while index < chars.len() && chars[index].is_whitespace() == whitespace {
-            let character = chars[index];
-            if !character.is_control() {
-                token_width += unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
-            }
-            index += 1;
-        }
-        if used + token_width <= width {
-            used += token_width;
-            continue;
-        }
-        if whitespace {
-            // A whitespace run that does not fit wraps onto the next row.
-            rows += 1;
-            let mut remaining = token_width;
-            while remaining > width {
-                rows += 1;
-                remaining -= width;
-            }
-            used = remaining;
-            continue;
-        }
-        if used > 0 {
-            rows += 1;
-        }
-        let mut remaining = token_width;
-        while remaining > width {
-            rows += 1;
-            remaining -= width;
-        }
-        used = remaining;
-    }
-    rows
+    let line = Line::from(text.to_string());
+    wrapped_rows(std::slice::from_ref(&line), width).max(1)
 }
 
 fn editor_panes(area: Rect) -> (Rect, Rect) {
@@ -1596,6 +1629,14 @@ fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<
         theme.muted(),
     )]));
     (lines, selected_line)
+}
+
+fn editor_side_status_key(editor: &Editor, language: Language) -> String {
+    let validation = match editor.validate_now_in(language) {
+        Ok(_) => "ok".to_string(),
+        Err(error) => format!("err:{:?}:{}", error.field, error.message),
+    };
+    format!("{validation}|{:?}", editor.conflict_revision)
 }
 
 fn editor_side_lines(editor: &Editor, language: Language, theme: Theme) -> Vec<Line<'static>> {
@@ -2602,7 +2643,12 @@ fn footer_groups(app: &App) -> Vec<Group> {
             )],
             Modal::Message { .. } => vec![key_group(
                 100,
-                vec![hint(language, "Enter/Esc", Key::KeyCloseModal)],
+                vec![
+                    hint(language, "j/k", Key::KeyScroll),
+                    hint(language, "PgUp/PgDn", Key::KeyPage),
+                    hint(language, "Home/End", Key::KeyEnds),
+                    hint(language, "Esc/Enter", Key::KeyCloseModal),
+                ],
             )],
         };
     }
@@ -2657,6 +2703,7 @@ fn footer_groups(app: &App) -> Vec<Group> {
                     ],
                 ),
                 key_group(95, vec![hint(language, "Esc/Tab", Key::KeyBack)]),
+                key_group(80, vec![hint(language, "!", Key::KeyMessages)]),
                 key_group(
                     99,
                     vec![
@@ -2705,6 +2752,7 @@ fn footer_groups(app: &App) -> Vec<Group> {
                     hint(language, "v", Key::KeySelectMode),
                 ],
             ),
+            key_group(80, vec![hint(language, "!", Key::KeyMessages)]),
             key_group(
                 99,
                 vec![
@@ -2937,6 +2985,18 @@ fn footer_groups(app: &App) -> Vec<Group> {
     }
 }
 
+/// Height for the scrollable status-message modal: wrapped content plus the
+/// block border, capped so the global footer (key bar + status, including a
+/// two-line error) stays visible below the centred popup.
+fn message_modal_height(app: &App, area: Rect, content_rows: usize) -> u16 {
+    let footer_height = footer_line_count(app, area.width as usize) as u16;
+    let max_height = area
+        .height
+        .saturating_sub(footer_height.saturating_mul(2))
+        .max(4);
+    (content_rows as u16 + 2).min(max_height).min(area.height)
+}
+
 fn render_modal(frame: &mut Frame, area: Rect, app: &App) {
     let Some(modal) = &app.modal else {
         return;
@@ -2944,13 +3004,25 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &App) {
     let (title, lines) = modal_lines(modal, app, area);
     let width = area.width.saturating_sub(4).clamp(20, 72).min(area.width);
     // The status message view must show the full wrapped error text, so its
-    // height follows wrapped rows rather than source line count.
+    // height follows wrapped rows rather than source line count. It also
+    // leaves the footer (scroll/close hints) uncovered by staying above it.
     let content_rows = if matches!(modal, Modal::Message { .. }) {
         wrapped_rows(&lines, width.saturating_sub(2).max(1) as usize)
     } else {
         lines.len()
     };
-    let height = (content_rows as u16 + 2).min(area.height);
+    let height = if matches!(modal, Modal::Message { .. }) {
+        message_modal_height(app, area, content_rows)
+    } else {
+        (content_rows as u16 + 2).min(area.height)
+    };
+    let scroll = match modal {
+        Modal::Message { scroll, .. } => {
+            let inner = height.saturating_sub(2) as usize;
+            (*scroll).min(content_rows.saturating_sub(inner).min(u16::MAX as usize) as u16)
+        }
+        _ => 0,
+    };
     let x = area.x + area.width.saturating_sub(width) / 2;
     let y = area.y + area.height.saturating_sub(height) / 2;
     let popup = Rect::new(x, y, width, height);
@@ -2958,7 +3030,8 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .block(block(&format!("[modal] {title}"), app.theme))
-            .wrap(Wrap { trim: false }),
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
         popup,
     );
 }
@@ -3541,7 +3614,7 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                 lines,
             )
         }
-        Modal::Message { title, lines } => (
+        Modal::Message { title, lines, .. } => (
             title.clone(),
             lines
                 .iter()
@@ -5205,7 +5278,7 @@ mod tests {
         seed(&app, "gs", "tool");
         app.reload();
         let groups = footer_groups(&app);
-        assert_eq!(groups.len(), 5);
+        assert_eq!(groups.len(), 6);
         let keys = |group: &Group| -> Vec<String> {
             group
                 .hints
@@ -5221,7 +5294,8 @@ mod tests {
             keys(&groups[3]),
             vec!["D", "I", "X", "S", "U", "L", "R", "v"]
         );
-        assert_eq!(keys(&groups[4]), vec!["?", "q"]);
+        assert_eq!(keys(&groups[4]), vec!["!"]);
+        assert_eq!(keys(&groups[5]), vec!["?", "q"]);
 
         // 120 columns keeps every group; labels use `·` inside a group and
         // `│` only between groups (never between every command).
@@ -5245,7 +5319,8 @@ mod tests {
             "S settings",
             "U uninstall",
             "R refresh",
-            "? help",
+            "? help/more",
+            "! msg",
             "L lang",
             "q quit",
         ] {
@@ -5278,7 +5353,8 @@ mod tests {
             "d delete (!)",
             "s sync",
             "p preview",
-            "? help / more",
+            "? help/more",
+            "! msg",
             "q quit",
         ] {
             assert!(
@@ -5305,8 +5381,9 @@ mod tests {
         for token in [
             "I: type a path",
             "X: type a path",
-            "S: Tab field",
+            "S: Tab/Up/Down field",
             "Doctor:",
+            "! or m opens full recent warning/error messages",
         ] {
             assert!(help.contains(token), "help lost {token}: {help}");
         }
@@ -5336,7 +5413,8 @@ mod tests {
             keys(&zh_groups[3]),
             vec!["D", "I", "X", "S", "U", "L", "R", "v"]
         );
-        assert_eq!(keys(&zh_groups[4]), vec!["?", "q"]);
+        assert_eq!(keys(&zh_groups[4]), vec!["!"]);
+        assert_eq!(keys(&zh_groups[5]), vec!["?", "q"]);
         let zh_narrow = keybar::render_groups(Theme::mono(), &zh_groups, 80, 2);
         assert!(zh_narrow.len() <= 2, "{:?}", keybar::plain_text(&zh_narrow));
         let zh_text = keybar::plain_text(&zh_narrow).join("\n");
@@ -5351,7 +5429,8 @@ mod tests {
             "d 删除 (!)",
             "s 同步",
             "p 预览",
-            "? 帮助 / 更多",
+            "? 帮助/更多",
+            "! 消息",
             "q 退出",
         ] {
             assert!(
@@ -7998,7 +8077,8 @@ mod tests {
         app.reload();
         let list = render_string(&mut app, 80, 24);
         assert!(list.contains("Up/Down move"), "{list}");
-        assert!(list.contains("? help / more"), "{list}");
+        assert!(list.contains("? help/more"), "{list}");
+        assert!(list.contains("! msg"), "{list}");
         assert!(list.contains("d delete (!)"), "{list}");
 
         press(&mut app, crossterm::event::KeyCode::Tab);
@@ -8007,7 +8087,8 @@ mod tests {
         assert!(detail.contains("PgUp/PgDn page"), "{detail}");
         assert!(detail.contains("Home/End ends"), "{detail}");
         assert!(detail.contains("Esc/Tab back"), "{detail}");
-        assert!(detail.contains("? help / more"), "{detail}");
+        assert!(detail.contains("? help/more"), "{detail}");
+        assert!(detail.contains("! msg"), "{detail}");
         assert!(detail.contains("q quit"), "{detail}");
         assert!(!detail.contains("Up/Down move"), "{detail}");
         assert!(!detail.contains("n new"), "{detail}");
@@ -8163,6 +8244,11 @@ mod tests {
         assert_eq!(app.filter.input.cursor(), 3);
         app.handle_key(ctrl(crossterm::event::KeyCode::Char('u')));
         assert_eq!(app.filter.input.value(), "");
+        type_text(&mut app, "ab 中文 cd");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Home));
+        assert_eq!(app.filter.input.cursor(), 0);
+        app.handle_key(ctrl(crossterm::event::KeyCode::End));
+        assert_eq!(app.filter.input.cursor(), 8);
         press(&mut app, crossterm::event::KeyCode::Esc);
 
         // Ctrl+S/C in the filter are not swallowed as edits or globals.
@@ -8261,6 +8347,427 @@ mod tests {
             assert_eq!(state.input.value(), "");
         }
         press(&mut app, crossterm::event::KeyCode::Esc);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wrapped_rows_matches_ratatui_paragraph_line_count_for_graphemes_and_whitespace() {
+        let family = "👨‍👩‍👧‍👦";
+        let samples = [
+            format!("Description: {}", family.repeat(100)),
+            family.repeat(20),
+            "     x".to_string(),
+            "x     ".to_string(),
+            "a\u{00A0}\u{00A0}b".to_string(),
+            "x".repeat(200),
+            "中文 中文 中文".to_string(),
+            "one two three four".to_string(),
+            String::new(),
+        ];
+        for sample in samples {
+            for width in [4usize, 6, 10, 20, 78] {
+                let line = Line::from(sample.clone());
+                let expected = Paragraph::new(Text::from(vec![line.clone()]))
+                    .wrap(Wrap { trim: false })
+                    .line_count(width as u16);
+                assert_eq!(
+                    super::wrapped_rows(std::slice::from_ref(&line), width),
+                    expected,
+                    "wrapped_rows sample {sample:?} width {width}"
+                );
+                assert_eq!(
+                    super::wrapped_text_rows(&sample, width),
+                    expected.max(1),
+                    "wrapped_text_rows sample {sample:?} width {width}"
+                );
+            }
+        }
+        // Grapheme clusters count once (the old char/word estimate pushed 20
+        // family emoji far past one row), matching ratatui's WordWrapper.
+        assert_eq!(wrapped_text_rows(&family.repeat(20), 78), 1);
+        assert!(
+            wrapped_text_rows(&format!("Description: {}", family.repeat(100)), 78) <= 4,
+            "ZWJ emoji must not be counted per scalar"
+        );
+        assert_eq!(wrapped_rows(&[], 10), 0);
+    }
+
+    #[test]
+    fn message_modal_scrolls_recent_history_and_huge_errors() {
+        let (root, mut app) = test_app("a7-modal-scroll");
+        seed(&app, "gs", "tool");
+        app.reload();
+        for index in 0..8 {
+            let text = format!(
+                "error-{index} START-{index} {} END-{index}",
+                "detail ".repeat(25 + index * 2)
+            );
+            app.set_status(StatusKind::Error, text);
+        }
+        press(&mut app, crossterm::event::KeyCode::Char('!'));
+        let modal_scroll = |app: &App| match &app.modal {
+            Some(Modal::Message { scroll, .. }) => *scroll,
+            _ => panic!("message modal"),
+        };
+        let first = render_string(&mut app, 80, 24);
+        let first_norm = normalized_screen(&first);
+        assert!(first.contains("Messages"), "{first}");
+        assert!(first_norm.contains("END-7"), "{first}");
+        assert!(first.contains("j/k scroll"), "{first}");
+        assert!(first.contains("PgUp/PgDn page"), "{first}");
+        assert!(first.contains("Home/End ends"), "{first}");
+        assert!(first.contains("Esc/Enter close"), "{first}");
+        let (max, page) = (app.message_max_scroll, app.message_page);
+        assert!(
+            max > 0,
+            "history must overflow 80x24: max {max} page {page}"
+        );
+
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        assert_eq!(modal_scroll(&app), page.min(max));
+        press(&mut app, crossterm::event::KeyCode::End);
+        let end = render_string(&mut app, 80, 24);
+        assert_eq!(modal_scroll(&app), max);
+        let end_norm = normalized_screen(&end);
+        assert!(
+            end_norm.contains("error-0") || end_norm.contains("END-0"),
+            "oldest history reachable at End: {end}"
+        );
+        assert!(end.contains("Esc/Enter close"), "{end}");
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        assert_eq!(modal_scroll(&app), max);
+        press(&mut app, crossterm::event::KeyCode::Home);
+        assert_eq!(modal_scroll(&app), 0);
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert!(app.modal.is_none());
+
+        // A single error longer than the popup scrolls to its tail.
+        app.status_history.clear();
+        let huge = format!("HUGE-START {} HUGE-END", "body ".repeat(400));
+        app.set_status(StatusKind::Error, huge);
+        press(&mut app, crossterm::event::KeyCode::Char('!'));
+        let _ = render_string(&mut app, 80, 24);
+        let max = app.message_max_scroll;
+        assert!(max > 0, "huge message must scroll: {max}");
+        let top = render_string(&mut app, 80, 24);
+        let top_norm = normalized_screen(&top);
+        assert!(top_norm.contains("HUGE-START"), "{top}");
+        assert!(!top_norm.contains("HUGE-END"), "{top}");
+        press(&mut app, crossterm::event::KeyCode::End);
+        let bottom = render_string(&mut app, 80, 24);
+        assert!(modal_scroll(&app) == max);
+        let bottom_norm = normalized_screen(&bottom);
+        assert!(bottom_norm.contains("HUGE-END"), "{bottom}");
+        assert!(bottom.contains("Esc/Enter close"), "{bottom}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn editor_side_scroll_reveals_new_validation_error_and_conflict() {
+        let (root, mut app) = test_app("a4-side-status");
+        let _alias = seed(&app, "gs", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        let _ = render_string(&mut app, 80, 24);
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        let _ = render_string(&mut app, 80, 24);
+        let side_scroll = |app: &App| match &app.screen {
+            Screen::Editor(editor) => editor.side_scroll,
+            _ => panic!("editor"),
+        };
+        assert!(side_scroll(&app) > 0);
+
+        // Changing the draft into an invalid name must reveal the validation
+        // error at the top of Draft checks even while scrolled to argv preview.
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('a'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
+        type_text(&mut app, "bad name");
+        let rendered = render_string(&mut app, 80, 24);
+        let norm = normalized_screen(&rendered);
+        assert_eq!(
+            side_scroll(&app),
+            0,
+            "new validation error must re-reveal Draft checks: {rendered}"
+        );
+        assert!(norm.contains("! Name:"), "{rendered}");
+        assert!(
+            !norm.contains("[ok] core validate_alias accepts"),
+            "{rendered}"
+        );
+
+        // Plain scrolling after the error keeps the user's position.
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        let _ = render_string(&mut app, 80, 24);
+        let scrolled = side_scroll(&app);
+        assert!(scrolled > 0);
+        let again = render_string(&mut app, 80, 24);
+        assert_eq!(side_scroll(&app), scrolled, "{again}");
+
+        // A newly-appearing conflict notice also re-reveals the top.
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.conflict_revision = Some(4);
+        }
+        let with_conflict = render_string(&mut app, 80, 24);
+        assert_eq!(side_scroll(&app), 0, "{with_conflict}");
+        let norm = normalized_screen(&with_conflict);
+        assert!(
+            norm.contains("conflict: stored revision is now 4"),
+            "{with_conflict}"
+        );
+        assert!(norm.contains("! Name:"), "{with_conflict}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wide_detail_resize_to_narrow_reconciles_focus_before_footer_height() {
+        let (root, mut app) = test_app("a1-resize-footer");
+        seed(&app, "alpha", "tool");
+        seed(&app, "beta", "tool");
+        app.reload();
+        let _ = render_string(&mut app, 120, 40);
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        assert_eq!(app.focus, Focus::Detail);
+        let _ = render_string(&mut app, 120, 40);
+        app.on_resize();
+        let resized = render_string(&mut app, 100, 30);
+        assert!(!app.wide_layout);
+        assert_eq!(app.focus, Focus::List);
+        assert_eq!(resized.lines().count(), 30);
+        assert!(resized.contains("Aliases (2)"), "{resized}");
+        for token in [
+            "Up/Down move",
+            "Space on/off",
+            "s sync",
+            "? help/more",
+            "! msg",
+            "q quit",
+        ] {
+            assert!(
+                resized.contains(token),
+                "missing {token} on first frame after resize:\n{resized}"
+            );
+        }
+        assert!(resized.contains("Ready. Press ? for help."), "{resized}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn header_search_window_follows_cursor_for_long_and_wide_queries() {
+        let (root, mut app) = test_app("a5-search-window");
+        seed(&app, "alpha", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('/'));
+        type_text(&mut app, &format!("{}TAIL", "q".repeat(90)));
+        let end = render_string(&mut app, 80, 24);
+        let line = end.lines().nth(1).unwrap_or("");
+        assert!(text::display_width(line) <= 80, "{line}");
+        assert!(normalized_screen(line).contains("TAIL_"), "{line}");
+
+        // Ctrl+A moves the real cursor to the start; typing must show HEAD_
+        // at the cursor and keep the tail off-screen.
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('a'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
+        type_text(&mut app, "HEAD");
+        let start = render_string(&mut app, 80, 24);
+        let line = start.lines().nth(1).unwrap_or("");
+        assert!(normalized_screen(line).contains("HEAD_"), "{line}");
+        assert!(!line.contains("TAIL_"), "{line}");
+        assert!(line.contains('…'), "{line}");
+        assert!(text::display_width(line) <= 80, "{line}");
+
+        // Cursor in the middle: ellipses on both sides, cursor char at the
+        // real cursor position.
+        app.filter.input = crate::input::TextInput::new(format!(
+            "START{}CURSOR{}END",
+            "x".repeat(80),
+            "y".repeat(80)
+        ));
+        for _ in 0..83 {
+            app.filter.input.left();
+        }
+        let mid = render_string(&mut app, 80, 24);
+        let line = mid.lines().nth(1).unwrap_or("");
+        assert!(line.contains("CURSOR_"), "{line}");
+        assert!(!line.contains("START"), "{line}");
+        assert!(
+            !line.contains("END\n") && !line.contains("END  |"),
+            "{line}"
+        );
+        assert!(line.matches('…').count() >= 2, "{line}");
+        assert!(text::display_width(line) <= 80, "{line}");
+
+        // Wide characters stay on grapheme boundaries and keep the width.
+        app.filter.input =
+            crate::input::TextInput::new(format!("{}光标{}", "宽".repeat(50), "文".repeat(50)));
+        for _ in 0..50 {
+            app.filter.input.left();
+        }
+        let wide = render_string(&mut app, 80, 24);
+        let line = wide.lines().nth(1).unwrap_or("");
+        assert!(line.contains("光标_"), "{line}");
+        assert!(text::display_width(line) <= 80, "{line}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn help_and_footer_document_message_history_and_scroll_keys_in_both_languages() {
+        let en = crate::app::help_lines_in(crate::i18n::Language::En).join("\n");
+        for token in [
+            "detail focus: Esc/Tab back",
+            "j/k PgUp/PgDn Home/End (g/G) scroll",
+            "Draft checks: validation/conflicts first",
+            "! or m opens full recent warning/error messages",
+            "S: Tab/Up/Down field",
+            "PgUp/PgDn/Home/End scroll",
+            "Import preview/results scroll: j/k PgUp/PgDn Home/End/g/G",
+            "Sync results: j/k PgUp/PgDn Home/End/g/G scroll",
+            "Ctrl+Home/End",
+        ] {
+            assert!(en.contains(token), "missing en help `{token}`:\n{en}");
+        }
+        let zh = crate::app::help_lines_in(crate::i18n::Language::Zh).join("\n");
+        for token in [
+            "详情焦点：Esc/Tab 返回",
+            "草稿检查：校验/冲突置顶",
+            "! 或 m 打开最近警告/错误的完整消息",
+            "PgUp/PgDn/Home/End 滚动",
+            "Ctrl+Home/End",
+        ] {
+            assert!(zh.contains(token), "missing zh help `{token}`:\n{zh}");
+        }
+
+        let (root, mut app) = test_app("a7-help-footer");
+        seed(&app, "gs", "tool");
+        app.reload();
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("! msg"), "{rendered}");
+        assert!(rendered.contains("? help/more"), "{rendered}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (zh_root, mut zh_app) = test_app_zh("a7-help-footer-zh");
+        seed(&zh_app, "gs", "tool");
+        zh_app.reload();
+        let zh_rendered = render_string(&mut zh_app, 80, 24);
+        assert!(zh_rendered.contains("! 消息"), "{zh_rendered}");
+        assert!(zh_rendered.contains("? 帮助/更多"), "{zh_rendered}");
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn status_message_shortcuts_are_not_stolen_by_inputs_modals_or_selection() {
+        let (root, mut app) = test_app("a7-shortcut-guard");
+        seed(&app, "alpha", "tool");
+        seed(&app, "beta", "tool");
+        app.reload();
+
+        // Filter input.
+        press(&mut app, crossterm::event::KeyCode::Char('/'));
+        type_text(&mut app, "!m");
+        assert!(app.modal.is_none());
+        assert_eq!(app.filter.input.value(), "!m");
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Selection mode does not hijack !/m into a modal.
+        press(&mut app, crossterm::event::KeyCode::Char('v'));
+        press(&mut app, crossterm::event::KeyCode::Char('!'));
+        press(&mut app, crossterm::event::KeyCode::Char('m'));
+        assert!(app.selection_mode);
+        assert!(app.modal.is_none());
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Rename modal keeps !/m as text.
+        press(&mut app, crossterm::event::KeyCode::Char('r'));
+        type_text(&mut app, "!m");
+        match &app.modal {
+            Some(Modal::Rename { input, .. }) => assert!(input.value().ends_with("!m")),
+            other => panic!("expected rename modal, got {other:?}"),
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Bulk tag modal keeps !/m as text.
+        press(&mut app, crossterm::event::KeyCode::Char('v'));
+        press(&mut app, crossterm::event::KeyCode::Char(' '));
+        press(&mut app, crossterm::event::KeyCode::Char('t'));
+        type_text(&mut app, "!m");
+        match &app.modal {
+            Some(Modal::BulkTag { input, .. }) => assert_eq!(input.value(), "!m"),
+            other => panic!("expected bulk tag modal, got {other:?}"),
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Import and export path inputs.
+        press(&mut app, crossterm::event::KeyCode::Char('I'));
+        type_text(&mut app, "!m");
+        match &app.screen {
+            Screen::Import(state) => assert_eq!(state.path_input.value(), "!m"),
+            _ => panic!("import screen"),
+        }
+        assert!(app.modal.is_none());
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Char('X'));
+        type_text(&mut app, "!m");
+        match &app.screen {
+            Screen::Export(state) => assert_eq!(state.path_input.value(), "!m"),
+            _ => panic!("export screen"),
+        }
+        assert!(app.modal.is_none());
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Settings text field.
+        press(&mut app, crossterm::event::KeyCode::Char('S'));
+        if let Screen::Settings(state) = &mut app.screen {
+            state.set_field(SettingsField::RcKeep);
+        }
+        type_text(&mut app, "!m");
+        match &app.screen {
+            Screen::Settings(state) => {
+                assert!(state.input.value().ends_with("!m"));
+                assert!(state.draft.rc_keep.ends_with("!m"));
+            }
+            _ => panic!("settings screen"),
+        }
+        assert!(app.modal.is_none());
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Char('y'));
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // Shell setup path input.
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::Settings,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(vec![aliasmgr_core::detection::ShellInstallation {
+            kind: ShellKind::Bash,
+            executable: None,
+            detected: false,
+            source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+            version: None,
+            wsl: false,
+        }]);
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        type_text(&mut app, "!m");
+        assert!(app.modal.is_none());
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(
+            normalized_screen(&rendered).contains("!m"),
+            "path input must receive ! and m: {rendered}"
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

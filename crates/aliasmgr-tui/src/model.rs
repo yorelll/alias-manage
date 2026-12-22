@@ -484,6 +484,9 @@ pub struct Editor {
     pub side_scroll: u16,
     pub side_height: usize,
     pub side_max_scroll: u16,
+    /// Last rendered validation/conflict status; a change re-reveals the top
+    /// of Draft checks while a plain scroll keeps the user's position.
+    pub side_status_key: Option<String>,
     /// Set when a save was refused because the stored revision moved on.
     pub conflict_revision: Option<i64>,
 }
@@ -517,6 +520,7 @@ impl Editor {
             side_scroll: 0,
             side_height: 0,
             side_max_scroll: 0,
+            side_status_key: None,
             conflict_revision: None,
         }
     }

@@ -210,6 +210,14 @@ impl TextInput {
                     self.word_right();
                     return false;
                 }
+                KeyCode::Home => {
+                    self.home();
+                    return false;
+                }
+                KeyCode::End => {
+                    self.end();
+                    return false;
+                }
                 _ => return false,
             }
         }
@@ -394,6 +402,21 @@ mod tests {
         assert_eq!(input.cursor(), 8);
         assert!(!input.handle_key(ctrl(KeyCode::Right)));
         assert_eq!(input.cursor(), 13);
+    }
+
+    #[test]
+    fn ctrl_home_and_end_move_to_line_edges() {
+        let mut input = TextInput::new("ab 中文 cd");
+        input.home();
+        input.right();
+        input.right();
+        assert_eq!(input.cursor(), 2);
+        assert!(!input.handle_key(ctrl(KeyCode::End)));
+        assert_eq!(input.cursor(), 8);
+        assert!(!input.handle_key(ctrl(KeyCode::Home)));
+        assert_eq!(input.cursor(), 0);
+        assert!(!input.handle_key(ctrl(KeyCode::End)));
+        assert_eq!(input.cursor(), 8);
     }
 
     #[test]
