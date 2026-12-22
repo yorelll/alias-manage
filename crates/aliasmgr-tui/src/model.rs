@@ -841,6 +841,21 @@ impl Editor {
         self.draft.restriction_mode = modes[next];
     }
 
+    /// Inserts sanitized pasted text into the active text field or list
+    /// sub-editor. Returns true when text was inserted.
+    pub fn handle_paste(&mut self, text: &str) -> bool {
+        if let Some(input) = self.list_input.as_mut() {
+            input.insert_str(text);
+            return true;
+        }
+        if self.field.is_text() {
+            self.input.insert_str(text);
+            self.commit_text();
+            return true;
+        }
+        false
+    }
+
     /// Handles a key while the editor is the active screen. Text fields consume
     /// every printable character, so `s`, `q`, `d`, `/` never reach globals.
     pub fn handle_key(&mut self, key: KeyEvent) -> EditorOutcome {

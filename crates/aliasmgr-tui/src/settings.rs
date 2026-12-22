@@ -504,6 +504,17 @@ impl SettingsState {
         Ok(())
     }
 
+    /// Inserts sanitized pasted text into the active text field.
+    pub fn handle_paste(&mut self, text: &str) -> bool {
+        if self.field.is_text() {
+            self.input.insert_str(text);
+            self.commit_input();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> SettingsOutcome {
         if !is_actionable(&key) {
             return SettingsOutcome::None;

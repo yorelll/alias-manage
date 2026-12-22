@@ -79,6 +79,7 @@ fn event_loop(
         if event::poll(Duration::from_millis(250))? {
             match event::read()? {
                 Event::Key(key) => app.handle_key(key),
+                Event::Paste(text) => app.handle_paste(text),
                 Event::Resize(_, _) => app.on_resize(),
                 _ => {}
             }

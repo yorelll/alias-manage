@@ -44,6 +44,12 @@ impl TextInput {
     }
 
     pub fn insert_char(&mut self, character: char) {
+        // Defense in depth: a terminal or a caller must never smuggle a
+        // newline/tab/escape into a single-line field. Pasted text is
+        // sanitized before it reaches this point as well.
+        if character.is_control() {
+            return;
+        }
         let byte = self.byte_index(self.cursor);
         self.value.insert(byte, character);
         self.cursor += 1;
@@ -51,6 +57,9 @@ impl TextInput {
 
     pub fn insert_str(&mut self, text: &str) {
         for character in text.chars() {
+            if character.is_control() {
+                continue;
+            }
             self.insert_char(character);
         }
     }
@@ -222,7 +231,19 @@ impl TextInput {
             }
         }
         match key.code {
-            KeyCode::Char(character) if !ctrl && !alt => {
+            // AltGr on Windows is reported as Ctrl+Alt. Allow printable
+            // Ctrl+Alt characters so `[]{}@\~` and localized letters remain
+            // typable, while explicit shortcuts (Ctrl+S/C) stay with callers.
+            KeyCode::Char(character)
+                if (!ctrl && !alt)
+                    || (ctrl
+                        && alt
+                        && !character.is_control()
+                        && !is_ctrl_alt_shortcut(character)) =>
+            {
+                if character.is_control() {
+                    return false;
+                }
                 self.insert_char(character);
                 true
             }
@@ -252,6 +273,24 @@ impl TextInput {
             }
             _ => false,
         }
+    }
+}
+
+/// Ctrl+Alt+<key> combinations that remain global shortcuts even on layouts
+/// where Ctrl+Alt is AltGr: save (Ctrl+S) and quit/interrupt (Ctrl+C).
+fn is_ctrl_alt_shortcut(character: char) -> bool {
+    matches!(character, 's' | 'S' | 'c' | 'C')
+}
+
+impl From<String> for TextInput {
+    fn from(value: String) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<&str> for TextInput {
+    fn from(value: &str) -> Self {
+        Self::new(value)
     }
 }
 
@@ -436,6 +475,52 @@ mod tests {
                 "Ctrl+{code:?} must not be consumed"
             );
         }
+        assert_eq!(input, before);
+    }
+    #[test]
+    fn control_characters_are_rejected_defensively() {
+        let mut input = TextInput::new("ab");
+        for character in ['\n', '\r', '\t', '\u{1b}', '\u{7}'] {
+            assert!(
+                !input.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE)),
+                "control character {character:?} must be rejected"
+            );
+        }
+        input.insert_char('\n');
+        input.insert_str("c\rd\te");
+        assert_eq!(input.value(), "abcde");
+    }
+
+    #[test]
+    fn altgr_ctrl_alt_printable_input_inserts_while_shortcuts_stay_global() {
+        let altgr = |character: char| {
+            KeyEvent::new(
+                KeyCode::Char(character),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            )
+        };
+        let mut input = TextInput::new("");
+        for character in ['[', ']', '{', '}', '@', '\\', '~', '€', '中'] {
+            assert!(
+                input.handle_key(altgr(character)),
+                "AltGr character {character:?} must insert"
+            );
+        }
+        assert_eq!(input.value(), "[]{}@\\~€中");
+
+        // Explicit Ctrl+S / Ctrl+C (and Ctrl+Alt+S/C) remain global shortcuts.
+        let before = input.clone();
+        for character in ['s', 'S', 'c', 'C'] {
+            assert!(
+                !input.handle_key(altgr(character)),
+                "Ctrl+Alt+{character} must stay available to callers"
+            );
+        }
+        assert_eq!(input, before);
+        // Ctrl+Alt control characters and plain Alt/Ctrl letters are rejected.
+        assert!(!input.handle_key(altgr('\r')));
+        assert!(!input.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)));
+        assert!(!input.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)));
         assert_eq!(input, before);
     }
 }

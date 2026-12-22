@@ -7,6 +7,7 @@
 
 use crate::{
     i18n::{Key, Language},
+    input::TextInput,
     keybar::{self, Group, Hint},
     terminal::{self, TerminalSession},
     theme::Theme,
@@ -27,7 +28,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::Style,
-    text::{Line, Span},
+    text::{Line, Span, Text},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
@@ -73,8 +74,8 @@ enum Mode {
     List,
     PathInput {
         kind: ShellKind,
-        executable: String,
-        profile: String,
+        executable: TextInput,
+        profile: TextInput,
         focus: PathFocus,
     },
     Confirm {
@@ -132,6 +133,28 @@ impl SetupApp {
     /// shortcuts (used to avoid stealing `!`/`m` for the status message view).
     pub(crate) fn accepts_text_input(&self) -> bool {
         matches!(self.mode, Mode::PathInput { .. })
+    }
+
+    /// Routes a paste event into the focused path field. Newlines/tabs are
+    /// collapsed to spaces; pasted text never acts as Enter or a shortcut.
+    pub(crate) fn handle_paste(&mut self, text: &str) -> bool {
+        let sanitized = crate::text::one_line(text);
+        if let Mode::PathInput {
+            executable,
+            profile,
+            focus,
+            ..
+        } = &mut self.mode
+        {
+            match focus {
+                PathFocus::Executable => executable.insert_str(&sanitized),
+                PathFocus::Profile => profile.insert_str(&sanitized),
+            }
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// Builds the shared setup state and starts detection in the background.
@@ -287,6 +310,24 @@ impl SetupApp {
         self.rows = rows;
         self.rebuild_plans();
         self.dirty = true;
+    }
+
+    /// Test hook: current path-input field values and focus (profile when true).
+    #[cfg(test)]
+    pub(crate) fn path_input_values_for_test(&self) -> Option<(String, String, bool)> {
+        match &self.mode {
+            Mode::PathInput {
+                executable,
+                profile,
+                focus,
+                ..
+            } => Some((
+                executable.value().to_string(),
+                profile.value().to_string(),
+                *focus == PathFocus::Profile,
+            )),
+            _ => None,
+        }
     }
 
     /// Test hook: force the confirmation mode to check mode-specific footers.
@@ -539,8 +580,8 @@ impl SetupApp {
             .unwrap_or_default();
         self.mode = Mode::PathInput {
             kind,
-            executable,
-            profile,
+            executable: TextInput::new(executable),
+            profile: TextInput::new(profile),
             focus: PathFocus::Executable,
         };
         self.status = if is_wsl {
@@ -673,7 +714,8 @@ impl SetupApp {
         else {
             return;
         };
-        let executable_path = aliasmgr_core::config::expand_home_path(Path::new(executable.trim()));
+        let executable_path =
+            aliasmgr_core::config::expand_home_path(Path::new(executable.value().trim()));
         if !executable_path.is_absolute() {
             self.status = tr!(
                 self.lang,
@@ -692,7 +734,7 @@ impl SetupApp {
             self.dirty = true;
             return;
         }
-        let profile_path = profile.trim();
+        let profile_path = profile.value().trim();
         let profile_override = if profile_path.is_empty() {
             None
         } else {
@@ -1144,39 +1186,6 @@ impl SetupApp {
                     };
                     self.dirty = true;
                 }
-                KeyCode::Char(character)
-                    if !character.is_control()
-                        && !key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
-                    match focus {
-                        PathFocus::Executable => executable.push(character),
-                        PathFocus::Profile => profile.push(character),
-                    }
-                    self.mode = Mode::PathInput {
-                        kind,
-                        executable,
-                        profile,
-                        focus,
-                    };
-                    self.dirty = true;
-                }
-                KeyCode::Backspace => {
-                    match focus {
-                        PathFocus::Executable => {
-                            executable.pop();
-                        }
-                        PathFocus::Profile => {
-                            profile.pop();
-                        }
-                    }
-                    self.mode = Mode::PathInput {
-                        kind,
-                        executable,
-                        profile,
-                        focus,
-                    };
-                    self.dirty = true;
-                }
                 KeyCode::Enter => {
                     if focus == PathFocus::Executable {
                         self.mode = Mode::PathInput {
@@ -1196,7 +1205,24 @@ impl SetupApp {
                         self.finish_path_input();
                     }
                 }
-                _ => {}
+                _ => {
+                    // Full single-line editing (cursor movement, Home/End,
+                    // Delete, Ctrl editing keys, AltGr characters) comes from
+                    // the shared TextInput.
+                    let changed = match focus {
+                        PathFocus::Executable => executable.handle_key(key),
+                        PathFocus::Profile => profile.handle_key(key),
+                    };
+                    self.mode = Mode::PathInput {
+                        kind,
+                        executable,
+                        profile,
+                        focus,
+                    };
+                    if changed {
+                        self.dirty = true;
+                    }
+                }
             },
             Mode::NeedsPathChoice { kind } => match key.code {
                 KeyCode::Char('1') => {
@@ -1593,18 +1619,33 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, emb
             focus,
         } => {
             let marker = |is_focus: bool| if is_focus { ">" } else { " " };
-            Paragraph::new(tr!(
+            // Keep the localized prompt text and inject the editable inputs
+            // with their reverse-video cursor on the two field rows.
+            let base = tr!(
                 app.lang,
                 Key::SetupPathInputBody,
                 kind.label(),
                 marker(*focus == PathFocus::Executable),
-                executable,
+                "",
                 marker(*focus == PathFocus::Profile),
-                profile
-            ))
-            .block(styled_block(theme, tr!(app.lang, Key::SetupPathsTitle)))
-            .wrap(Wrap { trim: false })
-            .style(Style::default())
+                ""
+            );
+            let mut lines = base
+                .split('\n')
+                .map(|row| Line::from(row.to_string()))
+                .collect::<Vec<_>>();
+            if lines.len() >= 3 {
+                lines[1]
+                    .spans
+                    .extend(crate::ui::input_spans(executable, theme));
+                lines[2]
+                    .spans
+                    .extend(crate::ui::input_spans(profile, theme));
+            }
+            Paragraph::new(Text::from(lines))
+                .block(styled_block(theme, tr!(app.lang, Key::SetupPathsTitle)))
+                .wrap(Wrap { trim: false })
+                .style(Style::default())
         }
         Mode::NeedsPathChoice { kind } => Paragraph::new(tr!(
             app.lang,
@@ -1734,6 +1775,9 @@ fn event_loop(
         if event::poll(Duration::from_millis(150))? {
             match event::read()? {
                 Event::Key(key) => app.handle_key(key),
+                Event::Paste(text) => {
+                    app.handle_paste(&text);
+                }
                 Event::Resize(_, _) => app.dirty = true,
                 _ => {}
             }
@@ -2274,7 +2318,7 @@ mod tests {
         app.mode = Mode::PathInput {
             kind: ShellKind::Bash,
             executable: "relative/bash".into(),
-            profile: String::new(),
+            profile: TextInput::default(),
             focus: PathFocus::Executable,
         };
         app.finish_path_input();
@@ -2287,7 +2331,7 @@ mod tests {
         app.mode = Mode::PathInput {
             kind: ShellKind::Bash,
             executable: "~/definitely-missing-aliasmgr-bash".into(),
-            profile: String::new(),
+            profile: TextInput::default(),
             focus: PathFocus::Executable,
         };
         app.finish_path_input();
@@ -2304,7 +2348,7 @@ mod tests {
 
         app.mode = Mode::PathInput {
             kind: ShellKind::Bash,
-            executable: executable.display().to_string(),
+            executable: executable.display().to_string().into(),
             profile: "relative/profile".into(),
             focus: PathFocus::Profile,
         };
@@ -2391,8 +2435,8 @@ mod tests {
         app.selected = 1;
         app.mode = Mode::PathInput {
             kind: ShellKind::Zsh,
-            executable: executable.display().to_string(),
-            profile: profile.display().to_string(),
+            executable: executable.display().to_string().into(),
+            profile: profile.display().to_string().into(),
             focus: PathFocus::Profile,
         };
         app.finish_path_input();
@@ -2520,8 +2564,8 @@ mod tests {
         app.inject_rows_for_test(vec![row(ShellKind::Zsh, None)]);
         app.mode = Mode::PathInput {
             kind: ShellKind::Zsh,
-            executable: executable.display().to_string(),
-            profile: profile.display().to_string(),
+            executable: executable.display().to_string().into(),
+            profile: profile.display().to_string().into(),
             focus: PathFocus::Profile,
         };
         app.finish_path_input();
@@ -2575,8 +2619,8 @@ mod tests {
         assert!(matches!(app.mode, Mode::PathInput { .. }));
         app.mode = Mode::PathInput {
             kind: ShellKind::Bash,
-            executable: native.display().to_string(),
-            profile: profile.display().to_string(),
+            executable: native.display().to_string().into(),
+            profile: profile.display().to_string().into(),
             focus: PathFocus::Profile,
         };
         app.finish_path_input();
@@ -2642,8 +2686,8 @@ mod tests {
         assert!(matches!(app.mode, Mode::PathInput { .. }));
         app.mode = Mode::PathInput {
             kind: ShellKind::Bash,
-            executable: native.display().to_string(),
-            profile: profile.display().to_string(),
+            executable: native.display().to_string().into(),
+            profile: profile.display().to_string().into(),
             focus: PathFocus::Profile,
         };
         app.finish_path_input();
@@ -3283,6 +3327,62 @@ mod tests {
         app.set_result_mode_for_test();
         let result = labels(&app);
         assert!(result.iter().any(|l| l == "continue"), "{result:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn path_input_edits_with_cursor_movement_delete_and_paste() {
+        let root = ui_root("path-edit");
+        let mut app = bash_app(&root, SetupOrigin::Settings);
+        app.mode = Mode::PathInput {
+            kind: ShellKind::Bash,
+            executable: TextInput::new("ab"),
+            profile: TextInput::new("profile"),
+            focus: PathFocus::Executable,
+        };
+        let press = |app: &mut SetupApp, code: KeyCode, mods: KeyModifiers| {
+            app.handle_key(KeyEvent::new(code, mods));
+        };
+        // Left + insert in the middle, Home/End, Delete, then Backspace.
+        press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('X'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('>'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::End, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('!'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Delete, KeyModifiers::NONE);
+        let (executable, profile, focus) = app.path_input_values_for_test().unwrap();
+        assert_eq!(executable, ">aXb");
+        assert_eq!(profile, "profile");
+        assert!(!focus, "executable focused");
+
+        // Tab switches focus; paste keeps newlines as spaces and never Enter.
+        press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        assert!(app.handle_paste("C:\\Tools\nbash.exe"));
+        assert!(matches!(app.mode, Mode::PathInput { .. }));
+        // AltGr/Ctrl+Alt printable characters insert; Ctrl+W deletes a word.
+        press(
+            &mut app,
+            KeyCode::Char('@'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        );
+        let (_, profile, focus) = app.path_input_values_for_test().unwrap();
+        assert!(focus);
+        assert_eq!(profile, "profileC:\\Tools bash.exe@");
+        press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        let (_, profile, _) = app.path_input_values_for_test().unwrap();
+        assert_eq!(profile, "profileC:\\Tools ");
+        // Up/Down switch fields; Enter on executable focuses profile only.
+        press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+        let (_, _, focus) = app.path_input_values_for_test().unwrap();
+        assert!(!focus);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let (_, _, focus) = app.path_input_values_for_test().unwrap();
+        assert!(focus, "Enter on executable moves to the profile field");
+        assert!(matches!(app.mode, Mode::PathInput { .. }));
+        // Esc returns to the list without writing anything.
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(matches!(app.mode, Mode::List));
         let _ = std::fs::remove_dir_all(root);
     }
 }

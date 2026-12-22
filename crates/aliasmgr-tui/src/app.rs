@@ -1354,6 +1354,72 @@ impl App {
         }
     }
 
+    /// Routes a bracketed-paste payload to the active text input. Paste is
+    /// never interpreted as a key sequence: CR/LF/tab collapse to spaces and
+    /// no submission, confirmation, or shortcut can be triggered by pasted
+    /// content. Non-text screens/modals ignore it.
+    pub fn handle_paste(&mut self, text: String) {
+        if self.too_small || text.is_empty() {
+            return;
+        }
+        let sanitized = text::one_line(&text);
+        if let Some(mut modal) = self.modal.take() {
+            match &mut modal {
+                Modal::Rename {
+                    alias,
+                    input,
+                    error,
+                } => {
+                    input.insert_str(&sanitized);
+                    *error = self.rename_error(alias, input.value());
+                    self.dirty = true;
+                }
+                Modal::BulkTag { input, .. } => {
+                    input.insert_str(&sanitized);
+                    self.dirty = true;
+                }
+                _ => {}
+            }
+            self.modal = Some(modal);
+            return;
+        }
+        match &mut self.screen {
+            Screen::Browse => {
+                if self.filter.active {
+                    self.filter.input.insert_str(&sanitized);
+                    self.recompute_visible();
+                    self.dirty = true;
+                }
+            }
+            Screen::Editor(editor) => {
+                if editor.handle_paste(&sanitized) {
+                    self.dirty = true;
+                }
+            }
+            Screen::Import(state) if state.phase == ImportPhase::Input && !state.busy => {
+                state.path_input.insert_str(&sanitized);
+                state.error = None;
+                self.dirty = true;
+            }
+            Screen::Export(state) if state.phase == ExportPhase::Input && !state.busy => {
+                state.path_input.insert_str(&sanitized);
+                state.error = None;
+                self.dirty = true;
+            }
+            Screen::Settings(state) => {
+                if state.handle_paste(&sanitized) {
+                    self.dirty = true;
+                }
+            }
+            Screen::ShellSetup(state) => {
+                if state.handle_paste(&sanitized) {
+                    self.dirty = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn request_quit(&mut self) {
         let unsaved = match &self.screen {
             Screen::Editor(editor) => editor.is_dirty(),
@@ -8308,6 +8374,218 @@ mod tests {
             Screen::Uninstall(state) if state.phase == UninstallPhase::Confirm && state.error.is_some()
         ));
         assert!(app.status.text.to_lowercase().contains("background"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    fn ctrl_alt(character: char) -> KeyEvent {
+        KeyEvent::new(
+            KeyCode::Char(character),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        )
+    }
+
+    #[test]
+    fn bracketed_paste_is_sanitized_and_routed_only_to_text_inputs() {
+        // Browse list (no text target): paste is ignored and cannot trigger q.
+        let (root, mut app) = app_with_two();
+        app.handle_paste("q\n".into());
+        assert!(!app.should_quit);
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(!app.filter.active);
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_paste("alpha\r\nbeta\tq".into());
+        assert!(app.filter.active, "paste must not submit the filter");
+        assert_eq!(app.filter.input.value(), "alpha  beta q");
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.filter.active);
+
+        // Rename modal: paste lands in the input; newline/`y` never confirm.
+        app.handle_key(key(KeyCode::Char('r')));
+        if let Some(Modal::Rename { input, .. }) = &mut app.modal {
+            input.clear();
+        } else {
+            panic!("rename modal");
+        }
+        app.handle_paste("renamed\ny".into());
+        match &app.modal {
+            Some(Modal::Rename { input, .. }) => assert_eq!(input.value(), "renamed y"),
+            other => panic!("rename modal must stay open: {other:?}"),
+        }
+        assert!(matches!(app.screen, Screen::Browse));
+        app.handle_key(key(KeyCode::Esc));
+
+        // Non-text modal (delete confirm) ignores paste entirely.
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_paste("y".into());
+        assert!(matches!(app.modal, Some(Modal::ConfirmDelete { .. })));
+        assert_eq!(app.snapshot.aliases.len(), 2);
+        app.handle_key(key(KeyCode::Esc));
+
+        // Editor text field and list sub-input keep focus and receive text.
+        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_paste("新建\n alias".into());
+        if let Screen::Editor(editor) = &app.screen {
+            assert_eq!(editor.field, Field::Name);
+            assert_eq!(editor.input.value(), "新建  alias");
+        } else {
+            panic!("editor");
+        }
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.field = Field::FixedArgs;
+            editor.list_input = Some(TextInput::default());
+        }
+        app.handle_paste("one\ntwo".into());
+        if let Screen::Editor(editor) = &app.screen {
+            assert_eq!(editor.field, Field::FixedArgs);
+            assert_eq!(
+                editor.list_input.as_ref().map(|input| input.value()),
+                Some("one two")
+            );
+        } else {
+            panic!("editor");
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Import and export path inputs: paste never starts a preview/export.
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('I')));
+        app.handle_paste("C:\\data\\in.json\n".into());
+        match &app.screen {
+            Screen::Import(state) => {
+                assert_eq!(state.phase, ImportPhase::Input);
+                assert!(!state.busy);
+                assert_eq!(state.path_input.value(), "C:\\data\\in.json ");
+                assert!(state.path.is_none());
+            }
+            _ => panic!("import screen"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Char('X')));
+        app.handle_paste("out\n.json".into());
+        match &app.screen {
+            Screen::Export(state) => {
+                assert_eq!(state.phase, ExportPhase::Input);
+                assert!(!state.busy);
+                assert_eq!(state.path_input.value(), "out .json");
+            }
+            _ => panic!("export screen"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Settings text field receives sanitized paste and commits the draft.
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('S')));
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Tab));
+        }
+        app.handle_paste("12\n34".into());
+        if let Screen::Settings(state) = &app.screen {
+            assert_eq!(state.field, SettingsField::RcKeep);
+            assert_eq!(state.input.value(), "1012 34");
+            assert_eq!(state.draft.rc_keep, "1012 34");
+        } else {
+            panic!("settings screen");
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn altgr_characters_reach_search_rename_editor_settings_import_export_and_setup() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(ctrl_alt('@'));
+        assert_eq!(app.filter.input.value(), "@");
+        app.handle_key(key(KeyCode::Esc));
+
+        app.handle_key(key(KeyCode::Char('r')));
+        if let Some(Modal::Rename { input, .. }) = &mut app.modal {
+            input.clear();
+        }
+        app.handle_key(ctrl_alt('['));
+        match &app.modal {
+            Some(Modal::Rename { input, .. }) => assert_eq!(input.value(), "["),
+            other => panic!("rename modal: {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+
+        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(ctrl_alt('{'));
+        if let Screen::Editor(editor) = &app.screen {
+            assert_eq!(editor.input.value(), "{");
+        } else {
+            panic!("editor");
+        }
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(matches!(app.screen, Screen::Browse));
+
+        app.handle_key(key(KeyCode::Char('S')));
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Tab));
+        }
+        app.handle_key(ctrl_alt('@'));
+        if let Screen::Settings(state) = &app.screen {
+            assert_eq!(state.field, SettingsField::RcKeep);
+            assert_eq!(state.input.value(), "10@");
+            assert!(state.draft.rc_keep.ends_with('@'));
+        } else {
+            panic!("settings");
+        }
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Char('y')));
+
+        app.handle_key(key(KeyCode::Char('I')));
+        app.handle_key(ctrl_alt('~'));
+        match &app.screen {
+            Screen::Import(state) => assert_eq!(state.path_input.value(), "~"),
+            _ => panic!("import"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+
+        app.handle_key(key(KeyCode::Char('X')));
+        app.handle_key(ctrl_alt('\\'));
+        match &app.screen {
+            Screen::Export(state) => assert_eq!(state.path_input.value(), "\\"),
+            _ => panic!("export"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+
+        // Shell setup path input uses the same TextInput rules.
+        let paths = AppPaths { root: root.clone() };
+        let mut setup =
+            crate::shell_setup_ui::SetupApp::new_with_origin(paths, SetupOrigin::FirstRun, &[])
+                .unwrap();
+        setup.inject_rows_for_test(vec![aliasmgr_core::detection::ShellInstallation {
+            kind: ShellKind::Bash,
+            executable: None,
+            detected: false,
+            source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+            version: None,
+            wsl: false,
+        }]);
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        app.handle_key(key(KeyCode::Char('e')));
+        app.handle_key(ctrl_alt('@'));
+        match &app.screen {
+            Screen::ShellSetup(state) => {
+                let (executable, _, _) = state.path_input_values_for_test().expect("path input");
+                assert_eq!(executable, "@");
+            }
+            _ => panic!("shell setup"),
+        }
+        // Ctrl+Alt+S stays the explicit save shortcut, not an input character.
+        app.handle_key(ctrl_alt('s'));
+        match &app.screen {
+            Screen::ShellSetup(state) => {
+                let (executable, _, _) = state.path_input_values_for_test().expect("path input");
+                assert_eq!(executable, "@");
+            }
+            _ => panic!("shell setup"),
+        }
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

@@ -1320,7 +1320,7 @@ fn text_field_value(editor: &Editor, field: Field) -> String {
     }
 }
 
-fn input_spans(input: &crate::input::TextInput, theme: Theme) -> Vec<Span<'static>> {
+pub(crate) fn input_spans(input: &crate::input::TextInput, theme: Theme) -> Vec<Span<'static>> {
     let (before, after) = input.split_at_cursor();
     let mut spans = vec![span(text::one_line(&before), Style::default())];
     let mut after_chars = after.chars();

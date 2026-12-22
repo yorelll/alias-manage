@@ -8,6 +8,7 @@ use crate::{
 use aliasmgr_core::error::AliasError;
 use crossterm::{
     cursor::Show,
+    event::{DisableBracketedPaste, EnableBracketedPaste},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -46,10 +47,17 @@ pub fn check_interactive(
     }
 }
 
-/// Writes the escape sequences that leave the alternate screen and show the
-/// cursor. Split out so tests can verify the restore sequence without a TTY.
+/// Writes the escape sequences that enter the alternate screen and enable
+/// bracketed paste. Split out so tests can verify the sequence without a TTY.
+pub fn write_enter_commands(mut output: impl Write) -> io::Result<()> {
+    execute!(output, EnterAlternateScreen, EnableBracketedPaste)
+}
+
+/// Writes the escape sequences that disable bracketed paste, leave the
+/// alternate screen and show the cursor. Split out so tests can verify the
+/// restore sequence without a TTY.
 pub fn write_restore_commands(mut output: impl Write) -> io::Result<()> {
-    execute!(output, LeaveAlternateScreen, Show)
+    execute!(output, DisableBracketedPaste, LeaveAlternateScreen, Show)
 }
 
 fn restore_terminal() {
@@ -113,8 +121,9 @@ impl TerminalSession {
     pub fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        if let Err(error) = execute!(stdout, EnterAlternateScreen) {
-            let _ = disable_raw_mode();
+        if let Err(error) = write_enter_commands(&mut stdout) {
+            // Restore everything the failed sequence may have enabled.
+            restore_terminal();
             return Err(error);
         }
         let backend = CrosstermBackend::new(stdout);
@@ -182,7 +191,26 @@ mod tests {
             text.contains("\u{1b}[?1049l"),
             "leave alternate screen: {text:?}"
         );
+        assert!(
+            text.contains("\u{1b}[?2004l"),
+            "disable bracketed paste: {text:?}"
+        );
         assert!(text.contains("\u{1b}[?25h"), "show cursor: {text:?}");
+    }
+
+    #[test]
+    fn enter_commands_enable_bracketed_paste_and_alternate_screen() {
+        let mut buffer = Vec::new();
+        write_enter_commands(&mut buffer).unwrap();
+        let text = String::from_utf8(buffer).unwrap();
+        assert!(
+            text.contains("\u{1b}[?1049h"),
+            "enter alternate screen: {text:?}"
+        );
+        assert!(
+            text.contains("\u{1b}[?2004h"),
+            "enable bracketed paste: {text:?}"
+        );
     }
 
     #[test]
