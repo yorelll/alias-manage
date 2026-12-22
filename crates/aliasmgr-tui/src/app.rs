@@ -360,6 +360,12 @@ pub struct App {
     /// Renderer-computed scroll bounds for `Modal::Message`.
     pub message_max_scroll: u16,
     pub message_page: u16,
+    /// Scroll offset/bounds for wrapped modal content (Conflict, confirm,
+    /// preflight, ...). Conflict keeps its decision options pinned below the
+    /// scrollable diff.
+    pub modal_scroll: u16,
+    pub modal_max_scroll: u16,
+    pub modal_page: u16,
     pub theme: Theme,
     /// Shared `runtime.language` mode read at startup / config reload.
     pub lang: Language,
@@ -388,6 +394,43 @@ pub struct App {
     /// Screen replaced by the shell setup panel (editor or settings), restored
     /// when the panel closes so drafts are never discarded.
     suspended: Option<Box<Screen>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModalScroll {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+/// Scroll keys for a modal's wrapped content. Text-input modals (Rename,
+/// BulkTag) keep Home/End/j/k for the input; Filter/Notice use j/k for their
+/// own cursor; Message has a dedicated handler.
+fn modal_scroll_command(modal: &Modal, key: &KeyEvent) -> Option<ModalScroll> {
+    if key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        return None;
+    }
+    if matches!(
+        modal,
+        Modal::Message { .. } | Modal::TagFilter { .. } | Modal::ShellNotice { .. }
+    ) {
+        return None;
+    }
+    let text_input = matches!(modal, Modal::Rename { .. } | Modal::BulkTag { .. });
+    match key.code {
+        KeyCode::PageUp => Some(ModalScroll::PageUp),
+        KeyCode::PageDown => Some(ModalScroll::PageDown),
+        KeyCode::Up => Some(ModalScroll::Up),
+        KeyCode::Down => Some(ModalScroll::Down),
+        KeyCode::Char('k') | KeyCode::Char('K') if !text_input => Some(ModalScroll::Up),
+        KeyCode::Char('j') | KeyCode::Char('J') if !text_input => Some(ModalScroll::Down),
+        KeyCode::Home | KeyCode::Char('g') if !text_input => Some(ModalScroll::Home),
+        KeyCode::End | KeyCode::Char('G') if !text_input => Some(ModalScroll::End),
+        _ => None,
+    }
 }
 
 impl App {
@@ -460,6 +503,9 @@ impl App {
             status_history: Vec::new(),
             message_max_scroll: 0,
             message_page: 0,
+            modal_scroll: 0,
+            modal_max_scroll: 0,
+            modal_page: 0,
             theme: Theme::detect(),
             lang: language,
             should_quit: false,
@@ -681,6 +727,7 @@ impl App {
         }
         let notices = std::mem::take(&mut self.pending_shell_notices);
         self.modal = Some(Modal::ShellNotice { notices, cursor: 0 });
+        self.modal_scroll = 0;
         self.dirty = true;
     }
 
@@ -1226,6 +1273,7 @@ impl App {
             lines,
             scroll: 0,
         });
+        self.modal_scroll = 0;
         self.dirty = true;
     }
 
@@ -1256,6 +1304,9 @@ impl App {
         if self.modal.is_some() {
             let modal = self.modal.take().expect("checked above");
             self.handle_modal(modal, key);
+            if self.modal.is_none() {
+                self.modal_scroll = 0;
+            }
             return;
         }
         // `!` and `m` open the full status/history view outside text fields;
@@ -1283,6 +1334,7 @@ impl App {
                     EditorOutcome::CancelRequested => {
                         if dirty {
                             self.modal = Some(Modal::ConfirmDiscard);
+                            self.modal_scroll = 0;
                         } else {
                             self.screen = Screen::Browse;
                         }
@@ -1310,6 +1362,7 @@ impl App {
         };
         if unsaved {
             self.modal = Some(Modal::ConfirmQuit);
+            self.modal_scroll = 0;
             self.dirty = true;
         } else {
             self.should_quit = true;
@@ -1668,6 +1721,7 @@ impl App {
             return;
         };
         self.modal = Some(Modal::ConfirmBulkDelete { aliases });
+        self.modal_scroll = 0;
         self.dirty = true;
     }
 
@@ -1692,6 +1746,7 @@ impl App {
             targets,
             input: TextInput::default(),
         });
+        self.modal_scroll = 0;
         self.dirty = true;
     }
 
@@ -1798,6 +1853,7 @@ impl App {
             alias: Box::new(alias),
             error,
         });
+        self.modal_scroll = 0;
         self.dirty = true;
     }
 
@@ -1812,6 +1868,7 @@ impl App {
         self.modal = Some(Modal::ConfirmDelete {
             alias: Box::new(alias),
         });
+        self.modal_scroll = 0;
         self.dirty = true;
     }
 
@@ -1856,6 +1913,7 @@ impl App {
             return;
         }
         self.modal = Some(Modal::TagFilter { entries, cursor: 0 });
+        self.modal_scroll = 0;
         self.dirty = true;
     }
 
@@ -2118,6 +2176,7 @@ impl App {
             SettingsOutcome::CancelRequested => {
                 if dirty {
                     self.modal = Some(Modal::ConfirmDiscard);
+                    self.modal_scroll = 0;
                 } else {
                     self.screen = Screen::Browse;
                 }
@@ -2631,6 +2690,22 @@ impl App {
 
     fn handle_modal(&mut self, modal: Modal, key: KeyEvent) {
         self.dirty = true;
+        if let Some(command) = modal_scroll_command(&modal, &key) {
+            let max = self.modal_max_scroll;
+            let page = self.modal_page.max(1);
+            let current = self.modal_scroll;
+            let next = match command {
+                ModalScroll::Up => current.saturating_sub(1),
+                ModalScroll::Down => current.saturating_add(1),
+                ModalScroll::PageUp => current.saturating_sub(page),
+                ModalScroll::PageDown => current.saturating_add(page),
+                ModalScroll::Home => 0,
+                ModalScroll::End => max,
+            };
+            self.modal_scroll = next.min(max);
+            self.modal = Some(modal);
+            return;
+        }
         match modal {
             Modal::ConfirmDelete { alias } => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => self.perform_delete(*alias),
@@ -2810,7 +2885,7 @@ impl App {
                 }
                 _ => self.modal = Some(Modal::TagFilter { entries, cursor }),
             },
-            Modal::Conflict { current, .. } => match key.code {
+            Modal::Conflict { base, current } => match key.code {
                 KeyCode::Char('r') | KeyCode::Char('R') => {
                     self.external_pending = false;
                     if let Screen::Editor(editor) = &mut self.screen {
@@ -2837,7 +2912,11 @@ impl App {
                     self.save_editor();
                 }
                 _ => {
-                    self.set_status(StatusKind::Warning, tr!(self.lang, Key::ConflictUnresolved));
+                    // An unknown key never closes the conflict modal: the
+                    // user must make an explicit choice.
+                    self.modal = Some(Modal::Conflict { base, current });
+                    self.modal_scroll = self.modal_scroll.min(self.modal_max_scroll);
+                    self.set_status(StatusKind::Warning, tr!(self.lang, Key::ConflictChooseKeys));
                 }
             },
             Modal::ShellPreflight { problems, shells } => match key.code {
@@ -3062,6 +3141,7 @@ impl App {
                     editor.error = Some(DraftError::new(Some(Field::Shells), message.clone()));
                 }
                 self.modal = Some(Modal::ShellPreflight { problems, shells });
+                self.modal_scroll = 0;
                 self.set_status(
                     StatusKind::Warning,
                     tr!(self.lang, Key::PreflightBlockedStatus, message),
@@ -3122,6 +3202,7 @@ impl App {
                         base: Box::new(base),
                         current: Box::new(current),
                     });
+                    self.modal_scroll = 0;
                 } else {
                     if let Screen::Editor(editor) = &mut self.screen {
                         editor.saving = false;
@@ -3142,6 +3223,7 @@ impl App {
                     editor.error = None;
                 }
                 self.modal = Some(Modal::Deleted { name: name.clone() });
+                self.modal_scroll = 0;
                 self.set_status(
                     StatusKind::Warning,
                     tr!(self.lang, Key::DeletedExternallyRecreate, name),

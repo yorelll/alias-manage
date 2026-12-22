@@ -184,6 +184,66 @@ impl SetupApp {
         self.quit
     }
 
+    /// Current setup prompt/status line. Used by the embedded TUI footer so
+    /// the setup status has one visible source instead of a duplicate panel.
+    pub(crate) fn status_text(&self) -> &str {
+        &self.status
+    }
+
+    /// Footer key groups for the current sub-mode (List, PathInput,
+    /// NeedsPathChoice, Confirm, LoaderConfirm, Result). The embedded TUI
+    /// footer uses this so its hints always match what the keys do now.
+    pub(crate) fn key_groups_for_mode(&self) -> Vec<Group> {
+        let language = self.lang;
+        match &self.mode {
+            Mode::List => key_groups(self.origin, language),
+            Mode::PathInput { .. } => vec![
+                Group::new(
+                    100,
+                    vec![Hint::new("Tab/Up/Down", tr!(language, Key::KeySwitchField))],
+                ),
+                Group::new(
+                    95,
+                    vec![Hint::new("Enter", tr!(language, Key::KeyNextOrConfirm))],
+                ),
+                Group::new(90, vec![Hint::new("Esc", tr!(language, Key::KeyCancel))]),
+            ],
+            Mode::NeedsPathChoice { .. } => vec![
+                Group::new(
+                    100,
+                    vec![
+                        Hint::new("1", tr!(language, Key::SetupOptionInstall)),
+                        Hint::new("2", tr!(language, Key::SetupOptionManual)),
+                    ],
+                ),
+                Group::new(90, vec![Hint::new("3/Esc", tr!(language, Key::KeyCancel))]),
+            ],
+            Mode::Confirm { .. } | Mode::LoaderConfirm { .. } => vec![
+                Group::new(
+                    100,
+                    vec![
+                        Hint::new("y", tr!(language, Key::KeyApply)),
+                        Hint::new("Up/Down", tr!(language, Key::KeyScroll)),
+                    ],
+                ),
+                Group::new(90, vec![Hint::new("n/Esc", tr!(language, Key::KeyCancel))]),
+            ],
+            Mode::Result => {
+                if self.origin == SetupOrigin::Doctor {
+                    vec![
+                        Group::new(100, vec![Hint::new("Enter", tr!(language, Key::KeyRescan))]),
+                        Group::new(90, vec![Hint::new("q/Esc", tr!(language, Key::KeyQuit))]),
+                    ]
+                } else {
+                    vec![Group::new(
+                        100,
+                        vec![Hint::new("Enter/Esc", tr!(language, Key::KeyContinue))],
+                    )]
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn is_detecting(&self) -> bool {
         self.detecting
@@ -226,6 +286,30 @@ impl SetupApp {
         self.detecting = false;
         self.rows = rows;
         self.rebuild_plans();
+        self.dirty = true;
+    }
+
+    /// Test hook: force the confirmation mode to check mode-specific footers.
+    #[cfg(test)]
+    pub(crate) fn set_confirm_mode_for_test(&mut self) {
+        self.mode = Mode::Confirm {
+            previews: Vec::new(),
+            scroll: 0,
+        };
+        self.dirty = true;
+    }
+
+    /// Test hook: force the needs-path choice mode.
+    #[cfg(test)]
+    pub(crate) fn set_needs_path_choice_for_test(&mut self, kind: ShellKind) {
+        self.mode = Mode::NeedsPathChoice { kind };
+        self.dirty = true;
+    }
+
+    /// Test hook: force the result mode.
+    #[cfg(test)]
+    pub(crate) fn set_result_mode_for_test(&mut self) {
+        self.mode = Mode::Result;
         self.dirty = true;
     }
 
@@ -1218,7 +1302,7 @@ impl SetupApp {
 
 fn render(frame: &mut Frame, app: &SetupApp) {
     let theme = Theme::detect();
-    render_in(frame, frame.area(), app, theme);
+    render_in(frame, frame.area(), app, theme, false);
 }
 
 fn styled_block<'a>(theme: Theme, title: &str) -> Block<'a> {
@@ -1350,37 +1434,43 @@ pub(crate) fn key_groups(origin: SetupOrigin, language: Language) -> Vec<Group> 
 
 /// Renders the setup state into an arbitrary area so the TUI can embed it as a
 /// screen and the standalone `doctor` flow can use the whole terminal.
-pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme) {
-    render_inner(frame, area, app, theme);
+///
+/// When embedded in the main TUI (`embedded = true`), the surrounding app
+/// already owns the footer (mode-specific key groups) and the status line
+/// (setup status surfaced there), so the internal Keys/Status panels are
+/// omitted and the extra rows go to the shell list and panels. The standalone
+/// screen keeps its own panels.
+pub(crate) fn render_in(
+    frame: &mut Frame,
+    area: Rect,
+    app: &SetupApp,
+    theme: Theme,
+    embedded: bool,
+) {
+    render_inner(frame, area, app, theme, embedded);
     if theme.ascii {
         crate::text::fold_ascii_buffer(frame.buffer_mut());
     }
 }
 
-fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme) {
+fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, embedded: bool) {
     let list_mode = matches!(app.mode, Mode::List);
-    let chunks = if list_mode {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Min(5),
-                Constraint::Length(4),
-                Constraint::Length(4),
-            ])
-            .split(area)
-    } else {
-        // Give previews/path prompts the full body so every applied target and
-        // block is reachable (the confirm screen scrolls).
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Min(5),
-                Constraint::Length(4),
-            ])
-            .split(area)
-    };
+    // Embedded: title + content only; the app footer carries the mode keys and
+    // the setup status. Standalone list adds its own Keys and Status panels;
+    // other standalone modes add just the Status panel.
+    let mut constraints = vec![Constraint::Length(2), Constraint::Min(5)];
+    if !embedded {
+        if list_mode {
+            constraints.push(Constraint::Length(4));
+            constraints.push(Constraint::Length(4));
+        } else {
+            constraints.push(Constraint::Length(4));
+        }
+    }
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(area);
 
     let title = match app.origin {
         SetupOrigin::FirstRun => tr!(app.lang, Key::SetupTitleFirstRun),
@@ -1456,14 +1546,29 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme) {
                 ListItem::new(lines)
             })
             .collect::<Vec<_>>();
+        let list_title = if app.rows.is_empty() {
+            tr!(app.lang, Key::SetupShellsTitle).to_string()
+        } else {
+            let position = app.selected.min(app.rows.len() - 1) + 1;
+            tr!(
+                app.lang,
+                Key::SetupListTitle,
+                tr!(app.lang, Key::SetupShellsTitle),
+                position,
+                app.rows.len()
+            )
+        };
         let list = List::new(items)
-            .block(styled_block(theme, tr!(app.lang, Key::SetupShellsTitle)))
+            .block(styled_block(theme, &list_title))
             .highlight_style(theme.selected());
         let mut state = ListState::default();
         if !app.rows.is_empty() {
             state.select(Some(app.selected.min(app.rows.len() - 1)));
         }
         frame.render_stateful_widget(list, chunks[1], &mut state);
+        if embedded {
+            return;
+        }
         let keys = keybar::render_groups(
             theme,
             &key_groups(app.origin, app.lang),
@@ -1594,7 +1699,9 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme) {
             .wrap(Wrap { trim: false }),
     };
     frame.render_widget(panel, chunks[1]);
-    frame.render_widget(status_widget(app, theme), chunks[2]);
+    if !embedded {
+        frame.render_widget(status_widget(app, theme), chunks[2]);
+    }
 }
 
 fn status_widget(app: &SetupApp, theme: Theme) -> Paragraph<'_> {
@@ -2672,7 +2779,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                render_in(frame, area, app, theme);
+                render_in(frame, area, app, theme, false);
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -3129,6 +3236,53 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(zh_root);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn key_groups_track_path_choice_confirm_loader_and_result_modes() {
+        let root = ui_root("mode-key-groups");
+        let mut app = settings_bash_app(&root);
+        let labels = |app: &SetupApp| -> Vec<String> {
+            app.key_groups_for_mode()
+                .into_iter()
+                .flat_map(|group| group.hints)
+                .map(|hint| hint.label)
+                .collect()
+        };
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::LoaderConfirm { .. }));
+        let loader = labels(&app);
+        assert!(loader.iter().any(|l| l == "apply"), "{loader:?}");
+        assert!(loader.iter().any(|l| l == "scroll"), "{loader:?}");
+        assert!(loader.iter().any(|l| l == "cancel"), "{loader:?}");
+
+        app.set_confirm_mode_for_test();
+        let confirm = labels(&app);
+        assert!(confirm.iter().any(|l| l == "apply"), "{confirm:?}");
+        assert!(confirm.iter().any(|l| l == "scroll"), "{confirm:?}");
+        assert!(confirm.iter().any(|l| l == "cancel"), "{confirm:?}");
+
+        app.set_needs_path_choice_for_test(ShellKind::Bash);
+        let choice = labels(&app);
+        assert!(
+            choice.iter().any(|l| l == "install instructions"),
+            "{choice:?}"
+        );
+        assert!(choice.iter().any(|l| l == "enter paths"), "{choice:?}");
+        assert!(choice.iter().any(|l| l == "cancel"), "{choice:?}");
+
+        app.mode = Mode::List;
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::PathInput { .. }));
+        let path = labels(&app);
+        assert!(path.iter().any(|l| l == "switch field"), "{path:?}");
+        assert!(path.iter().any(|l| l == "next/confirm"), "{path:?}");
+        assert!(path.iter().any(|l| l == "cancel"), "{path:?}");
+
+        app.set_result_mode_for_test();
+        let result = labels(&app);
+        assert!(result.iter().any(|l| l == "continue"), "{result:?}");
         let _ = std::fs::remove_dir_all(root);
     }
 }

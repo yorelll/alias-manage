@@ -491,6 +491,9 @@ text_keys! {
     TargetSummaryArgOne => (" +{} arg", " +{} 个参数"),
     TargetSummaryArgs => (" +{} args", " +{} 个参数"),
     KeyConfirmDeleteLabel => ("confirm delete (!)", "确认删除 (!)"),
+    KeySwitchField => ("switch field", "切换字段"),
+    KeyNextOrConfirm => ("next/confirm", "下一个/确认"),
+    KeyContinue => ("continue", "继续"),
 
     // ── Modals ───────────────────────────────────────────────────────
     ModalConfirmDeleteTitle => ("Delete alias", "删除别名"),
@@ -537,6 +540,7 @@ text_keys! {
     ModalOverwriteOption => ("o overwrite with this draft (explicit)", "o 用此草稿覆盖（显式）"),
     ModalKeepEditingOption => ("Esc keep editing without saving", "Esc 继续编辑但不保存"),
     ModalConflictTitle => ("Record changed elsewhere", "记录已在其他地方更改"),
+    ConflictChooseKeys => ("Choose r reload, d discard, o overwrite, or Esc keep editing.", "请选择 r 加载最新、d 放弃、o 覆盖，或 Esc 继续编辑。"),
     ModalShellNoticeTitle => ("Shell integration", "Shell 集成"),
     ModalShellNoticeHeading => ("Shell integration needs attention (one-time notice).", "Shell 集成需要处理（一次性通知）。"),
     ModalShellNoticeInvalid => ("{} integration is invalid: loader missing/unavailable or executable gone", "{} 集成无效：加载器缺失/不可用，或可执行文件不存在"),
@@ -987,6 +991,9 @@ text_keys! {
     SetupNotFoundRow => ("not found [{}]", "未找到 [{}]"),
     SetupLoaderTarget => ("    loader: {}", "    加载器：{}"),
     SetupShellsTitle => ("Shells", "Shell"),
+    SetupListTitle => ("{} [{}/{}]", "{} [{}/{}]"),
+    SetupOptionInstall => ("install instructions", "安装说明"),
+    SetupOptionManual => ("enter paths", "输入路径"),
     SetupKeysTitle => ("Keys", "按键"),
     SetupPathsTitle => ("Paths", "路径"),
     SetupOptionsTitle => ("Options", "选项"),

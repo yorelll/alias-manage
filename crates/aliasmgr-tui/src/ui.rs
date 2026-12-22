@@ -311,6 +311,27 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         }
     }
 
+    // Modal scroll bounds use the same wrapped layout the renderer uses, so
+    // scrolling keys clamp before drawing. Conflict pins its options below the
+    // scrollable diff.
+    if let Some(modal) = app.modal.clone() {
+        if !matches!(modal, Modal::Message { .. }) {
+            let (_, lines) = modal_lines(&modal, app, area);
+            let footer_height = footer_line_count(app, area.width as usize) as u16;
+            let max_height = area
+                .height
+                .saturating_sub(footer_height)
+                .max(4)
+                .min(area.height);
+            let max_inner = max_height.saturating_sub(2).max(1) as usize;
+            let width = area.width.saturating_sub(4).clamp(20, 72).min(area.width);
+            let layout = modal_layout(&modal, &lines, width, max_inner);
+            app.modal_max_scroll = layout.scroll_max;
+            app.modal_page = layout.body_viewport.max(1).min(u16::MAX as usize) as u16;
+            app.modal_scroll = app.modal_scroll.min(layout.scroll_max);
+        }
+    }
+
     let app = &*app;
     render_header(frame, chunks[0], app);
     match &app.screen {
@@ -328,7 +349,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             crate::uninstall_ui::render_in(frame, body, state, app.theme);
         }
         Screen::ShellSetup(state) => {
-            crate::shell_setup_ui::render_in(frame, body, state, app.theme);
+            crate::shell_setup_ui::render_in(frame, body, state, app.theme, true);
         }
     }
     render_footer(frame, chunks[2], app);
@@ -2467,6 +2488,11 @@ fn render_bulk_result(frame: &mut Frame, area: Rect, app: &App, state: &BulkResu
 }
 
 fn footer_status_text(app: &App) -> String {
+    // The embedded setup screen keeps its status in this one place instead of
+    // rendering a duplicate status panel inside the body.
+    if let Screen::ShellSetup(state) = &app.screen {
+        return format!("[info] {}", text::one_line(state.status_text()));
+    }
     let (prefix, _) = match app.status.kind {
         StatusKind::Info => ("[info]", app.theme.muted()),
         StatusKind::Success => ("[ok]", app.theme.success()),
@@ -2486,6 +2512,11 @@ fn footer_status_text(app: &App) -> String {
 fn footer_status_rows(app: &App, width: usize) -> usize {
     let text = footer_status_text(app);
     let rows = wrapped_text_rows(&text, width.max(1));
+    if matches!(app.screen, Screen::ShellSetup(_)) {
+        // Setup prompts (for example the WSL native-path instructions) can be
+        // long; give them room instead of truncating the action at the end.
+        return rows.clamp(1, 3);
+    }
     match app.status.kind {
         StatusKind::Warning | StatusKind::Error => rows.clamp(1, 2),
         _ => 1,
@@ -2981,7 +3012,7 @@ fn footer_groups(app: &App) -> Vec<Group> {
                 ],
             ),
         ],
-        Screen::ShellSetup(state) => crate::shell_setup_ui::key_groups(state.origin(), language),
+        Screen::ShellSetup(state) => state.key_groups_for_mode(),
     }
 }
 
@@ -2997,43 +3028,149 @@ fn message_modal_height(app: &App, area: Rect, content_rows: usize) -> u16 {
     (content_rows as u16 + 2).min(max_height).min(area.height)
 }
 
+/// The Conflict modal pins its decision block (choose heading, r/d/o
+/// options, blank line, Esc keep-editing) below the scrollable diff. Count
+/// the source lines built by `modal_lines` for that block.
+const MODAL_PINNED_CONFLICT_LINES: usize = 7;
+
+/// Wrapped-row geometry for a modal. `pinned_rows` are always drawn at the
+/// bottom of the popup; the remaining rows form a scrollable body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ModalLayout {
+    body_rows: usize,
+    body_viewport: usize,
+    pinned_rows: usize,
+    pinned_start: usize,
+    scroll_max: u16,
+    inner_height: usize,
+}
+
+fn modal_layout(
+    modal: &Modal,
+    lines: &[Line<'static>],
+    width: u16,
+    max_inner: usize,
+) -> ModalLayout {
+    let inner_width = width.saturating_sub(2).max(1) as usize;
+    let max_inner = max_inner.max(1);
+    let (pinned_start, pinned_rows) = if matches!(modal, Modal::Conflict { .. }) {
+        let split = lines.len().saturating_sub(MODAL_PINNED_CONFLICT_LINES);
+        let pinned = wrapped_rows(&lines[split..], inner_width);
+        if pinned > 0 && pinned < max_inner {
+            (split, pinned)
+        } else {
+            (lines.len(), 0)
+        }
+    } else {
+        (lines.len(), 0)
+    };
+    let body_rows = wrapped_rows(&lines[..pinned_start], inner_width);
+    let body_viewport = max_inner.saturating_sub(pinned_rows).max(1);
+    let inner_height = if pinned_rows > 0 {
+        body_rows.min(body_viewport) + pinned_rows
+    } else {
+        body_rows.min(body_viewport)
+    }
+    .max(1);
+    ModalLayout {
+        body_rows,
+        body_viewport,
+        pinned_rows,
+        pinned_start,
+        scroll_max: body_rows
+            .saturating_sub(body_viewport)
+            .min(u16::MAX as usize) as u16,
+        inner_height,
+    }
+}
+
 fn render_modal(frame: &mut Frame, area: Rect, app: &App) {
     let Some(modal) = &app.modal else {
         return;
     };
     let (title, lines) = modal_lines(modal, app, area);
     let width = area.width.saturating_sub(4).clamp(20, 72).min(area.width);
-    // The status message view must show the full wrapped error text, so its
-    // height follows wrapped rows rather than source line count. It also
-    // leaves the footer (scroll/close hints) uncovered by staying above it.
-    let content_rows = if matches!(modal, Modal::Message { .. }) {
-        wrapped_rows(&lines, width.saturating_sub(2).max(1) as usize)
-    } else {
-        lines.len()
-    };
-    let height = if matches!(modal, Modal::Message { .. }) {
-        message_modal_height(app, area, content_rows)
-    } else {
-        (content_rows as u16 + 2).min(area.height)
-    };
-    let scroll = match modal {
-        Modal::Message { scroll, .. } => {
-            let inner = height.saturating_sub(2) as usize;
-            (*scroll).min(content_rows.saturating_sub(inner).min(u16::MAX as usize) as u16)
-        }
-        _ => 0,
-    };
+    if matches!(modal, Modal::Message { .. }) {
+        // The status message view shows the full wrapped error text; its
+        // height follows wrapped rows and leaves the footer uncovered.
+        let content_rows = wrapped_rows(&lines, width.saturating_sub(2).max(1) as usize);
+        let height = message_modal_height(app, area, content_rows);
+        let scroll = match modal {
+            Modal::Message { scroll, .. } => {
+                let inner = height.saturating_sub(2) as usize;
+                (*scroll).min(content_rows.saturating_sub(inner).min(u16::MAX as usize) as u16)
+            }
+            _ => 0,
+        };
+        let x = area.x + area.width.saturating_sub(width) / 2;
+        let y = area.y + area.height.saturating_sub(height) / 2;
+        let popup = Rect::new(x, y, width, height);
+        frame.render_widget(Clear, popup);
+        frame.render_widget(
+            Paragraph::new(Text::from(lines))
+                .block(block(&format!("[modal] {title}"), app.theme))
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
+            popup,
+        );
+        return;
+    }
+    // Every other modal is bounded by the wrapped rows and never covers the
+    // global footer, so key hints stay visible below the popup.
+    let footer_height = footer_line_count(app, area.width as usize) as u16;
+    // Center within the rows above the footer so the popup can never cover it.
+    let above_footer = area.height.saturating_sub(footer_height);
+    let max_height = above_footer.max(4).min(area.height);
+    let max_inner = max_height.saturating_sub(2).max(1) as usize;
+    let layout = modal_layout(modal, &lines, width, max_inner);
+    let height = (layout.inner_height as u16 + 2).min(area.height);
+    let scroll = app.modal_scroll.min(layout.scroll_max);
     let x = area.x + area.width.saturating_sub(width) / 2;
-    let y = area.y + area.height.saturating_sub(height) / 2;
+    let y = area.y + above_footer.saturating_sub(height) / 2;
     let popup = Rect::new(x, y, width, height);
+    let title = if layout.scroll_max > 0 {
+        let first = scroll as usize + 1;
+        let last = (scroll as usize + layout.body_viewport).min(layout.body_rows);
+        let range = tr!(app.lang, Key::RowsRange, first, last, layout.body_rows);
+        format!("{title}  {range}")
+    } else {
+        title
+    };
     frame.render_widget(Clear, popup);
-    frame.render_widget(
-        Paragraph::new(Text::from(lines))
-            .block(block(&format!("[modal] {title}"), app.theme))
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0)),
-        popup,
+    frame.render_widget(block(&format!("[modal] {title}"), app.theme), popup);
+    let inner = Rect::new(
+        popup.x.saturating_add(1),
+        popup.y.saturating_add(1),
+        popup.width.saturating_sub(2),
+        popup.height.saturating_sub(2),
     );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let pinned_height = (layout.pinned_rows as u16).min(inner.height);
+    let body_height = inner.height.saturating_sub(pinned_height);
+    if body_height > 0 && layout.pinned_start > 0 {
+        let body_area = Rect::new(inner.x, inner.y, inner.width, body_height);
+        frame.render_widget(
+            Paragraph::new(Text::from(lines[..layout.pinned_start].to_vec()))
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
+            body_area,
+        );
+    }
+    if pinned_height > 0 && layout.pinned_start < lines.len() {
+        let pinned_area = Rect::new(
+            inner.x,
+            inner.y + inner.height - pinned_height,
+            inner.width,
+            pinned_height,
+        );
+        frame.render_widget(
+            Paragraph::new(Text::from(lines[layout.pinned_start..].to_vec()))
+                .wrap(Wrap { trim: false }),
+            pinned_area,
+        );
+    }
 }
 
 fn diff_value(language: Language, value: &str, ascii: bool) -> String {
@@ -5146,6 +5283,26 @@ mod tests {
             "loader target is clipped at 80x24: {rendered_80}"
         );
         assert!(rendered_80.contains("Bash"), "{rendered_80}");
+        for label in ["Zsh", "PowerShell 5.1", "PowerShell 7"] {
+            assert!(
+                rendered_80.contains(label),
+                "missing {label} at 80x24: {rendered_80}"
+            );
+        }
+        assert!(rendered_80.contains("[1/4]"), "{rendered_80}");
+        // The embedded screen uses the global footer/status only: no duplicate
+        // Keys/Status panes and every key group appears once.
+        assert_eq!(
+            rendered_80.matches("Enter preview/apply").count(),
+            1,
+            "{rendered_80}"
+        );
+        assert!(!rendered_80.contains("╭Keys"), "{rendered_80}");
+        assert!(!rendered_80.contains("╭Status"), "{rendered_80}");
+        assert!(
+            rendered_80.contains("Detecting shells"),
+            "setup status must be surfaced in the footer: {rendered_80}"
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -5871,19 +6028,28 @@ mod tests {
         for expected in [
             "Shell 集成（首次运行）",
             "未找到",
-            "按键",
-            "状态",
             "Space 选择",
             "Enter 预览/应用",
             "e 路径",
             "c 默认值",
             "q 跳过/返回",
+            "[1/4]",
+            "正在检测 Shell",
         ] {
             assert!(
                 setup_rendered.contains(expected),
                 "missing {expected}: {setup_rendered}"
             );
         }
+        // Embedded setup has a single key bar and status line (the global
+        // footer); the internal duplicate panes are gone.
+        assert_eq!(
+            setup_rendered.matches("Enter 预览/应用").count(),
+            1,
+            "{setup_rendered}"
+        );
+        assert!(!setup_rendered.contains("╭Keys"), "{setup_rendered}");
+        assert!(!setup_rendered.contains("╭Status"), "{setup_rendered}");
         for old in [
             "Shell integration (first run)",
             "Space select",
@@ -5897,6 +6063,14 @@ mod tests {
                 "english leak {old}: {setup_rendered}"
             );
         }
+        // All four shells are visible at the minimum 80x24 frame now that the
+        // duplicate panels no longer consume most of the body.
+        let setup_80 = render_string(&mut app, 80, 24);
+        for label in ["Bash", "Zsh", "PowerShell 5.1", "PowerShell 7"] {
+            assert!(setup_80.contains(label), "missing {label}: {setup_80}");
+        }
+        assert!(setup_80.contains("[1/4]"), "{setup_80}");
+        assert_eq!(setup_80.matches("Enter 预览/应用").count(), 1, "{setup_80}");
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -8768,6 +8942,341 @@ mod tests {
             normalized_screen(&rendered).contains("!m"),
             "path input must receive ! and m: {rendered}"
         );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    fn setup_rows_for_test() -> Vec<aliasmgr_core::detection::ShellInstallation> {
+        vec![
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::Bash,
+                executable: None,
+                detected: false,
+                source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+                version: None,
+                wsl: false,
+            },
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::Zsh,
+                executable: None,
+                detected: false,
+                source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+                version: None,
+                wsl: false,
+            },
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::PowerShell5,
+                executable: None,
+                detected: false,
+                source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+                version: None,
+                wsl: false,
+            },
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::PowerShell7,
+                executable: None,
+                detected: false,
+                source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+                version: None,
+                wsl: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn embedded_shell_setup_footer_tracks_sub_modes_at_80x24() {
+        let (root, mut app) = test_app("setup-modes");
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(setup_rows_for_test());
+        app.screen = Screen::ShellSetup(Box::new(setup));
+
+        let list = render_string(&mut app, 80, 24);
+        for label in ["Bash", "Zsh", "PowerShell 5.1", "PowerShell 7"] {
+            assert!(list.contains(label), "missing {label}: {list}");
+        }
+        assert!(list.contains("[1/4]"), "{list}");
+        assert!(list.contains("Enter preview/apply"), "{list}");
+        assert!(list.contains("e paths"), "{list}");
+        assert!(list.contains("c defaults"), "{list}");
+        assert_eq!(list.matches("Enter preview/apply").count(), 1, "{list}");
+        assert!(!list.contains("╭Keys"), "{list}");
+        assert!(!list.contains("╭Status"), "{list}");
+        assert!(list.contains("Detecting shells"), "{list}");
+
+        // PathInput: footer switches to the text-entry keys and the prompt is
+        // shown in the single global status line.
+        press_key(&mut app, crossterm::event::KeyCode::Char('e'));
+        let path = render_string(&mut app, 80, 24);
+        assert!(path.contains("switch field"), "{path}");
+        assert!(path.contains("next/confirm"), "{path}");
+        assert!(path.contains("Esc cancel"), "{path}");
+        assert!(!path.contains("e paths"), "{path}");
+        assert!(!path.contains("c defaults"), "{path}");
+        assert!(path.contains("Enter an absolute executable path"), "{path}");
+
+        // Needs-path choice mode.
+        if let Screen::ShellSetup(state) = &mut app.screen {
+            state.set_needs_path_choice_for_test(ShellKind::Bash);
+        }
+        let choice = render_string(&mut app, 80, 24);
+        assert!(choice.contains("1 install instructions"), "{choice}");
+        assert!(choice.contains("2 enter paths"), "{choice}");
+        assert!(choice.contains("3/Esc cancel"), "{choice}");
+
+        // Confirm mode.
+        if let Screen::ShellSetup(state) = &mut app.screen {
+            state.set_confirm_mode_for_test();
+        }
+        let confirm = render_string(&mut app, 80, 24);
+        assert!(confirm.contains("y apply"), "{confirm}");
+        assert!(confirm.contains("Up/Down scroll"), "{confirm}");
+        assert!(confirm.contains("n/Esc cancel"), "{confirm}");
+        assert!(!confirm.contains("e paths"), "{confirm}");
+
+        // Result mode returns to the caller.
+        if let Screen::ShellSetup(state) = &mut app.screen {
+            state.set_result_mode_for_test();
+        }
+        let result = render_string(&mut app, 80, 24);
+        assert!(result.contains("Enter/Esc continue"), "{result}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn embedded_shell_setup_wsl_status_and_zh_mode_footer_are_localized() {
+        let (root, mut app) = test_app("setup-wsl-status");
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(vec![aliasmgr_core::detection::ShellInstallation {
+            kind: ShellKind::Bash,
+            executable: Some(PathBuf::from(r"C:\Windows\System32\bash.exe")),
+            detected: true,
+            source: aliasmgr_core::detection::ShellDetectionSource::Wsl,
+            version: None,
+            wsl: true,
+        }]);
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        press_key(&mut app, crossterm::event::KeyCode::Enter);
+        assert!(matches!(
+            &app.screen,
+            Screen::ShellSetup(state) if state.accepts_text_input()
+        ));
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("WSL launcher detected"), "{rendered}");
+        assert!(
+            rendered.contains("run doctor inside the") && rendered.contains("distribution."),
+            "long setup status is clipped at 80x24: {rendered}"
+        );
+        assert!(rendered.contains("switch field"), "{rendered}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (zh_root, mut zh_app) = test_app_zh("setup-zh-modes");
+        let paths = aliasmgr_core::config::AppPaths {
+            root: zh_root.clone(),
+        };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(setup_rows_for_test());
+        zh_app.screen = Screen::ShellSetup(Box::new(setup));
+        let list = render_string(&mut zh_app, 80, 24);
+        for label in ["Bash", "Zsh", "PowerShell 5.1", "PowerShell 7"] {
+            assert!(list.contains(label), "missing {label}: {list}");
+        }
+        assert_eq!(list.matches("Enter 预览/应用").count(), 1, "{list}");
+        assert!(list.contains("[1/4]"), "{list}");
+        assert!(
+            !list.contains("╭Keys") && !list.contains("╭Status"),
+            "{list}"
+        );
+        if let Screen::ShellSetup(state) = &mut zh_app.screen {
+            state.set_needs_path_choice_for_test(ShellKind::Bash);
+        }
+        let choice = render_string(&mut zh_app, 80, 24);
+        assert!(choice.contains("1 安装说明"), "{choice}");
+        assert!(choice.contains("2 输入路径"), "{choice}");
+        assert!(choice.contains("3/Esc 取消"), "{choice}");
+        if let Screen::ShellSetup(state) = &mut zh_app.screen {
+            state.set_confirm_mode_for_test();
+        }
+        let confirm = render_string(&mut zh_app, 80, 24);
+        assert!(confirm.contains("y 应用"), "{confirm}");
+        assert!(confirm.contains("n/Esc 取消"), "{confirm}");
+        assert!(!confirm.contains("e 路径"), "{confirm}");
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn conflict_modal_at_80x24_pins_options_and_scrolls_wrapped_diff() {
+        let (root, mut app) = test_app("conflict-80x24");
+        let base = AliasRecord {
+            name: "gs".into(),
+            description: "base description".into(),
+            executable: "git".into(),
+            fixed_args: vec!["status".into()],
+            shells: vec![ShellKind::Bash],
+            tags: vec!["git".into()],
+            ..Default::default()
+        };
+        let mut current = base.clone();
+        current.name = "gs-renamed-externally-with-a-very-long-name".into();
+        current.description =
+            "an external description long enough to wrap across several rows in the conflict diff"
+                .into();
+        current.target_type = aliasmgr_core::model::TargetType::PythonScript;
+        current.executable = "python".into();
+        current.fixed_args = vec!["-m".into(), "module".into(), "with".into(), "args".into()];
+        current.pass_args = true;
+        current.working_directory = Some("/tmp/external-working-directory".into());
+        current
+            .environment
+            .insert("TOKEN".into(), "secret-value".into());
+        current.shells = vec![ShellKind::Bash, ShellKind::Zsh];
+        current.tags = vec!["external".into(), "a-very-long-external-tag".into()];
+        current.path_mode = aliasmgr_core::model::PathMode::RelativeToWorkingDirectory;
+        current.restriction = Some(aliasmgr_core::model::PathRestriction {
+            mode: aliasmgr_core::model::RestrictionMode::Whitelist,
+            paths: vec!["/tmp".into()],
+        });
+        current.enabled = false;
+        current.revision = base.revision + 1;
+        app.modal = Some(Modal::Conflict {
+            base: Box::new(base),
+            current: Box::new(current),
+        });
+        app.dirty = true;
+        let rendered = render_string(&mut app, 80, 24);
+        for expected in [
+            "Record changed elsewhere",
+            "reload latest",
+            "discard draft and go back",
+            "overwrite with this draft (explicit)",
+            "Esc keep editing without saving",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "missing {expected}: {rendered}"
+            );
+        }
+        assert!(!rendered.contains("secret-value"), "{rendered}");
+        assert!(
+            rendered.lines().last().unwrap().contains("[info]"),
+            "modal must not cover the footer: {rendered}"
+        );
+        assert!(
+            app.modal_max_scroll > 0,
+            "13 differing fields must wrap beyond the viewport: {rendered}"
+        );
+        press_key(&mut app, crossterm::event::KeyCode::End);
+        assert_eq!(app.modal_scroll, app.modal_max_scroll);
+        let scrolled = render_string(&mut app, 80, 24);
+        for expected in [
+            "discard draft and go back",
+            "overwrite with this draft (explicit)",
+            "Esc keep editing without saving",
+        ] {
+            assert!(
+                scrolled.contains(expected),
+                "pinned option {expected} scrolled away: {scrolled}"
+            );
+        }
+        assert!(
+            scrolled.lines().last().unwrap().contains("[info]"),
+            "scrolled modal must not cover the footer: {scrolled}"
+        );
+        // Unknown keys keep the modal open and explain the available keys.
+        press_key(&mut app, crossterm::event::KeyCode::Char('z'));
+        assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
+        assert!(
+            app.status.text.contains("Choose r reload"),
+            "{}",
+            app.status.text
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn long_confirm_bulk_and_rename_modals_wrap_and_scroll_above_the_footer() {
+        let (root, mut app) = test_app("long-modals");
+        let long_name = "very-long-alias-name-".repeat(30);
+        let alias = AliasRecord {
+            name: long_name.clone(),
+            executable: "tool".into(),
+            description: "description ".repeat(20),
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        app.modal = Some(Modal::ConfirmDelete {
+            alias: Box::new(alias.clone()),
+        });
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("y confirm delete (!)"), "{rendered}");
+        assert!(
+            rendered.lines().last().unwrap().contains("Ready"),
+            "{rendered}"
+        );
+        assert!(app.modal_max_scroll > 0, "{rendered}");
+        press_key(&mut app, crossterm::event::KeyCode::PageDown);
+        assert!(app.modal_scroll > 0, "{rendered}");
+
+        app.modal = Some(Modal::ConfirmBulkDelete {
+            aliases: (0..6)
+                .map(|index| {
+                    let mut record = alias.clone();
+                    record.name = format!("{index}-{long_name}");
+                    record
+                })
+                .collect(),
+        });
+        app.modal_scroll = 0;
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("y confirm delete (!)"), "{rendered}");
+        assert!(
+            rendered.lines().last().unwrap().contains("Ready"),
+            "{rendered}"
+        );
+        assert!(app.modal_max_scroll > 0, "{rendered}");
+
+        app.modal = Some(Modal::Rename {
+            input: crate::input::TextInput::new("renamed-with-a-very-long-name"),
+            alias: Box::new(alias),
+            error: Some("a long validation error ".repeat(60)),
+        });
+        app.modal_scroll = 0;
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("Enter rename"), "{rendered}");
+        assert!(rendered.contains("New name:"), "{rendered}");
+        assert!(
+            rendered.lines().last().unwrap().contains("Ready"),
+            "{rendered}"
+        );
+        assert!(app.modal_max_scroll > 0, "{rendered}");
+        press_key(&mut app, crossterm::event::KeyCode::PageDown);
+        assert!(app.modal_scroll > 0, "{rendered}");
+        // Text entry still goes to the input, not to modal scroll keys.
+        press_key(&mut app, crossterm::event::KeyCode::Char('j'));
+        if let Some(Modal::Rename { input, .. }) = &app.modal {
+            assert_eq!(input.value(), "renamed-with-a-very-long-namej");
+        } else {
+            panic!("rename modal must stay open");
+        }
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
