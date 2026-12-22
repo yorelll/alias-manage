@@ -473,3 +473,19 @@ test("tier B busy accessible names keep the visible busy label prefix", () => {
   assert.equal(t("en", "shellSetup.reenableBusyAria", { shell: "Bash" }), "Re-enabling…: Bash");
   assert.equal(t("zh", "shellSetup.previewEditorBusyAria", { shell: "Bash" }), "预览中…：Bash");
 });
+
+test("tier C: landmark and skip-link copy exists in both languages", () => {
+  for (const key of [
+    "shellSetup.wizardRegion",
+    "shellSetup.bannerRegion",
+    "nav.skipToMain",
+  ] as const) {
+    const enValue = t("en", key);
+    const zhValue = t("zh", key);
+    assert.ok(enValue.trim().length > 0, `en:${key} is empty`);
+    assert.ok(zhValue.trim().length > 0, `zh:${key} is empty`);
+    assert.notEqual(enValue, zhValue, `${key} must be translated`);
+  }
+  assert.equal(t("en", "nav.skipToMain"), "Skip to main content");
+  assert.equal(t("zh", "nav.skipToMain"), "跳到主内容");
+});

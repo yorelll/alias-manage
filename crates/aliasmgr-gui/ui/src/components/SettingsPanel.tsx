@@ -275,10 +275,12 @@ export function SettingsPanel({
         <div className="field field-full">
           <span title={configDirExplanation(language)}>{t("settings.configDirectory")}</span>
           <input
+            name="config-directory"
             value={draft.config_directory}
             readOnly
             aria-readonly="true"
             aria-label={t("settings.configDirectory")}
+            autoComplete="off"
             spellCheck={false}
             aria-describedby="config-directory-hint"
             title={configDirExplanation(language)}
@@ -305,6 +307,8 @@ export function SettingsPanel({
         <label className="field">
           <span>{t("settings.language")}</span>
           <select
+            name="language"
+            autoComplete="off"
             value={draft.language}
             onChange={(event) => changeLanguage(event.target.value)}
           >
@@ -314,7 +318,7 @@ export function SettingsPanel({
 
         <label className="field">
           <span>{t("settings.defaultShell")}</span>
-          <select value={draft.default_shell} onChange={(event) => edit({ default_shell: event.target.value })}>
+          <select name="default-shell" autoComplete="off" value={draft.default_shell} onChange={(event) => edit({ default_shell: event.target.value })}>
             {SHELLS.map((shell) => <option key={shell} value={shell}>{shellLabel(shell, language)}</option>)}
           </select>
         </label>
@@ -323,6 +327,8 @@ export function SettingsPanel({
           <span>{t("settings.backupKeep")}</span>
           <input
             type="number"
+            name="backup-keep"
+            autoComplete="off"
             min={0}
             step={1}
             value={draft.backup_keep}
@@ -334,6 +340,8 @@ export function SettingsPanel({
           <span>{t("settings.logKeep")}</span>
           <input
             type="number"
+            name="log-keep"
+            autoComplete="off"
             min={0}
             step={1}
             value={draft.log_keep}
@@ -344,6 +352,7 @@ export function SettingsPanel({
         <label className="check-row field-full">
           <input
             type="checkbox"
+            name="allow-relative-paths"
             checked={draft.allow_relative_paths}
             onChange={(event) => edit({ allow_relative_paths: event.target.checked })}
           />
@@ -353,6 +362,7 @@ export function SettingsPanel({
         <label className="check-row field-full">
           <input
             type="checkbox"
+            name="auto-sync"
             checked={draft.auto_sync}
             onChange={(event) => edit({ auto_sync: event.target.checked })}
           />

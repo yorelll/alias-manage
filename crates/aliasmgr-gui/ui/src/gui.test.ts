@@ -1543,7 +1543,7 @@ test("A8: pages share one title scale, start position and header spacing", async
   assert.equal(settings.includes("<h1"), false, "the Settings panel must not render a duplicate page h1");
   assert.match(shellWizard, /<h2 id="shell-setup-title" className="page-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.match(app, /<main className="page-area" ref=\{pageAreaRef\}>/);
+  assert.match(app, /<main id="main-content" className="page-area" ref=\{pageAreaRef\} tabIndex=\{-1\}>/);
   assert.match(app, /<h1 className="page-title" tabIndex=\{-1\}>\{i18n\.t\("sync\.title"\)\}<\/h1>/);
   assert.ok(app.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>{i18n.t("settings.title")}</h1>'));
   assert.ok(app.includes('data-testid="shell-setup-banner"'));
@@ -1559,7 +1559,7 @@ test("A9: each page has a focusable heading and navigation moves focus to it", a
     "focusPageHeading.current = id !== page",
     "focusPageHeading.current = false",
     "pageAreaRef.current?.querySelector",
-    "<main className=\"page-area\"",
+    "<main id=\"main-content\" className=\"page-area\"",
   ]) {
     assert.ok(app.includes(fragment), `App is missing ${fragment}`);
   }
@@ -3272,3 +3272,177 @@ test("C5: the flush status drawer header draws its focus ring inside the viewpor
     "the shared focus ring remains 3px for all other controls");
 });
 
+test("C6: identifier and form fields opt out of spellcheck/autofill and carry names", async () => {
+  const wizard = await source("AliasWizard");
+  const element = (text: string, marker: string, end = "/>") => {
+    const start = text.indexOf(marker);
+    assert.ok(start >= 0, `missing ${marker}`);
+    const stop = text.indexOf(end, start);
+    assert.ok(stop > start, `unterminated ${marker}`);
+    return text.slice(start, stop + end.length);
+  };
+  const nameInput = element(wizard, 'id="alias-name"');
+  for (const fragment of [
+    'name="alias-name"',
+    'autoComplete="off"',
+    'autoCapitalize="off"',
+    "spellCheck={false}",
+    "aria-invalid={fieldErrors.name ? true : undefined}",
+    'aria-describedby={fieldErrors.name ? "alias-name-error" : undefined}',
+  ]) {
+    assert.ok(nameInput.includes(fragment), `alias name input is missing ${fragment}`);
+  }
+  const targetInput = element(wizard, 'id="alias-target"');
+  for (const fragment of ['name="alias-target"', 'autoComplete="off"', 'autoCapitalize="off"', "spellCheck={false}"]) {
+    assert.ok(targetInput.includes(fragment), `alias target input is missing ${fragment}`);
+  }
+  assert.ok(wizard.includes('name="alias-target-type"'));
+  const description = element(wizard, "<textarea");
+  for (const fragment of ['name="alias-description"', 'autoComplete="off"']) {
+    assert.ok(description.includes(fragment), `alias description is missing ${fragment}`);
+  }
+  assert.ok(wizard.includes('name="alias-working-directory"'));
+  assert.ok(wizard.includes('name="alias-shells"'));
+
+  const tagInput = await source("TagInput");
+  const tagMarker = "id={inputId}";
+  const tagIndex = tagInput.indexOf(tagMarker);
+  const tagStart = tagInput.lastIndexOf("<input", tagIndex);
+  const tagEnd = tagInput.indexOf("/>", tagIndex) + 2;
+  assert.ok(tagIndex > 0 && tagStart > 0 && tagEnd > tagStart);
+  const tagField = tagInput.slice(tagStart, tagEnd);
+  for (const fragment of [
+    'name="tag-input"',
+    'aria-label={text}',
+    'autoComplete="off"',
+    'autoCapitalize="off"',
+    "spellCheck={false}",
+  ]) {
+    assert.ok(tagField.includes(fragment), `TagInput field is missing ${fragment}`);
+  }
+
+  const search = await source("SearchBar");
+  const searchInput = element(search, 'id="alias-search-input"');
+  for (const fragment of [
+    'id="alias-search-input"',
+    'name="alias-search"',
+    'type="search"',
+    'aria-label={t("aliases.search")}',
+    'placeholder={t("aliases.search")}',
+    'autoComplete="off"',
+    'autoCapitalize="off"',
+    "spellCheck={false}",
+  ]) {
+    assert.ok(searchInput.includes(fragment), `SearchBar input is missing ${fragment}`);
+  }
+
+  const settings = await source("SettingsPanel");
+  for (const fragment of [
+    'name="config-directory"',
+    'name="language"',
+    'name="default-shell"',
+    'name="backup-keep"',
+    'name="log-keep"',
+    'name="allow-relative-paths"',
+    'name="auto-sync"',
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
+  }
+  assert.ok((settings.match(/autoComplete="off"/g) ?? []).length >= 5,
+    "Settings selects/numbers and the read-only config directory disable autocomplete");
+  const configBlock = element(settings, 'name="config-directory"');
+  assert.ok(configBlock.includes('autoComplete="off"') && configBlock.includes("spellCheck={false}"));
+
+  const importer = await source("ImportPanel");
+  const fileInput = element(importer, 'id="import-file-input"');
+  for (const fragment of ['id="import-file-input"', 'name="import-file"', 'type="file"', 'className="visually-hidden"', 'accept=".json,.toml"', 'aria-describedby="import-file-label import-file-name"']) {
+    assert.ok(fileInput.includes(fragment), `ImportPanel file input is missing ${fragment}`);
+  }
+});
+
+test("C7: the search box keeps a persistent visible label and wraps inside the toolbar", async () => {
+  const search = await source("SearchBar");
+  const label = '<label className="search-label" htmlFor="alias-search-input">{t("aliases.search")}</label>';
+  assert.ok(search.includes(label), "the visible search label must reference the search input");
+  assert.ok(search.indexOf(label) < search.indexOf('id="alias-search-input"'),
+    "the label precedes its input in the search bar");
+  assert.ok(search.includes('aria-label={t("aliases.search")}'));
+  const css = await stylesText();
+  const bar = ruleBody(css, ".search-bar {");
+  assert.match(bar, /display:\s*flex;/);
+  assert.match(bar, /flex-wrap:\s*wrap;/);
+  assert.match(bar, /min-width:\s*0;/);
+  assert.match(bar, /max-width:\s*100%;/);
+  const labelRule = ruleBody(css, ".search-label {");
+  assert.match(labelRule, /color:\s*var\(--text-subtle\);/);
+  assert.match(labelRule, /font-size:\s*var\(--font-sm\);/);
+  assert.match(labelRule, /font-weight:\s*600;/);
+  assert.match(labelRule, /white-space:\s*nowrap;/);
+});
+
+test("C8: the restriction editor group is named and its fields carry hint/error links", async () => {
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    '<span id="alias-restriction-label">{t("wizard.restriction")}</span>',
+    'aria-labelledby="alias-restriction-label"',
+    'aria-describedby={`alias-restriction-hint${fieldErrors.restriction ? " alias-restriction-error" : ""}`}',
+    '<p className="hint" id="alias-restriction-hint">{t("wizard.restrictionHint")}</p>',
+    'name="alias-restriction-mode"',
+    'name="alias-restriction-path"',
+    'aria-invalid={fieldErrors.restriction ? true : undefined}',
+    'aria-describedby={fieldErrors.restriction ? "alias-restriction-hint alias-restriction-error" : "alias-restriction-hint"}',
+    'id="alias-restriction-error"',
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  const groupStart = wizard.indexOf('className="field field-full restriction-editor"');
+  const groupTag = wizard.slice(wizard.lastIndexOf("<div", groupStart), wizard.indexOf(">", groupStart));
+  assert.match(groupTag, /role="group"/);
+  assert.match(groupTag, /aria-labelledby="alias-restriction-label"/);
+  assert.match(groupTag, /aria-describedby=/);
+  const modeStart = wizard.indexOf('name="alias-restriction-mode"');
+  const modeSelect = wizard.slice(wizard.lastIndexOf("<select", modeStart), wizard.indexOf(">", modeStart));
+  assert.equal(modeSelect.includes("aria-invalid"), false,
+    "the mode select is always a valid enum; the path input owns the restriction error");
+});
+
+test("C9: the light palette declares color-scheme: light", async () => {
+  const css = await stylesText();
+  const rootStart = css.indexOf(":root {");
+  const rootEnd = css.indexOf("}", rootStart) + 1;
+  assert.ok(rootStart >= 0 && rootEnd > rootStart);
+  assert.match(css.slice(rootStart, rootEnd), /color-scheme:\s*light;/);
+  assert.equal(css.includes("prefers-color-scheme: dark"), false,
+    "the fix pins native controls to the light palette without adding a dark theme");
+});
+
+test("C10: a keyboard skip link precedes the sidebar and targets the main region", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const skip = app.indexOf('className="skip-link"');
+  const nav = app.indexOf('<nav className="sidebar"');
+  assert.ok(skip > 0 && nav > skip, "the skip link must precede the sidebar navigation");
+  for (const fragment of [
+    'href="#main-content"',
+    "event.preventDefault();",
+    "const main = pageAreaRef.current;",
+    "main.focus({ preventScroll: true });",
+    'main.scrollIntoView?.({ block: "start" });',
+    '{i18n.t("nav.skipToMain")}',
+    '<main id="main-content" className="page-area" ref={pageAreaRef} tabIndex={-1}>',
+  ]) {
+    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
+  }
+  assert.equal((app.match(/id="main-content"/g) ?? []).length, 1, "main-content id must stay unique");
+  assert.equal((app.match(/<main\b/g) ?? []).length, 1, "only one main landmark may exist");
+
+  const css = await stylesText();
+  const skipRule = ruleBody(css, ".skip-link {");
+  assert.match(skipRule, /position:\s*fixed;/);
+  assert.match(skipRule, /width:\s*1px;/);
+  assert.match(skipRule, /height:\s*1px;/);
+  assert.match(skipRule, /overflow:\s*hidden;/);
+  assert.match(skipRule, /clip-path:\s*inset\(50%\);/);
+  assert.match(skipRule, /white-space:\s*nowrap;/);
+  assert.match(css, /\.skip-link:focus-visible \{\s*width:\s*auto;\s*height:\s*auto;\s*overflow:\s*visible;\s*clip-path:\s*none;\s*outline: 3px solid var\(--focus-ring\);\s*outline-offset:\s*2px;\s*\}/);
+  assert.match(css, /main\[tabindex="-1"\]:focus-visible \{ outline: none; \}/);
+});

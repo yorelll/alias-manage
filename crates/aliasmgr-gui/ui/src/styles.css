@@ -3,6 +3,7 @@
 /* Motion tokens: short, directed transitions only. Colour transitions are
    kept under reduced-motion; press scaling and chevron rotation are not. */
 :root {
+  color-scheme: light;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --dur-hover: 160ms;
   --dur-press: 120ms;
@@ -140,6 +141,34 @@ h4 { font-size: var(--font-md); }
 .main-content { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; }
 .main-scroll { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-x: hidden; overflow-y: auto; scroll-padding-top: 64px; }
 .page-area { flex: 1; padding: var(--space-8); min-width: 0; }
+/* Keyboard-only skip link: off-screen until focused, outside the flex flow. */
+.skip-link {
+  position: fixed;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 30;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  padding: var(--space-1-5) var(--space-3);
+  border: 1px solid var(--accent-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-on-accent);
+  background: var(--accent-strong);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.skip-link:focus-visible {
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+main[tabindex="-1"]:focus-visible { outline: none; }
 .page-area > div { max-width: var(--content-max); margin-inline: auto; }
 .page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-5); }
 .page-title { margin: 0; }
@@ -163,7 +192,8 @@ h4 { font-size: var(--font-md); }
 .status-value { overflow-wrap: anywhere; }
 .status-unavailable { grid-column: 1 / -1; color: var(--danger); }
 .alias-toolbar { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; margin: var(--space-5) 0; }
-.search-bar { display: flex; gap: var(--space-2); align-items: center; }
+.search-bar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; min-width: 0; max-width: 100%; }
+.search-label { color: var(--text-subtle); font-size: var(--font-sm); font-weight: 600; white-space: nowrap; }
 .tag-facet { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
 .tag-facet button.selected { background: var(--accent); border-color: var(--accent-strong); color: var(--text-on-accent); font-weight: 600; }
 .alias-table { width: 100%; border-collapse: collapse; background: var(--surface-raised); border-radius: var(--radius-lg); overflow: hidden; }

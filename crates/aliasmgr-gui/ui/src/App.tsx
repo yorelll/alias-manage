@@ -700,6 +700,19 @@ export function App() {
   return (
     <I18nContext.Provider value={i18n}>
       <div className="app-layout">
+        <a
+          className="skip-link"
+          href="#main-content"
+          onClick={(event) => {
+            event.preventDefault();
+            const main = pageAreaRef.current;
+            if (!main) return;
+            main.focus({ preventScroll: true });
+            main.scrollIntoView?.({ block: "start" });
+          }}
+        >
+          {i18n.t("nav.skipToMain")}
+        </a>
         <nav className="sidebar" aria-label={i18n.t("nav.aria")}>
           <span className="sidebar-title">{i18n.t("app.title")}</span>
           <ul className="sidebar-nav">
@@ -750,7 +763,7 @@ export function App() {
               </div>
             </div>
           )}
-          <main className="page-area" ref={pageAreaRef}>
+          <main id="main-content" className="page-area" ref={pageAreaRef} tabIndex={-1}>
             {/* Pages stay mounted so drafts survive navigation; inactive pages
                 are hidden from layout, the accessibility tree, and tab order. */}
             <div hidden={page !== "aliases"} data-page="aliases"><AliasesPage refreshToken={dataVersion} onOpenImport={openImportPage} onOpenShellSetup={openShellSetup} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} /></div>

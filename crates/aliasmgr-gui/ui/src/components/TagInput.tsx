@@ -45,11 +45,14 @@ export function TagInput({ tags, suggestions, onChange, label, id }: TagInputPro
       </div>
       <input
         id={inputId}
+        name="tag-input"
         aria-label={text}
         value={value}
         list={listId}
         placeholder={t("wizard.tagPlaceholder")}
         autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
         onChange={(event) => setValue(event.target.value)}
         onBlur={add}
         onKeyDown={(event) => {

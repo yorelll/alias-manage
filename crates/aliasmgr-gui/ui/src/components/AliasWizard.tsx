@@ -324,11 +324,14 @@ export function AliasWizard({
           <label className="field-label" htmlFor="alias-name">{t("wizard.name")}</label>
           <input
             id="alias-name"
+            name="alias-name"
             ref={nameRef}
             value={draft.name}
             onChange={(event) => update({ name: event.target.value })}
             placeholder={t("wizard.namePlaceholder")}
             autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
             aria-invalid={fieldErrors.name ? true : undefined}
             aria-describedby={fieldErrors.name ? "alias-name-error" : undefined}
           />
@@ -339,6 +342,8 @@ export function AliasWizard({
           <label className="field-label" htmlFor="alias-target-type">{t("wizard.targetType")}</label>
           <select
             id="alias-target-type"
+            name="alias-target-type"
+            autoComplete="off"
             value={draft.target_type}
             aria-invalid={fieldErrors.target_type ? true : undefined}
             aria-describedby={fieldErrors.target_type ? "alias-target-type-error alias-target-type-hint" : "alias-target-type-hint"}
@@ -360,10 +365,12 @@ export function AliasWizard({
           <label className="field-label" htmlFor="alias-target">{t("wizard.targetLabel")}</label>
           <input
             id="alias-target"
+            name="alias-target"
             value={draft.executable}
             onChange={(event) => update({ executable: event.target.value })}
             placeholder={t("wizard.targetPlaceholder")}
             autoComplete="off"
+            autoCapitalize="off"
             spellCheck={false}
             aria-invalid={fieldErrors.executable ? true : undefined}
             aria-describedby={[
@@ -388,7 +395,13 @@ export function AliasWizard({
 
         <label className="field field-full">
           <span>{t("wizard.description")}</span>
-          <textarea value={draft.description} onChange={(event) => update({ description: event.target.value })} rows={2} />
+          <textarea
+            name="alias-description"
+            autoComplete="off"
+            value={draft.description}
+            onChange={(event) => update({ description: event.target.value })}
+            rows={2}
+          />
         </label>
 
         <fieldset
@@ -403,6 +416,8 @@ export function AliasWizard({
                 <label className="check-row" key={shell}>
                   <input
                     type="checkbox"
+                    name="alias-shells"
+                    value={shell}
                     checked={draft.shells.includes(shell)}
                     onChange={() => update({ shells: toggleShell(draft.shells, shell) })}
                   />
@@ -426,7 +441,7 @@ export function AliasWizard({
         </fieldset>
 
         <label className="check-row field-full">
-          <input type="checkbox" checked={draft.pass_args} onChange={(event) => update({ pass_args: event.target.checked })} />
+          <input type="checkbox" name="alias-pass-args" checked={draft.pass_args} onChange={(event) => update({ pass_args: event.target.checked })} />
           <span>{t("wizard.passArgs")}</span>
         </label>
 
@@ -437,6 +452,7 @@ export function AliasWizard({
         <label className="check-row field-full">
           <input
             type="checkbox"
+            name="alias-restriction-enabled"
             checked={restriction !== null}
             onChange={(event) => {
               if (!event.target.checked) setRestrictionPath("");
@@ -447,20 +463,23 @@ export function AliasWizard({
               });
             }}
           />
-          <span>{t("wizard.restriction")}</span>
+          <span id="alias-restriction-label">{t("wizard.restriction")}</span>
         </label>
 
         {restriction && (
           <div
             className="field field-full restriction-editor"
             role="group"
+            aria-labelledby="alias-restriction-label"
+            aria-describedby={`alias-restriction-hint${fieldErrors.restriction ? " alias-restriction-error" : ""}`}
             data-testid="restriction-editor"
-            aria-describedby={fieldErrors.restriction ? "alias-restriction-error" : undefined}
           >
-            <p className="hint">{t("wizard.restrictionHint")}</p>
+            <p className="hint" id="alias-restriction-hint">{t("wizard.restrictionHint")}</p>
             <label className="field">
               <span>{t("wizard.restrictionMode")}</span>
               <select
+                name="alias-restriction-mode"
+                autoComplete="off"
                 value={restriction.mode}
                 onChange={(event) => setRestriction({
                   ...restriction,
@@ -493,8 +512,9 @@ export function AliasWizard({
                 <div className="row-editor-row">
                   <input
                     aria-label={t("wizard.restrictionPathAria", { index: restriction.paths.length + 1 })}
+                    name="alias-restriction-path"
                     aria-invalid={fieldErrors.restriction ? true : undefined}
-                    aria-describedby={fieldErrors.restriction ? "alias-restriction-error" : undefined}
+                    aria-describedby={fieldErrors.restriction ? "alias-restriction-hint alias-restriction-error" : "alias-restriction-hint"}
                     value={restrictionPath}
                     onChange={(event) => setRestrictionPath(event.target.value)}
                     onKeyDown={(event) => {
@@ -537,6 +557,7 @@ export function AliasWizard({
             <label className="field field-full">
               <span>{t("wizard.workingDirectory")}</span>
               <input
+                name="alias-working-directory"
                 value={draft.working_directory ?? ""}
                 onChange={(event) => update({ working_directory: event.target.value.trim() ? event.target.value : null })}
                 placeholder={t("wizard.cwdPlaceholder")}

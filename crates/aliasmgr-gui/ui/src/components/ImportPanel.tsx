@@ -159,6 +159,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
           <input
             ref={inputRef}
             id="import-file-input"
+            name="import-file"
             className="visually-hidden"
             type="file"
             accept=".json,.toml"
