@@ -6,6 +6,7 @@ import {
   doctorActionLabel,
   doctorFindingText,
   findingCodeLabel,
+  formatCapturedAt,
   loaderErrorMessage,
   manualOnlyBoundary,
   normalizeDoctorFindings,
@@ -295,7 +296,9 @@ export function DoctorPanel() {
                   <p className="hint">
                     {t("doctor.captured", {
                       kind: definitionKindLabel(entry.definition_kind, language),
-                      time: entry.captured_at ?? t("doctor.unknownTime"),
+                      time: entry.captured_at
+                        ? formatCapturedAt(entry.captured_at, language)
+                        : t("doctor.unknownTime"),
                     })}
                   </p>
                   <pre className="code-block">{metadata}</pre>

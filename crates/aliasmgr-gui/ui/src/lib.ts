@@ -57,7 +57,7 @@ export const NEW_ALIAS_ID = "00000000-0000-0000-0000-000000000000";
 export function normalizeTags(values: string[]): string[] { return [...new Set(values.map((value) => value.trim()).filter(Boolean))]; }
 export function truncateDescription(full: string, max: number): { display: string; full: string; truncated: boolean } { return full.length <= max ? { display: full, full, truncated: false } : { display: full.slice(0, max), full, truncated: true }; }
 export function statusSummaryText(status: StartupStatus | null, error: boolean, language: Language = DEFAULT_LANGUAGE): string {
-  if (status) return `v${status.version} · ${status.detected_shell ?? t(language, "status.noShell")}`;
+  if (status) return `v${status.version} · ${status.detected_shell ? shellLabel(status.detected_shell, language) : t(language, "status.noShell")}`;
   if (error) return t(language, "status.unavailable");
   return t(language, "common.loading");
 }
@@ -1486,6 +1486,49 @@ export function definitionKindLabel(kind: string, language: Language = DEFAULT_L
   }
 }
 
+/**
+ * Render a backend `captured_at` UTC timestamp (`YYYY-MM-DD HH:MM:SS`) for
+ * display in the user's local time zone and locale. Unparseable or empty
+ * values fall back to the raw input so nothing is invented.
+ */
+export function formatCapturedAt(
+  value: string | null | undefined,
+  language: Language = DEFAULT_LANGUAGE,
+  timeZone?: string,
+): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return raw;
+  const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/.exec(raw);
+  if (!match) return raw;
+  const [, year, month, day, hour, minute, second] = match;
+  const timestamp = Date.UTC(
+    Number(year), Number(month) - 1, Number(day),
+    Number(hour), Number(minute), Number(second),
+  );
+  const date = new Date(timestamp);
+  // Reject rolled-over calendar values (e.g. 2026-02-30, 25:00) instead of
+  // silently formatting a different instant.
+  if (
+    !Number.isFinite(timestamp)
+    || date.getUTCFullYear() !== Number(year)
+    || date.getUTCMonth() + 1 !== Number(month)
+    || date.getUTCDate() !== Number(day)
+    || date.getUTCHours() !== Number(hour)
+    || date.getUTCMinutes() !== Number(minute)
+    || date.getUTCSeconds() !== Number(second)
+  ) {
+    return raw;
+  }
+  const options: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
+  if (timeZone) options.timeZone = timeZone;
+  try {
+    return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en", options).format(date);
+  } catch {
+    // An unknown time zone must not break the panel; keep the raw timestamp.
+    return raw;
+  }
+}
+
 export function toggleShell(shells: string[], shell: string): string[] {
   return shells.includes(shell) ? shells.filter((value) => value !== shell) : [...shells, shell];
 }
@@ -2071,6 +2114,11 @@ export function normalizeUninstallPreview(value: unknown): UninstallPreview {
     blockers: Array.isArray(source.blockers) ? source.blockers.map(normalizeUninstallIssue) : [],
     canApply: source.canApply !== false,
   };
+}
+
+/** Localized shell names for one loader row; raw backend shell ids never show. */
+export function uninstallLoaderShellsText(shells: string[], language: Language = DEFAULT_LANGUAGE): string {
+  return shells.map((shell) => shellLabel(shell, language)).join(", ");
 }
 
 export function uninstallLoaderStateLabel(state: string, language: Language = DEFAULT_LANGUAGE): string {

@@ -23,6 +23,7 @@ import {
   findingCodeLabel,
   fixedArgsPlaceholderHint,
   foldRestrictionPath,
+  formatCapturedAt,
   generatedPreviewErrorMessage,
   importContentArgs,
   importReportCounts,
@@ -70,6 +71,7 @@ import {
   shouldCancelDeleteConfirm,
   shouldRestoreRowFocus,
   statusShellText,
+  statusSummaryText,
   syncAliasesArgs,
   syncErrorMessage,
   syncFailureMessage,
@@ -80,6 +82,7 @@ import {
   toStringList,
   uninstallErrorMessage,
   uninstallIssueText,
+  uninstallLoaderShellsText,
   uninstallLoaderStateLabel,
   uninstallOutcomeText,
   uninstallRetainedDataFiles,
@@ -2437,4 +2440,67 @@ test("GeneratedFilePanel keeps copy failures next to the trigger", async () => {
   assert.ok(generated.indexOf("const copyFeedback = (key: string)") >= copyEnd && copyEnd > 0);
   // Other failures still use the panel-level error state.
   assert.ok(generated.includes("setError("));
+});
+
+// ── tier A accessibility polish (R1–R10) ──────────────────────────
+
+test("R1: shell settings panel only starts loading when no initial statuses arrived", async () => {
+  const panel = await source("ShellSettingsPanel");
+  assert.ok(panel.includes("const [loading, setLoading] = useState(initialStatuses.length === 0);"),
+    "a non-empty initialStatuses snapshot must not leave Rescan stuck on Scanning…");
+  assert.equal(panel.includes("const [loading, setLoading] = useState(true);"), false,
+    "loading must derive from the initial snapshot, not an unconditional true");
+  for (const fragment of [
+    "const lastAdoptedStatuses = useRef<ShellStatus[] | null>(",
+    "initialStatuses.length > 0 ? initialStatuses : null",
+    "initialStatuses === lastAdoptedStatuses.current",
+    "editing !== null || busy !== null",
+    "disabled={loading || busy !== null}",
+    "{loading ? t(\"shellSetup.scanning\") : t(\"shellSetup.rescan\")}",
+    "if (active && statuses.length === 0)",
+    "void load();",
+    "setLoading(false);",
+  ]) {
+    assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
+  }
+});
+
+test("R4: uninstall loader rows and the status summary localize raw shell ids", async () => {
+  assert.equal(uninstallLoaderShellsText(["powershell5", "powershell7"], "en"), "PowerShell 5.1, PowerShell 7");
+  assert.equal(uninstallLoaderShellsText(["powershell5", "powershell7"], "zh"), "PowerShell 5.1, PowerShell 7");
+  assert.equal(uninstallLoaderShellsText(["bash", "zsh"], "en"), "Bash, Zsh");
+  assert.equal(uninstallLoaderShellsText([], "en"), "");
+  assert.equal(uninstallLoaderShellsText(["powershell5"]), "PowerShell 5.1", "default language is English");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: "powershell5", detection_source: "shell_env", config_directory: "/tmp" }, false, "zh"), "v0.1.0 · PowerShell 5.1");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: "bash", detection_source: "shell_env", config_directory: "/tmp" }, false, "en"), "v0.1.0 · Bash");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: null, detection_source: "installed", config_directory: "/tmp" }, false, "zh"), "v0.1.0 · 未检测到 Shell");
+  const uninstall = await source("UninstallPanel");
+  assert.ok(uninstall.includes("uninstallLoaderShellsText(loader.shells, language)"));
+  assert.equal(uninstall.includes("loader.shells.join"), false, "raw backend shell ids must not reach the uninstall preview");
+  const lib = await readFile(new URL("./lib.ts", import.meta.url), "utf8");
+  assert.ok(lib.includes('status.detected_shell ? shellLabel(status.detected_shell, language) : t(language, "status.noShell")'));
+});
+
+test("R8: captured_at UTC timestamps are localized for display but stay raw in metadata", async () => {
+  assert.equal(formatCapturedAt("2026-01-01 05:06:07", "en", "UTC"), "Jan 1, 2026, 5:06 AM");
+  assert.equal(formatCapturedAt("2026-01-01 05:06:07", "en", "Asia/Shanghai"), "Jan 1, 2026, 1:06 PM");
+  assert.equal(formatCapturedAt("2026-01-01 05:06:07", "zh", "Asia/Shanghai"), "2026年1月1日 13:06");
+  assert.equal(formatCapturedAt("2026-01-01 05:06:07", "zh", "UTC"), "2026年1月1日 05:06");
+  assert.equal(formatCapturedAt("2026-01-01T05:06:07", "en", "UTC"), "Jan 1, 2026, 5:06 AM");
+  assert.equal(formatCapturedAt("2026-01-01 05:06:07.250", "en", "UTC"), "Jan 1, 2026, 5:06 AM");
+  assert.equal(formatCapturedAt("2026-12-31 23:59:59", "en", "Asia/Shanghai"), "Jan 1, 2027, 7:59 AM");
+  assert.equal(formatCapturedAt("not a date", "en", "UTC"), "not a date");
+  assert.equal(formatCapturedAt("2026-02-30 05:06:07", "en", "UTC"), "2026-02-30 05:06:07");
+  assert.equal(formatCapturedAt("2026-01-01 25:06:07", "en", "UTC"), "2026-01-01 25:06:07");
+  assert.equal(formatCapturedAt(null, "en", "UTC"), "");
+  assert.equal(formatCapturedAt("", "zh", "UTC"), "");
+  assert.equal(formatCapturedAt("2026-01-01 05:06:07", "en", "Not/AZone"), "2026-01-01 05:06:07");
+  const doctor = await source("DoctorPanel");
+  assert.ok(doctor.includes("formatCapturedAt(entry.captured_at, language)"));
+  assert.ok(doctor.includes('t("doctor.captured", {'));
+  const raw = overrideMetadataText({
+    name: "old", shell: "bash", definition_kind: "function", recoverable: true, captured_at: "2026-01-01 05:06:07",
+  }, "en");
+  assert.match(raw, /captured_at: 2026-01-01 05:06:07/,
+    "copied metadata keeps the raw backend timestamp");
 });

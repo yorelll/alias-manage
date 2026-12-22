@@ -11,7 +11,12 @@ test("approved sidebar navigation is ordered and complete in both languages", ()
 test("status drawer summary covers loading, error, and detected shell", () => {
   assert.equal(statusSummaryText(null, false, "zh"), "正在加载…");
   assert.equal(statusSummaryText(null, true, "zh"), "状态不可用");
-  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: "bash", detection_source: "shell_env", config_directory: "/tmp" }, false, "zh"), "v0.1.0 · bash");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: "bash", detection_source: "shell_env", config_directory: "/tmp" }, false, "zh"), "v0.1.0 · Bash");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: "bash", detection_source: "shell_env", config_directory: "/tmp" }, false, "en"), "v0.1.0 · Bash");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: "powershell5", detection_source: "shell_env", config_directory: "/tmp" }, false, "en"), "v0.1.0 · PowerShell 5.1");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: "powershell5", detection_source: "shell_env", config_directory: "/tmp" }, false, "zh"), "v0.1.0 · PowerShell 5.1");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: null, detection_source: "installed", config_directory: "/tmp" }, false, "en"), "v0.1.0 · no shell detected");
+  assert.equal(statusSummaryText({ version: "0.1.0", detected_shell: null, detection_source: "installed", config_directory: "/tmp" }, false, "zh"), "v0.1.0 · 未检测到 Shell");
   assert.equal(statusSummaryText(null, false), "Loading…");
   assert.equal(statusSummaryText(null, true), "status unavailable");
   assert.equal(statusSummaryText(null, false, "en"), "Loading…");

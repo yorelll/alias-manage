@@ -51,7 +51,9 @@ export function ShellSettingsPanel({
 }: ShellSettingsPanelProps) {
   const { language, t } = useI18n();
   const [statuses, setStatuses] = useState<ShellStatus[]>(() => normalizeShellStatuses(initialStatuses));
-  const [loading, setLoading] = useState(true);
+  // A non-empty initial snapshot is adopted in place below, so no scan runs
+  // for it; only an empty snapshot needs to show loading until shell_status.
+  const [loading, setLoading] = useState(initialStatuses.length === 0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);

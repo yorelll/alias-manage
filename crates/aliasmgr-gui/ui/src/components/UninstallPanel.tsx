@@ -4,6 +4,7 @@ import {
   tauriInvoke,
   uninstallErrorMessage,
   uninstallIssueText,
+  uninstallLoaderShellsText,
   uninstallLoaderStateLabel,
   uninstallOutcomeText,
   uninstallRetainedDataFiles,
@@ -145,7 +146,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
                   {impact.loaders.map((loader, index) => (
                     <li key={`loader-${index}`}>
                       {t("uninstall.loader.line", {
-                        shells: loader.shells.join(", "),
+                        shells: uninstallLoaderShellsText(loader.shells, language),
                         state: uninstallLoaderStateLabel(loader.state, language),
                         target: loader.target,
                       })}
