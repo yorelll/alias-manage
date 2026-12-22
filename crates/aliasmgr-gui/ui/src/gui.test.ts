@@ -2914,9 +2914,14 @@ test("B1: ShellSettingsPanel restores row focus, rescan focus and the editor fir
     "disabled={busy !== null}",
     "disabled={busy !== null || !plan || plan.shell !== status.shell}",
     "target: loaderOpenerRef.current && loaderOpenerRef.current.isConnected ? loaderOpenerRef.current : null,",
+    "loaderOpenerRef.current = resolveBusyTrigger(trigger);",
   ]) {
     assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
   }
+  assert.equal(panel.includes("loaderOpenerRef.current = document.activeElement"), false,
+    "loader opener must come from the clicked trigger, not document.activeElement");
+  assert.ok(panel.indexOf("loaderOpenerRef.current = resolveBusyTrigger(trigger);") < panel.indexOf("setBusy(`loader-plan-${shell}`);"),
+    "loader opener is recorded before the plan request disables the trigger");
   assert.ok(panel.indexOf("rememberActionFocus(trigger ?? null, shell);") < panel.indexOf("setBusy(`disable-${shell}`);"),
     "disable remembers focus before busy");
   assert.ok(panel.indexOf("rememberActionFocus(trigger ?? null, shell);") < panel.indexOf("setBusy(`preview-${shell}`);"),

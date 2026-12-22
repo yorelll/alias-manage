@@ -987,11 +987,13 @@ test("B2: loader dialog manages initial focus, Tab trap, Escape and background i
   const panel = await component("ShellSettingsPanel");
   for (const fragment of [
     "loaderOpenerRef",
-    "loaderOpenerRef.current = document.activeElement",
+    "loaderOpenerRef.current = resolveBusyTrigger(trigger);",
     "opener={loaderOpenerRef.current}",
   ]) {
     assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
   }
+  assert.equal(panel.includes("loaderOpenerRef.current = document.activeElement"), false,
+    "the loader opener must be the clicked button, not the ambient focused element");
 });
 test("C7: shell loader actions keep their disabled reason visible and described", async () => {
   const panel = await component("ShellSettingsPanel");

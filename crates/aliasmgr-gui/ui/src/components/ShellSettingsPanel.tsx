@@ -294,11 +294,10 @@ export function ShellSettingsPanel({
 
   /** Load the core impact preview for one shell; no profile is touched. */
   const openLoaderPlan = async (shell: string, action: LoaderAction, trigger?: Element | null) => {
-    // The trigger is disabled while the plan loads, so remember it now: once
-    // the dialog closes focus must return to the same action button.
-    loaderOpenerRef.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
-      ? document.activeElement
-      : null;
+    // The clicked loader button is disabled while the plan loads, so
+    // remember it now: the dialog's cleanup and the apply fallback must both
+    // return focus to the same action button even without prior focus.
+    loaderOpenerRef.current = resolveBusyTrigger(trigger);
     rememberActionFocus(trigger ?? null, shell);
     setBusy(`loader-plan-${shell}`);
     setError(null);
