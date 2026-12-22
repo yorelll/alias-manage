@@ -76,11 +76,13 @@ export function ShellSetupWizard({
     if (!active || active === document.body) titleRef.current?.focus();
   }, [firstRun]);
 
-  // Resolved announcements are rebuilt from i18n; drop them on a language
-  // switch so stale-language copy neither lingers nor replays.
+  // Resolved announcements and localized action errors are rebuilt from
+  // i18n; drop them on a language switch so stale-language copy neither
+  // lingers nor replays.
   useEffect(() => {
     setPreviewAnnouncement(null);
     setResultAnnouncement(null);
+    setActionError(null);
   }, [language]);
 
   // Default checks come from persisted intent/valid loaders, never from mere

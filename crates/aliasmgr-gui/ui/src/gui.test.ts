@@ -77,6 +77,7 @@ import {
   shouldRestoreRowFocus,
   statusShellText,
   statusSummaryText,
+  stickyNavScrollDelta,
   syncAliasesArgs,
   syncErrorMessage,
   syncFailureMessage,
@@ -3099,3 +3100,98 @@ test("B2: shell settings, generated copy and doctor actions name their target", 
     assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
   }
 });
+
+// ── tier C: accessibility polish (C1–C10) ────────────────────────
+
+test("C1: localized notices, errors and action errors clear on a language switch", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const aliasesStart = app.indexOf("export function AliasesPage");
+  const aliasesEnd = app.indexOf("export function PlaceholderPage", aliasesStart);
+  assert.ok(aliasesStart > 0 && aliasesEnd > aliasesStart);
+  const aliases = app.slice(aliasesStart, aliasesEnd);
+  const aliasesLangEnd = aliases.indexOf("}, [language]);");
+  assert.ok(aliasesLangEnd > 0, "AliasesPage must clear localized messages on language change");
+  const aliasesLang = aliases.slice(aliases.lastIndexOf("useEffect", aliasesLangEnd), aliasesLangEnd);
+  assert.ok(aliasesLang.includes("setSyncNotice(null);") && aliasesLang.includes("setError(null);"),
+    "AliasesPage must drop localized sync/error copy when the language changes");
+  assert.equal(aliasesLang.includes("setAliases("), false,
+    "clearing messages must not discard loaded alias data");
+
+  const panel = await source("ShellSettingsPanel");
+  const panelLangStart = panel.lastIndexOf("useEffect(() => {", panel.indexOf("}, [language]);"));
+  const panelLang = panel.slice(panelLangStart, panel.indexOf("}, [language]);", panelLangStart));
+  for (const fragment of [
+    "setPreviewAnnouncement(null);",
+    "setResultAnnouncement(null);",
+    "setNotice(null);",
+    "setError(null);",
+    "setLoaderError(null);",
+  ]) {
+    assert.ok(panelLang.includes(fragment), `ShellSettingsPanel language effect is missing ${fragment}`);
+  }
+  for (const kept of ["setPlan(", "setOutcome(", "setLoaderPlan(", "setLoaderOutcome("]) {
+    assert.equal(panelLang.includes(kept), false,
+      `structured data (${kept}) is not localized and must survive a language switch`);
+  }
+
+  const wizard = await source("ShellSetupWizard");
+  const wizardLangStart = wizard.indexOf("useEffect(() => {", wizard.indexOf("Resolved announcements"));
+  const wizardLang = wizard.slice(wizardLangStart, wizard.indexOf("}, [language]);", wizardLangStart));
+  assert.ok(wizardLang.includes("setActionError(null);"),
+    "ShellSetupWizard must clear localized action errors on a language switch");
+  assert.equal(wizardLang.includes("setPlans(") || wizardLang.includes("setOutcomes("), false,
+    "structured plans/outcomes survive a language switch");
+
+  const banner = await source("ShellStartupBanner");
+  assert.ok(banner.includes("useEffect(() => { setError(null); }, [language]);"),
+    "ShellStartupBanner must clear localized action errors on a language switch");
+  assert.equal(/useEffect\(\(\) => \{[^}]*setOutcomes/.test(banner), false,
+    "structured outcomes survive a language switch");
+});
+
+test("C2: sticky Settings nav reveal math and focusin correction", async () => {
+  assert.equal(stickyNavScrollDelta({ targetTop: 20, targetBottom: 58, navTop: 8, navBottom: 50 }), -40);
+  assert.equal(stickyNavScrollDelta({ targetTop: 45, targetBottom: 80, navTop: 8, navBottom: 50, gap: 4 }), -9);
+  assert.equal(stickyNavScrollDelta({ targetTop: 60, targetBottom: 90, navTop: 8, navBottom: 50 }), null,
+    "a control already below the sticky bar is not moved");
+  assert.equal(stickyNavScrollDelta({ targetTop: 50, targetBottom: 60, navTop: 8, navBottom: 50, gap: 0 }), null,
+    "a target starting at the bar's bottom edge does not intersect it");
+  assert.equal(stickyNavScrollDelta({ targetTop: 0, targetBottom: 6, navTop: 8, navBottom: 50 }), null,
+    "a control above the bar does not intersect it");
+
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    "stickyNavScrollDelta",
+    "const onFocusIn = (event: FocusEvent) => {",
+    "target.closest('[data-page=\"settings\"]')",
+    'target.closest(".page-section-nav")',
+    "target.closest('[role=\"dialog\"]')",
+    'target.closest<HTMLElement>(".main-scroll")',
+    "target.getClientRects().length === 0",
+    'scrollEl.querySelector<HTMLElement>(".page-section-nav")',
+    "nav.getClientRects().length === 0",
+    "navRect = nav.getBoundingClientRect()",
+    "targetRect = target.getBoundingClientRect()",
+    "scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);",
+    'document.addEventListener("focusin", onFocusIn);',
+    'document.removeEventListener("focusin", onFocusIn);',
+  ]) {
+    assert.ok(app.includes(fragment), `App is missing sticky-nav focus correction ${fragment}`);
+  }
+  const handlerStart = app.indexOf("const onFocusIn = (event: FocusEvent) => {");
+  const handlerEnd = app.indexOf('document.addEventListener("focusin", onFocusIn);', handlerStart);
+  const handler = app.slice(handlerStart, handlerEnd);
+  assert.equal(handler.includes(".focus("), false,
+    "the scroll correction must never move or steal focus");
+  assert.equal(handler.includes("preventDefault"), false,
+    "the scroll correction must not swallow the focus event");
+  assert.equal(handler.includes("setTimeout"), false,
+    "no async timeout is needed; scrolling does not fire focusin again");
+
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".main-scroll {"), /scroll-padding-top:\s*64px;/);
+  assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: 64px; \}/);
+  const settingsMargin = css.match(/\[data-page="settings"\] :where\(button, input, select, textarea, summary, a, \[tabindex\]\) \{ scroll-margin-top: 64px; \}/);
+  assert.ok(settingsMargin, "Settings focusable controls must reserve space for the sticky nav");
+});
+

@@ -35,6 +35,7 @@ import {
   searchAliasesArgs,
   statusShellText,
   statusSummaryText,
+  stickyNavScrollDelta,
   tauriInvoke,
   toggleAliasEnabled,
   usesFilteredSearch,
@@ -220,6 +221,13 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
       .catch((reason) => { if (!cancelled) setError(String(reason)); });
     return () => { cancelled = true; };
   }, [reloadToken, refreshToken]);
+
+  // Auto-sync notices and row errors hold localized copy; drop them on a
+  // language switch so the previous language cannot linger in the UI.
+  useEffect(() => {
+    setSyncNotice(null);
+    setError(null);
+  }, [language]);
 
   const refresh = () => setReloadToken((value) => value + 1);
 
@@ -518,6 +526,35 @@ export function App() {
   useEffect(() => {
     languageRef.current = language;
   }, [language]);
+
+  // A focused Settings control can end up behind the sticky section nav when
+  // the page is already scrolled (focus does not scroll a partially visible
+  // element). Nudge the scroll container just enough to clear the bar without
+  // moving focus; hidden pages, the nav itself and modal dialogs are ignored.
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (!target.closest('[data-page="settings"]') || target.closest(".page-section-nav")) return;
+      if (target.closest('[role="dialog"]')) return;
+      const scrollEl = target.closest<HTMLElement>(".main-scroll");
+      if (!scrollEl || target.getClientRects().length === 0) return;
+      const nav = scrollEl.querySelector<HTMLElement>(".page-section-nav");
+      if (!nav || nav.getClientRects().length === 0) return;
+      const navRect = nav.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const delta = stickyNavScrollDelta({
+        targetTop: targetRect.top,
+        targetBottom: targetRect.bottom,
+        navTop: navRect.top,
+        navBottom: navRect.bottom,
+      });
+      if (delta === null) return;
+      scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;

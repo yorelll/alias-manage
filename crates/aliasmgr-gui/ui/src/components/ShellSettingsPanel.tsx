@@ -92,11 +92,15 @@ export function ShellSettingsPanel({
     initialStatuses.length > 0 ? initialStatuses : null,
   );
 
-  // Resolved announcements are rebuilt from i18n; drop them on a language
-  // switch so stale-language copy neither lingers nor replays.
+  // Resolved announcements and localized notices/errors are rebuilt from
+  // i18n; drop them on a language switch so stale-language copy neither
+  // lingers nor replays. Structured plans/outcomes stay until the next action.
   useEffect(() => {
     setPreviewAnnouncement(null);
     setResultAnnouncement(null);
+    setNotice(null);
+    setError(null);
+    setLoaderError(null);
   }, [language]);
 
   // Row actions disable their own trigger; once the action settles, return

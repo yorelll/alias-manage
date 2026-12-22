@@ -172,6 +172,25 @@ export function focusIsLost(
 }
 
 /**
+ * Scroll adjustment for a focused control that intersects a sticky in-page
+ * bar: returns the negative delta to add to the scroll container's scrollTop
+ * so the control lands `gap` px below the bar, or null when it is clear.
+ */
+export function stickyNavScrollDelta(options: {
+  targetTop: number;
+  targetBottom: number;
+  navTop: number;
+  navBottom: number;
+  gap?: number;
+}): number | null {
+  const gap = options.gap ?? 10;
+  const overlapsBar = options.targetTop < options.navBottom && options.targetBottom > options.navTop;
+  if (!overlapsBar) return null;
+  const delta = options.targetTop - (options.navBottom + gap);
+  return delta < 0 ? delta : null;
+}
+
+/**
  * The control a busy action should return focus to: prefer the clicked
  * trigger even when it was not focused before the click (pointer activation
  * from <body> or another field), and fall back to the focused control for

@@ -138,7 +138,7 @@ h4 { font-size: var(--font-md); }
 .sidebar-nav-item.active { color: var(--text-on-accent); background: var(--surface-sidebar-active); font-weight: 600; box-shadow: inset 3px 0 0 var(--focus-ring-on-dark); }
 .sidebar :focus-visible { outline-color: var(--focus-ring-on-dark); }
 .main-content { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; }
-.main-scroll { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
+.main-scroll { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-x: hidden; overflow-y: auto; scroll-padding-top: 64px; }
 .page-area { flex: 1; padding: var(--space-8); min-width: 0; }
 .page-area > div { max-width: var(--content-max); margin-inline: auto; }
 .page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-5); }
@@ -429,6 +429,8 @@ input[readonly] { color: var(--text-subtle); background: var(--surface-chip); cu
 .page-section-nav a { padding: var(--space-1) var(--space-2-5); border-radius: var(--radius-xs); color: var(--text-subtle); font-size: var(--font-sm); font-weight: 600; text-decoration: none; }
 .page-section-nav a:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
 #settings-title, #shell-settings-title, #uninstall-title { scroll-margin-top: 64px; }
+/* Focused Settings controls keep clear of the sticky section nav. */
+[data-page="settings"] :where(button, input, select, textarea, summary, a, [tabindex]) { scroll-margin-top: 64px; }
 
 /* Uninstall */
 .danger-zone { border: 1px solid var(--danger-border-soft); background: var(--surface-danger-subtle); }

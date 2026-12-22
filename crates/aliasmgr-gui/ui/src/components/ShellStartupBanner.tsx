@@ -53,6 +53,10 @@ export function ShellStartupBanner({
   // action settles; a stale banner is replaced by the current page heading.
   useBusyFocus(busy !== null, focusRef);
 
+  // Banner errors are localized copy; clear them on a language switch so the
+  // previous language cannot linger in the banner.
+  useEffect(() => { setError(null); }, [language]);
+
   // After a successful action the refreshed startup state can unmount the
   // whole banner row; move focus to the page heading if that dropped it.
   useEffect(() => {
