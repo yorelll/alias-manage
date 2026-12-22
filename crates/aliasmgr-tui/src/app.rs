@@ -3167,8 +3167,9 @@ impl App {
             Modal::Conflict { base, current } => match key.code {
                 KeyCode::Esc => {
                     // Keep the local draft and return to the editor; the
-                    // external change remains pending until resolved.
+                    // external change stays pending until resolved.
                     self.modal_scroll = 0;
+                    self.external_pending = true;
                     if let Screen::Editor(editor) = &mut self.screen {
                         editor.saving = false;
                     }
@@ -3776,6 +3777,7 @@ impl App {
             None
         };
         let failed_write_job = outcome.kind.is_write_job();
+        let failed_write_save = matches!(&outcome.kind, JobKind::WriteSave { .. });
         match outcome.result {
             JobResult::Sync(Ok(run)) => {
                 let failed = run.failed();
@@ -4312,7 +4314,14 @@ impl App {
             JobResult::WorkerFailed(message) => {
                 if failed_write_job {
                     self.saving = false;
-                    if let Some(editor) = self.editor_for_save_result() {
+                    if failed_write_save {
+                        // Only a save owns/restores the editor; a failed
+                        // delete/rename/toggle must not switch the user away
+                        // from an open sync report or restore a suspended one.
+                        if let Some(editor) = self.editor_for_save_result() {
+                            editor.saving = false;
+                        }
+                    } else if let Screen::Editor(editor) = &mut self.screen {
                         editor.saving = false;
                     }
                 }
@@ -10158,6 +10167,116 @@ mod tests {
         assert_eq!(editor.draft.description, "local edit");
         assert_eq!(editor.conflict_revision, Some(original.revision + 1));
         drop(other);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn non_save_worker_failure_does_not_close_an_open_sync_report() {
+        let (root, mut app) = app_with_two();
+        let alias = app
+            .snapshot
+            .aliases
+            .iter()
+            .find(|alias| alias.name == "gs")
+            .cloned()
+            .unwrap();
+        app.stashed_sync_report = Some(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.jobs.mark_running_for_test(JobKind::WriteDelete {
+            seq: app.write_seq,
+            alias: Box::new(alias.clone()),
+        });
+        // The user opens an editor and then views the stashed report via F6.
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert!(matches!(
+            app.sync_report_return.as_deref(),
+            Some(Screen::Editor(_))
+        ));
+
+        // The unrelated delete worker fails; the open report and suspended
+        // editor must stay untouched.
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::WriteDelete {
+                seq: app.write_seq,
+                alias: Box::new(alias),
+            },
+            result: JobResult::WorkerFailed("delete worker panicked".into()),
+        });
+        app.poll_jobs();
+        assert!(
+            matches!(app.screen, Screen::SyncReport(_)),
+            "non-save failure must keep the open report: {:?}",
+            screen_token(&app.screen)
+        );
+        assert!(
+            matches!(app.sync_report_return.as_deref(), Some(Screen::Editor(_))),
+            "the suspended editor must remain behind the report"
+        );
+        assert!(
+            app.status.text.contains("delete worker panicked"),
+            "{}",
+            app.status.text
+        );
+        // Esc still returns to the editor.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // A WriteSave worker failure still restores a suspended editor and
+        // clears its saving indicator.
+        let (root, mut app) = app_with_two();
+        let alias = app
+            .snapshot
+            .aliases
+            .iter()
+            .find(|alias| alias.name == "gs")
+            .cloned()
+            .unwrap();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.saving = true;
+        }
+        let editor_screen = std::mem::replace(
+            &mut app.screen,
+            Screen::SyncReport(SyncReportState {
+                run: SyncRun {
+                    revision: 1,
+                    results: Vec::new(),
+                },
+                scroll: 0,
+                retry: false,
+                auto: None,
+            }),
+        );
+        app.sync_report_return = Some(Box::new(editor_screen));
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::WriteSave {
+                seq: app.write_seq,
+                record: Box::new(alias.clone()),
+                is_new: false,
+                base_revision: alias.revision,
+                base: Box::new(alias),
+            },
+            result: JobResult::WorkerFailed("save worker panicked".into()),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        assert!(app.sync_report_return.is_none());
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor restored");
+        };
+        assert!(!editor.saving, "save failure must clear editor.saving");
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

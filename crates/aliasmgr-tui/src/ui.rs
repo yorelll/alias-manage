@@ -9640,6 +9640,12 @@ mod tests {
         let rendered = render_string(&mut app, 120, 40);
         assert!(rendered.contains("F6 sync report"), "{rendered}");
         assert!(rendered.contains("press F6"), "{rendered}");
+        let rendered_80 = render_string(&mut app, 80, 24);
+        assert!(rendered_80.contains("press F6"), "{rendered_80}");
+        assert!(
+            rendered_80.contains("F6 sync report"),
+            "F6 hint must stay visible at 80x24: {rendered_80}"
+        );
         app.handle_key(crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::F(6),
             crossterm::event::KeyModifiers::NONE,

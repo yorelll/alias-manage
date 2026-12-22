@@ -2430,4 +2430,29 @@ mod tests {
             import_preview_in(Language::Zh, &root, &missing, ConflictStrategy::Ask).unwrap_err();
         assert!(error.contains("未找到文件"), "{error}");
     }
+    #[test]
+    fn snapshot_bundle_loader_is_read_only_and_rejects_schema_mismatch() {
+        let root = temp_root("bundle-schema");
+        let path = root.join("aliases.db");
+        let database = Database::open(&path).unwrap();
+        database
+            .conn
+            .execute("PRAGMA user_version = 999", [])
+            .unwrap();
+        drop(database);
+        let dir = root.join("backups/db");
+        let before = std::fs::read_dir(&dir).map(|it| it.count()).unwrap_or(0);
+        let error = load_snapshot_bundle_from_root(&root).unwrap_err();
+        assert!(error.contains("newer"), "{error}");
+        let check = Database::open_read_only(&path).unwrap();
+        let version: i64 = check
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 999);
+        drop(check);
+        let after = std::fs::read_dir(&dir).map(|it| it.count()).unwrap_or(0);
+        assert_eq!(after, before);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

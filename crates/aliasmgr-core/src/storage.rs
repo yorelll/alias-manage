@@ -104,27 +104,42 @@ impl Database {
         Ok(Self { conn, root })
     }
 
-    /// Opens an existing database for short-lived background workers without
-    /// creating or rotating `backups/db` snapshots and without taking the
-    /// open-time backup lock. The application has already opened and migrated
-    /// the shared database; this connection still applies the same pragmas
-    /// (foreign keys, `busy_timeout`, synchronous, journal mode) and runs any
-    /// pending migration / newer-schema check.
+    /// Opens an existing, already-migrated database for short-lived background
+    /// workers without creating or rotating `backups/db` snapshots and without
+    /// taking the open-time backup lock. The application has already opened
+    /// and migrated the shared database; this connection still applies the
+    /// same pragmas (foreign keys, `busy_timeout`, synchronous, journal mode).
     ///
-    /// Use [`Database::open`] at application startup when the open-time backup
-    /// and rotation semantics are wanted.
+    /// A missing file or an older/newer schema is rejected rather than created
+    /// or migrated in place: migrating an older schema must go through
+    /// [`Database::open`] so the pre-migration backup is written first. The
+    /// schema check happens before journal-mode setup so an old file is never
+    /// modified by a worker open.
     pub fn open_without_backup(path: impl AsRef<Path>) -> Result<Self, AliasError> {
         let path = path.as_ref();
+        if !path.exists() {
+            return Err(AliasError::Config(format!(
+                "database does not exist at {}; open it normally first",
+                path.display()
+            )));
+        }
         let root = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .map(Path::to_path_buf);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let conn = Connection::open(sqlite_path(path))?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if current > migrations::CURRENT_VERSION {
+            return Err(AliasError::SchemaTooNew);
+        }
+        if current < migrations::CURRENT_VERSION {
+            return Err(AliasError::Config(format!(
+                "database schema version {current} is older than {}; reopen it normally so a backup is created before migration",
+                migrations::CURRENT_VERSION
+            )));
+        }
         Self::configure(&conn)?;
-        migrations::migrate(&conn)?;
         Ok(Self { conn, root })
     }
 
@@ -1891,6 +1906,15 @@ mod tests {
             let database = Database::open_without_backup(&path).unwrap();
             assert_eq!(database.busy_timeout_ms().unwrap(), 5000);
             assert!(database.foreign_keys_enabled().unwrap());
+            assert_eq!(database.synchronous_mode().unwrap(), 2);
+            assert!(matches!(
+                database
+                    .journal_mode()
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "wal" | "delete"
+            ));
             database
                 .insert_alias(&AliasRecord {
                     name: format!("worker-{index}"),
@@ -1930,6 +1954,46 @@ mod tests {
         let after = std::fs::read_dir(&dir).map(|it| it.count()).unwrap_or(0);
         assert_eq!(after, before);
         assert!(path.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_without_backup_rejects_missing_or_older_schema_without_writing() {
+        let root = temp_root("no-backup-old");
+        // Missing file: never create it implicitly.
+        let missing = root.join("missing.db");
+        assert!(Database::open_without_backup(&missing).is_err());
+        assert!(!missing.exists());
+
+        // Older schema: reject before any journal-mode/migration write.
+        let path = root.join("aliases.db");
+        let database = Database::open(&path).unwrap();
+        database
+            .conn
+            .execute("PRAGMA user_version = 1", [])
+            .unwrap();
+        drop(database);
+        let dir = root.join("backups/db");
+        let before = std::fs::read_dir(&dir).map(|it| it.count()).unwrap_or(0);
+        let connection = Connection::open(&path).unwrap();
+        let version_before: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        drop(connection);
+        let error = Database::open_without_backup(&path).err().unwrap();
+        assert!(
+            error.to_string().contains("older"),
+            "clear old-schema error expected: {error}"
+        );
+        let connection = Connection::open(&path).unwrap();
+        let version_after: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version_before, 1);
+        assert_eq!(version_after, 1, "worker open must not migrate in place");
+        drop(connection);
+        let after = std::fs::read_dir(&dir).map(|it| it.count()).unwrap_or(0);
+        assert_eq!(after, before, "no backup created or rotated");
         let _ = std::fs::remove_dir_all(root);
     }
 
