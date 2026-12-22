@@ -238,6 +238,12 @@ pub enum Modal {
         alias: Box<AliasRecord>,
     },
     ConfirmQuit,
+    /// Quit requested while a background job runs: read-only results may be
+    /// discarded, write jobs must finish first.
+    ConfirmQuitBusy {
+        job: String,
+        read_only: bool,
+    },
     ConfirmDiscard,
     Rename {
         alias: Box<AliasRecord>,
@@ -372,6 +378,15 @@ pub struct App {
     pub should_quit: bool,
     pub dirty: bool,
     pub jobs: Jobs,
+    /// Confirmed quit that waits for running write jobs to finish.
+    pub quit_after_jobs: bool,
+    /// Screen that started the running sync job; completion only replaces the
+    /// same view, otherwise the report is stashed for `F6`.
+    sync_origin: Option<ScreenToken>,
+    /// Latest sync report completed while the user was elsewhere.
+    stashed_sync_report: Option<SyncReportState>,
+    /// Screen restored when a stashed report opened with F6 is closed.
+    sync_report_return: Option<Box<Screen>>,
     pub saving: bool,
     pub external_pending: bool,
     /// True while an uninstall worker runs (and after a purge removed the
@@ -394,6 +409,39 @@ pub struct App {
     /// Screen replaced by the shell setup panel (editor or settings), restored
     /// when the panel closes so drafts are never discarded.
     suspended: Option<Box<Screen>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScreenToken {
+    Browse,
+    Editor,
+    Preview,
+    Doctor,
+    Help,
+    SyncReport,
+    BulkResult,
+    Import,
+    Export,
+    Settings,
+    Uninstall,
+    ShellSetup,
+}
+
+fn screen_token(screen: &Screen) -> ScreenToken {
+    match screen {
+        Screen::Browse => ScreenToken::Browse,
+        Screen::Editor(_) => ScreenToken::Editor,
+        Screen::Preview(_) => ScreenToken::Preview,
+        Screen::Doctor(_) => ScreenToken::Doctor,
+        Screen::Help(_) => ScreenToken::Help,
+        Screen::SyncReport(_) => ScreenToken::SyncReport,
+        Screen::BulkResult(_) => ScreenToken::BulkResult,
+        Screen::Import(_) => ScreenToken::Import,
+        Screen::Export(_) => ScreenToken::Export,
+        Screen::Settings(_) => ScreenToken::Settings,
+        Screen::Uninstall(_) => ScreenToken::Uninstall,
+        Screen::ShellSetup(_) => ScreenToken::ShellSetup,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,6 +559,10 @@ impl App {
             should_quit: false,
             dirty: true,
             jobs: Jobs::new(),
+            quit_after_jobs: false,
+            sync_origin: None,
+            stashed_sync_report: None,
+            sync_report_return: None,
             saving: false,
             external_pending: false,
             database_detached: false,
@@ -1289,7 +1341,11 @@ impl App {
                 if is_ctrl(&key, 'c') {
                     self.persist_first_run_skip_on_ctrl_c();
                 }
-                self.should_quit = true;
+                // Read-only work may be abandoned; a write job must finish.
+                match self.jobs.running() {
+                    Some(kind) if kind.is_write() => self.quit_after_jobs = true,
+                    _ => self.should_quit = true,
+                }
             }
             return;
         }
@@ -1306,6 +1362,16 @@ impl App {
             self.handle_modal(modal, key);
             if self.modal.is_none() {
                 self.modal_scroll = 0;
+            }
+            return;
+        }
+        // F6 opens a sync report that arrived while the user was on another
+        // screen, keeping that screen to restore on Esc.
+        if key.modifiers.is_empty() && key.code == KeyCode::F(6) {
+            if let Some(report) = self.stashed_sync_report.take() {
+                let previous = std::mem::replace(&mut self.screen, Screen::SyncReport(report));
+                self.sync_report_return = Some(Box::new(previous));
+                self.dirty = true;
             }
             return;
         }
@@ -1430,9 +1496,37 @@ impl App {
             self.modal = Some(Modal::ConfirmQuit);
             self.modal_scroll = 0;
             self.dirty = true;
+            return;
+        }
+        if let Some((job, read_only)) = self.running_job_summary() {
+            self.open_busy_quit_modal(job, read_only);
         } else {
             self.should_quit = true;
         }
+    }
+
+    /// Current job label and whether it is read-only (safe to abandon).
+    fn running_job_summary(&self) -> Option<(String, bool)> {
+        self.jobs
+            .running()
+            .map(|kind| (kind.label_in(self.lang), !kind.is_write()))
+    }
+
+    fn open_busy_quit_modal(&mut self, job: String, read_only: bool) {
+        self.modal = Some(Modal::ConfirmQuitBusy { job, read_only });
+        self.modal_scroll = 0;
+        self.dirty = true;
+    }
+
+    /// True when a sync report arrived while the user was on another screen
+    /// and can be opened with F6.
+    pub fn has_stashed_sync_report(&self) -> bool {
+        self.stashed_sync_report.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sync_origin_current_for_test(&mut self) {
+        self.sync_origin = Some(screen_token(&self.screen));
     }
 
     fn move_selection(&mut self, delta: i64) {
@@ -2073,6 +2167,17 @@ impl App {
     }
 
     fn handle_uninstall_key(&mut self, key: KeyEvent) {
+        if let Screen::Uninstall(state) = &self.screen {
+            if state.is_running()
+                && key.modifiers.is_empty()
+                && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('Q'))
+            {
+                // Running uninstall is a write job: offer the safe quit dialog
+                // instead of silently ignoring q.
+                self.request_quit();
+                return;
+            }
+        }
         let action = match &mut self.screen {
             Screen::Uninstall(state) => state.handle_key(key, &self.root),
             _ => return,
@@ -2668,8 +2773,13 @@ impl App {
             _ => return,
         }
         if back {
-            self.screen = Screen::Browse;
+            self.screen = self
+                .sync_report_return
+                .take()
+                .map(|screen| *screen)
+                .unwrap_or(Screen::Browse);
         } else if quit {
+            self.sync_report_return = None;
             self.request_quit();
         } else if retry {
             self.start_retry_failed();
@@ -2825,11 +2935,32 @@ impl App {
                 }
             },
             Modal::ConfirmQuit => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => self.should_quit = true,
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    if let Some((job, read_only)) = self.running_job_summary() {
+                        self.open_busy_quit_modal(job, read_only);
+                    } else {
+                        self.should_quit = true;
+                    }
+                }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     self.set_status(StatusKind::Info, tr!(self.lang, Key::QuitCancelled));
                 }
                 _ => self.modal = Some(Modal::ConfirmQuit),
+            },
+            Modal::ConfirmQuitBusy { job, read_only } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    if read_only {
+                        self.should_quit = true;
+                    } else {
+                        self.quit_after_jobs = true;
+                        let message = tr!(self.lang, Key::WaitingForJobQuit, text::one_line(&job));
+                        self.set_status(StatusKind::Info, message);
+                    }
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::QuitCancelled));
+                }
+                _ => self.modal = Some(Modal::ConfirmQuitBusy { job, read_only }),
             },
             Modal::ConfirmDiscard => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
@@ -3502,6 +3633,7 @@ impl App {
         if self.jobs.is_busy() {
             return tr!(self.lang, Key::AutoSyncBusy).to_string();
         }
+        let origin = screen_token(&self.screen);
         if self.jobs.start_with_lang(
             JobKind::AutoSync {
                 shells: shells.clone(),
@@ -3510,6 +3642,7 @@ impl App {
             self.root.clone(),
             self.lang,
         ) {
+            self.sync_origin = Some(origin);
             tr!(self.lang, Key::AutoSyncStarted, shells.len())
         } else {
             tr!(self.lang, Key::AutoSyncStartFailed).to_string()
@@ -3535,6 +3668,7 @@ impl App {
         if self.jobs.is_busy() {
             return tr!(self.lang, Key::AutoSyncBusy).to_string();
         }
+        let origin = screen_token(&self.screen);
         if self.jobs.start_with_lang(
             JobKind::AutoSyncAll {
                 reason: reason.to_string(),
@@ -3542,6 +3676,7 @@ impl App {
             self.root.clone(),
             self.lang,
         ) {
+            self.sync_origin = Some(origin);
             tr!(self.lang, Key::AutoSyncAllStarted).to_string()
         } else {
             tr!(self.lang, Key::AutoSyncStartFailed).to_string()
@@ -3553,10 +3688,12 @@ impl App {
             self.set_status(StatusKind::Warning, tr!(self.lang, Key::SyncJobBusy));
             return;
         }
+        let origin = screen_token(&self.screen);
         if self
             .jobs
             .start_with_lang(JobKind::Sync, self.root.clone(), self.lang)
         {
+            self.sync_origin = Some(origin);
             self.set_status(StatusKind::Info, tr!(self.lang, Key::SyncingStatus));
         } else {
             self.set_status(StatusKind::Error, tr!(self.lang, Key::SyncWorkerFailed));
@@ -3584,11 +3721,13 @@ impl App {
             self.set_status(StatusKind::Info, tr!(self.lang, Key::NoFailedShells));
             return;
         }
+        let origin = screen_token(&self.screen);
         if self.jobs.start_with_lang(
             JobKind::SyncRetry(shells.clone()),
             self.root.clone(),
             self.lang,
         ) {
+            self.sync_origin = Some(origin);
             self.set_status(
                 StatusKind::Info,
                 tr!(
@@ -3638,15 +3777,37 @@ impl App {
 
     pub fn poll_jobs(&mut self) {
         self.maybe_show_shell_notice();
-        let Some(outcome) = self.jobs.try_recv() else {
-            return;
-        };
+        if let Some(outcome) = self.jobs.try_recv() {
+            self.apply_job_outcome(outcome);
+        }
+        self.finish_pending_quit();
+    }
+
+    fn finish_pending_quit(&mut self) {
+        if self.quit_after_jobs && !self.jobs.is_busy() {
+            self.quit_after_jobs = false;
+            self.should_quit = true;
+        }
+    }
+
+    fn apply_job_outcome(&mut self, outcome: data::JobOutcome) {
         let retried = matches!(&outcome.kind, JobKind::SyncRetry(_));
         let auto_reason = match &outcome.kind {
             JobKind::AutoSync { reason, .. } | JobKind::AutoSyncAll { reason } => {
                 Some(reason.clone())
             }
             _ => None,
+        };
+        let sync_origin = if matches!(
+            &outcome.kind,
+            JobKind::Sync
+                | JobKind::SyncRetry(_)
+                | JobKind::AutoSync { .. }
+                | JobKind::AutoSyncAll { .. }
+        ) {
+            self.sync_origin.take()
+        } else {
+            None
         };
         match outcome.result {
             JobResult::Sync(Ok(run)) => {
@@ -3661,80 +3822,136 @@ impl App {
                 if let Some(reason_code) = auto_reason {
                     let reason = i18n::reason_label(self.lang, &reason_code);
                     self.reload();
-                    if matches!(
-                        self.screen,
-                        Screen::Browse | Screen::SyncReport(_) | Screen::Import(_)
-                    ) {
-                        self.screen = Screen::SyncReport(SyncReportState {
-                            run,
-                            scroll: 0,
-                            retry: false,
-                            auto: Some(reason_code),
-                        });
-                    }
-                    if let Screen::BulkResult(state) = &mut self.screen {
-                        state.sync = if failed {
-                            tr!(self.lang, Key::BulkSyncFailed).to_string()
+                    let current = screen_token(&self.screen);
+                    let replace_in_place =
+                        matches!(self.screen, Screen::Browse | Screen::SyncReport(_))
+                            && sync_origin.is_none_or(|origin| origin == current);
+                    let report = SyncReportState {
+                        run,
+                        scroll: 0,
+                        retry: false,
+                        auto: Some(reason_code),
+                    };
+                    if matches!(self.screen, Screen::BulkResult(_)) {
+                        if let Screen::BulkResult(state) = &mut self.screen {
+                            state.sync = if failed {
+                                tr!(self.lang, Key::BulkSyncFailed).to_string()
+                            } else if !loader_missing.is_empty() {
+                                tr!(
+                                    self.lang,
+                                    Key::BulkSyncLoaderMissing,
+                                    count,
+                                    loader_missing.join(", ")
+                                )
+                            } else {
+                                tr!(self.lang, Key::BulkSyncCompleted, count)
+                            };
+                        }
+                        self.stashed_sync_report = Some(report);
+                        if failed {
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(self.lang, Key::AutoSyncAfterReasonFailed, reason),
+                            );
                         } else if !loader_missing.is_empty() {
-                            tr!(
-                                self.lang,
-                                Key::BulkSyncLoaderMissing,
-                                count,
-                                loader_missing.join(", ")
-                            )
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(
+                                    self.lang,
+                                    Key::AutoSyncAfterReasonLoaderMissing,
+                                    reason,
+                                    count,
+                                    loader_missing.join(", ")
+                                ),
+                            );
                         } else {
-                            tr!(self.lang, Key::BulkSyncCompleted, count)
-                        };
-                    }
-                    if failed {
-                        self.set_status(
-                            StatusKind::Warning,
-                            tr!(self.lang, Key::AutoSyncAfterReasonFailed, reason),
-                        );
-                    } else if !loader_missing.is_empty() {
-                        self.set_status(
-                            StatusKind::Warning,
-                            tr!(
-                                self.lang,
-                                Key::AutoSyncAfterReasonLoaderMissing,
-                                reason,
-                                count,
-                                loader_missing.join(", ")
-                            ),
-                        );
+                            self.set_status(
+                                StatusKind::Success,
+                                tr!(self.lang, Key::AutoSyncAfterReasonSynced, reason, count),
+                            );
+                        }
+                    } else if replace_in_place {
+                        self.stashed_sync_report = None;
+                        self.screen = Screen::SyncReport(report);
+                        if failed {
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(self.lang, Key::AutoSyncAfterReasonFailed, reason),
+                            );
+                        } else if !loader_missing.is_empty() {
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(
+                                    self.lang,
+                                    Key::AutoSyncAfterReasonLoaderMissing,
+                                    reason,
+                                    count,
+                                    loader_missing.join(", ")
+                                ),
+                            );
+                        } else {
+                            self.set_status(
+                                StatusKind::Success,
+                                tr!(self.lang, Key::AutoSyncAfterReasonSynced, reason, count),
+                            );
+                        }
                     } else {
-                        self.set_status(
-                            StatusKind::Success,
-                            tr!(self.lang, Key::AutoSyncAfterReasonSynced, reason, count),
-                        );
+                        // Completed away from the screen that started it (or
+                        // on the Import screen): keep the user's screen and
+                        // stash the report for F6.
+                        self.stashed_sync_report = Some(report);
+                        if failed {
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(self.lang, Key::SyncFailedAway),
+                            );
+                        } else if !loader_missing.is_empty() {
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(self.lang, Key::SyncLoaderWarningAway),
+                            );
+                        } else {
+                            self.set_status(
+                                StatusKind::Success,
+                                tr!(self.lang, Key::SyncFinishedAway),
+                            );
+                        }
                     }
                     self.dirty = true;
                     return;
                 }
                 let editor_open = matches!(self.screen, Screen::Editor(_));
+                let current = screen_token(&self.screen);
+                let same_view = sync_origin.is_none_or(|origin| origin == current);
                 self.reload();
+                let report = SyncReportState {
+                    run,
+                    scroll: 0,
+                    retry: retried,
+                    auto: None,
+                };
                 if editor_open {
                     // Never discard an unsaved draft because a background job
                     // happened to finish. Keep the editor; the report is
-                    // summarized in the status line.
-                    if failed {
-                        self.set_status(
-                            StatusKind::Warning,
-                            tr!(self.lang, Key::SyncFailedEditorKept),
-                        );
+                    // stashed for F6 and summarized in the status line.
+                    self.stashed_sync_report = Some(report);
+                    let base = if failed {
+                        tr!(self.lang, Key::SyncFailedEditorKept).to_string()
                     } else {
-                        self.set_status(
-                            StatusKind::Success,
-                            tr!(self.lang, Key::SyncedEditorKept, count),
-                        );
-                    }
-                } else {
-                    self.screen = Screen::SyncReport(SyncReportState {
-                        run,
-                        scroll: 0,
-                        retry: retried,
-                        auto: None,
-                    });
+                        tr!(self.lang, Key::SyncedEditorKept, count).to_string()
+                    };
+                    let hint = tr!(self.lang, Key::SyncReportStashHint);
+                    self.set_status(
+                        if failed {
+                            StatusKind::Warning
+                        } else {
+                            StatusKind::Success
+                        },
+                        format!("{base} {hint}"),
+                    );
+                } else if same_view {
+                    self.stashed_sync_report = None;
+                    self.screen = Screen::SyncReport(report);
                     if failed {
                         self.set_status(
                             StatusKind::Warning,
@@ -3755,6 +3972,23 @@ impl App {
                             tr!(self.lang, Key::SyncedShells, count),
                         );
                     }
+                } else {
+                    // The user moved to another screen while the sync ran:
+                    // keep that screen/state and offer the report on F6.
+                    self.stashed_sync_report = Some(report);
+                    let message = if failed {
+                        tr!(self.lang, Key::SyncFailedAway)
+                    } else {
+                        tr!(self.lang, Key::SyncFinishedAway)
+                    };
+                    self.set_status(
+                        if failed {
+                            StatusKind::Warning
+                        } else {
+                            StatusKind::Success
+                        },
+                        message,
+                    );
                 }
             }
             JobResult::Sync(Err(error)) => {
@@ -8586,6 +8820,322 @@ mod tests {
             }
             _ => panic!("shell setup"),
         }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn ctrl_c_and_q_during_a_running_job_ask_and_wait_for_write_jobs() {
+        let (root, mut app) = app_with_two();
+        // A write job (sync writes generated files) requires confirmation and
+        // the TUI must wait for it before exiting.
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        match &app.modal {
+            Some(Modal::ConfirmQuitBusy { job, read_only }) => {
+                assert!(!read_only, "sync writes generated files");
+                assert!(job.contains("sync"), "{job}");
+            }
+            other => panic!("expected busy quit modal, got {other:?}"),
+        }
+        assert!(!app.should_quit);
+        assert!(!app.quit_after_jobs);
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(app.modal.is_none());
+        assert!(!app.should_quit);
+        // q follows the same path.
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmQuitBusy {
+                read_only: false,
+                ..
+            })
+        ));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.modal.is_none());
+        assert!(app.quit_after_jobs);
+        assert!(
+            !app.should_quit,
+            "must wait for the write job before exiting"
+        );
+        assert!(
+            app.status.text.contains("Waiting for"),
+            "{}",
+            app.status.text
+        );
+        // The job completes; only then does the TUI exit.
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(!app.jobs.is_busy());
+        assert!(app.should_quit, "pending quit completes after the job");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Read-only job: quitting discards its result immediately after
+        // confirmation and never reports it.
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Doctor);
+        app.handle_key(key(KeyCode::Char('q')));
+        match &app.modal {
+            Some(Modal::ConfirmQuitBusy { read_only, .. }) => assert!(read_only),
+            other => panic!("expected read-only busy modal, got {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.should_quit);
+        assert!(!app.quit_after_jobs);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn confirmed_draft_quit_waits_for_a_running_write_job() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('e')));
+        app.handle_key(key(KeyCode::Char('x')));
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(matches!(app.modal, Some(Modal::ConfirmQuit)));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmQuitBusy {
+                read_only: false,
+                ..
+            })
+        ));
+        assert!(!app.should_quit);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn uninstall_running_q_and_ctrl_c_open_the_safe_quit_modal() {
+        let _home = crate::test_support::HomeGuard::new("uninstall-busy-quit");
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Uninstall {
+            mode: aliasmgr_core::uninstall::UninstallMode::Retain,
+        });
+        let mut state = UninstallState::new(&root, Language::En);
+        state.begin_running();
+        app.screen = Screen::Uninstall(Box::new(state));
+        // Ordinary keys stay ignored while running.
+        app.handle_key(key(KeyCode::Char('j')));
+        assert!(matches!(app.screen, Screen::Uninstall(_)));
+        // q opens the safe quit dialog instead of silently doing nothing.
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmQuitBusy {
+                read_only: false,
+                ..
+            })
+        ));
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmQuitBusy {
+                read_only: false,
+                ..
+            })
+        ));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn too_small_quit_waits_for_write_jobs_but_drops_read_only_jobs() {
+        let (root, mut app) = app_with_two();
+        app.too_small = true;
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.quit_after_jobs);
+        assert!(!app.should_quit);
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(app.should_quit);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (root, mut app) = app_with_two();
+        app.too_small = true;
+        app.jobs.mark_running_for_test(JobKind::Doctor);
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(app.should_quit);
+        assert!(!app.quit_after_jobs);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn auto_sync_on_import_keeps_the_input_draft_and_offers_the_report_via_f6() {
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::AutoSync {
+            shells: vec![ShellKind::Bash],
+            reason: "save".into(),
+        });
+        app.set_sync_origin_current_for_test(); // started on Browse
+        app.handle_key(key(KeyCode::Char('I')));
+        if let Screen::Import(state) = &mut app.screen {
+            state.path_input = TextInput::new("draft-path.json");
+        }
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::AutoSync {
+                shells: vec![ShellKind::Bash],
+                reason: "save".into(),
+            },
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: vec![sync_outcome(&root, ShellKind::Bash, ShellStatus::Ok, true)],
+            })),
+        });
+        app.poll_jobs();
+        match &app.screen {
+            Screen::Import(state) => {
+                assert_eq!(state.phase, ImportPhase::Input);
+                assert_eq!(state.path_input.value(), "draft-path.json");
+            }
+            other => panic!("auto-sync must not replace the Import screen: {other:?}"),
+        }
+        assert!(!app.jobs.is_busy());
+        assert!(app.has_stashed_sync_report());
+        assert!(app.status.text.contains("F6"), "{}", app.status.text);
+        // F6 opens the report; Esc restores the Import draft.
+        app.handle_key(key(KeyCode::F(6)));
+        match &app.screen {
+            Screen::SyncReport(state) => assert_eq!(state.auto.as_deref(), Some("save")),
+            other => panic!("expected stashed sync report, got {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Import(state) => assert_eq!(state.path_input.value(), "draft-path.json"),
+            other => panic!("Esc must restore the Import screen: {other:?}"),
+        }
+        assert!(!app.has_stashed_sync_report());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn manual_sync_replaces_only_the_same_view_and_deduplicates_requests() {
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.set_sync_origin_current_for_test();
+        // A duplicate start is refused while the first job runs.
+        app.start_sync();
+        assert!(
+            app.status.text.contains("another background job"),
+            "{}",
+            app.status.text
+        );
+        assert!(matches!(app.jobs.running(), Some(JobKind::Sync)));
+        // The user moves to Settings before completion.
+        app.handle_key(key(KeyCode::Char('S')));
+        if let Screen::Settings(state) = &mut app.screen {
+            state.set_field(crate::settings::SettingsField::RcKeep);
+            state.input.set_value("42");
+        }
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: vec![sync_outcome(&root, ShellKind::Bash, ShellStatus::Ok, true)],
+            })),
+        });
+        app.poll_jobs();
+        match &app.screen {
+            Screen::Settings(state) => assert_eq!(state.input.value(), "42"),
+            other => panic!("sync completion must not replace Settings: {other:?}"),
+        }
+        assert!(app.has_stashed_sync_report());
+        assert!(app.status.text.contains("F6"), "{}", app.status.text);
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Settings(state) => assert_eq!(state.input.value(), "42"),
+            other => panic!("Esc returns to the original Settings screen: {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Same view: the report opens in place, as before.
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.set_sync_origin_current_for_test();
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: vec![sync_outcome(&root, ShellKind::Bash, ShellStatus::Ok, true)],
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert!(!app.has_stashed_sync_report());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Failure away keeps the screen and reports the error (no report to
+        // stash), and a failed job never replaces the view.
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.set_sync_origin_current_for_test();
+        app.handle_key(key(KeyCode::Char('S')));
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Err("lock busy".into())),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Settings(_)));
+        assert!(app.status.text.contains("lock busy"), "{}", app.status.text);
+        assert!(!app.has_stashed_sync_report());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn auto_sync_away_from_browse_keeps_screen_and_stashes_report() {
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::AutoSync {
+            shells: vec![ShellKind::Bash],
+            reason: "delete".into(),
+        });
+        app.set_sync_origin_current_for_test();
+        app.handle_key(key(KeyCode::Char('S')));
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::AutoSync {
+                shells: vec![ShellKind::Bash],
+                reason: "delete".into(),
+            },
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: vec![sync_outcome(
+                    &root,
+                    ShellKind::Bash,
+                    ShellStatus::Failed,
+                    true,
+                )],
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Settings(_)));
+        assert!(app.has_stashed_sync_report());
+        assert!(app.status.text.contains("F6"), "{}", app.status.text);
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

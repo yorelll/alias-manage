@@ -2583,6 +2583,17 @@ fn key_group(priority: u8, hints: Vec<Hint>) -> Group {
 /// when the footer has to drop whole groups on a narrow terminal; the
 /// destructive delete hint always carries `(!)` text.
 fn footer_groups(app: &App) -> Vec<Group> {
+    let mut groups = footer_groups_inner(app);
+    if app.modal.is_none() && app.has_stashed_sync_report() && !groups.is_empty() {
+        groups.push(key_group(
+            99,
+            vec![hint(app.lang, "F6", Key::KeySyncReport)],
+        ));
+    }
+    groups
+}
+
+fn footer_groups_inner(app: &App) -> Vec<Group> {
     let language = app.lang;
     if let Some(modal) = &app.modal {
         return match modal {
@@ -2612,6 +2623,21 @@ fn footer_groups(app: &App) -> Vec<Group> {
                 vec![
                     hint(language, "y", Key::KeyDiscardAndQuit),
                     hint(language, "n/Esc", Key::KeyKeepEditing),
+                ],
+            )],
+            Modal::ConfirmQuitBusy { read_only, .. } => vec![key_group(
+                100,
+                vec![
+                    hint(
+                        language,
+                        "y",
+                        if *read_only {
+                            Key::ModalBusyQuitDiscard
+                        } else {
+                            Key::ModalBusyQuitWait
+                        },
+                    ),
+                    hint(language, "n/Esc", Key::ModalBusyQuitKeep),
                 ],
             )],
             Modal::ConfirmDiscard => vec![key_group(
@@ -3533,6 +3559,35 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                 )]),
             ],
         ),
+        Modal::ConfirmQuitBusy { job, read_only } => {
+            let job = text::one_line(job);
+            (
+                tr!(language, Key::ModalBusyQuitTitle).to_string(),
+                vec![
+                    line(vec![span(
+                        if *read_only {
+                            tr!(language, Key::ModalBusyQuitBodyReadOnly, job)
+                        } else {
+                            tr!(language, Key::ModalBusyQuitBodyWrite, job)
+                        },
+                        theme.title(),
+                    )]),
+                    Line::default(),
+                    line(vec![span(
+                        if *read_only {
+                            tr!(language, Key::ModalBusyQuitDiscard)
+                        } else {
+                            tr!(language, Key::ModalBusyQuitWait)
+                        },
+                        theme.warning(),
+                    )]),
+                    line(vec![span(
+                        tr!(language, Key::ModalBusyQuitKeep),
+                        theme.muted(),
+                    )]),
+                ],
+            )
+        }
         Modal::ConfirmDiscard => (
             tr!(language, Key::ModalDiscardTitle).to_string(),
             vec![
@@ -9277,6 +9332,58 @@ mod tests {
         } else {
             panic!("rename modal must stay open");
         }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn busy_quit_modal_and_stashed_sync_report_render_labels_and_f6_hint() {
+        let (root, mut app) = test_app("busy-f6");
+        app.jobs.mark_running_for_test(crate::data::JobKind::Sync);
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('c'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("Job still running"), "{rendered}");
+        assert!(rendered.contains("writing data"), "{rendered}");
+        assert!(rendered.contains("wait and quit"), "{rendered}");
+        assert!(rendered.contains("keep working"), "{rendered}");
+        assert!(rendered.contains("[info]"), "{rendered}");
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(app.modal.is_none());
+
+        // Stash a manual sync report that completes while Settings is open.
+        app.jobs.mark_running_for_test(crate::data::JobKind::Sync);
+        app.set_sync_origin_current_for_test();
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('S'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: crate::data::JobKind::Sync,
+            result: crate::data::JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Settings(_)));
+        let rendered = render_string(&mut app, 120, 40);
+        assert!(rendered.contains("F6 sync report"), "{rendered}");
+        assert!(rendered.contains("press F6"), "{rendered}");
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::F(6),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(matches!(app.screen, Screen::Settings(_)));
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

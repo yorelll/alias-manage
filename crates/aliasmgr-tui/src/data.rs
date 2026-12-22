@@ -843,6 +843,12 @@ pub enum JobKind {
 }
 
 impl JobKind {
+    /// Read-only jobs may be abandoned by quitting; write jobs must finish
+    /// before the TUI exits so no committed state is interrupted.
+    pub fn is_write(&self) -> bool {
+        !matches!(self, JobKind::Doctor | JobKind::ImportPreview { .. })
+    }
+
     pub fn label(&self) -> String {
         self.label_in(Language::En)
     }
