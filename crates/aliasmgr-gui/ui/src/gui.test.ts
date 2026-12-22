@@ -3745,6 +3745,9 @@ test("review final: retry buttons use distinct accessible names and restore focu
     "onClick={() => void retryShellState()}",
     "startupRetryButtonRef",
     "startupRetryFocusTargetRef",
+    "const active = document.activeElement;",
+    "focusIsLost(active, document.body)",
+    "if (focusIsLost(active, document.body) || active === startupRetryButtonRef.current) {",
     'pageAreaRef.current?.querySelector<HTMLElement>(`[data-page="${page}"] h1`)?.focus()',
   ]) {
     assert.ok(app.includes(fragment), `App startup retry is missing ${fragment}`);
@@ -3756,12 +3759,18 @@ test("review final: retry buttons use distinct accessible names and restore focu
     "const retryButtonRef = useRef<HTMLButtonElement | null>(null);",
     "const loadErrorRef = useRef<HTMLParagraphElement | null>(null);",
     "const retryLoad = async () => {",
-    'document.getElementById("settings-title")?.focus();',
+    "const active = document.activeElement;",
+    "if (focusIsLost(active, document.body)) document.getElementById(\"settings-title\")?.focus();",
+    "if (focusIsLost(active, document.body) || active === retryButtonRef.current) {",
     "(retryButtonRef.current ?? loadErrorRef.current)?.focus();",
   ]) {
     assert.ok(settings.includes(fragment), `Settings retry is missing ${fragment}`);
   }
   assert.notEqual("settings.retryAria", "shellSetup.retryAria");
+  assert.equal(/if \(target === "title"\) \{\s*document\.getElementById\("settings-title"\)\?\.focus\(\);/.test(settings), false,
+    "retry success must check focusIsLost before focusing the Settings title");
+  assert.equal(/if \(target === "page"\) \{\s*pageAreaRef\.current\?\.querySelector/.test(app), false,
+    "startup retry success must check focusIsLost before focusing the page heading");
 });
 
 test("review final: startup notices render inside main before page headings", async () => {
@@ -3821,3 +3830,43 @@ test("review final: GeneratedFilePanel runSync is request-token guarded", async 
     "switching shells cancels an in-flight sync");
 });
 
+
+test("review final 3: startup Retry opens the first-run wizard once and reports loading", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    "const startupRetryFocusTargetRef = useRef<\"page\" | \"retry\" | \"wizard\" | null>(null);",
+    "if (state?.firstRun) {",
+    "setShowShellWizard(true);",
+    "startupRetryFocusTargetRef.current = \"wizard\";",
+    'if (focusIsLost(active, document.body)) document.getElementById("shell-setup-title")?.focus();',
+    '{shellRetrying && <p role="status" className="hint">{i18n.t("common.loading")}</p>}',
+  ]) {
+    assert.ok(app.includes(fragment), `App startup retry first-run handling is missing ${fragment}`);
+  }
+  const loadStart = app.indexOf("const loadShellState = async");
+  const retryStart = app.indexOf("const retryShellState = async");
+  assert.ok(loadStart > 0 && retryStart > loadStart);
+  assert.equal(app.slice(loadStart, retryStart).includes("setShowShellWizard"), false,
+    "ordinary refreshes must not reopen the wizard after Skip/Close");
+  assert.equal((app.match(/setShowShellWizard\(true\)/g) ?? []).length, 2,
+    "the wizard opens only on the initial first_run read or the explicit Retry path");
+});
+
+test("review final 3: AliasWizard preview errors survive language switches via LocalizedMessage", async () => {
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    "const [previewError, setPreviewError] = useState<LocalizedMessage | null>(null);",
+    'setPreviewError(localized((lang) => validateAliasDraft(finalized, lang).join(" ")))',
+    "setPreviewError(localized(() => String(reason)))",
+    '{previewError && <p className="form-error" role="alert">{t("wizard.previewFailed", { error: previewError.render(language, t) })}</p>}',
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard preview error handling is missing ${fragment}`);
+  }
+  const wizardLangEnd = wizard.indexOf("}, [language]);");
+  const wizardLangStart = wizard.lastIndexOf("useEffect", wizardLangEnd);
+  const wizardLang = wizard.slice(wizardLangStart, wizardLangEnd);
+  assert.equal(wizardLang.includes("setPreviewError(null);"), false,
+    "preview errors must be retained and retranslated on a language switch");
+  assert.ok(wizardLang.includes("setFieldErrors(next);") && wizardLang.includes("setError(issues.map"),
+    "field validation errors are recomputed in the new language");
+});

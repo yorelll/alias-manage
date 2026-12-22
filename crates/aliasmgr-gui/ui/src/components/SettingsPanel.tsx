@@ -7,6 +7,7 @@ import {
   configDirPlatformLabel,
   copyToClipboard,
   detectPathPlatform,
+  focusIsLost,
   isImeComposing,
   localized,
   normalizeSettings,
@@ -138,10 +139,17 @@ export function SettingsPanel({
     if (retryFocusToken === 0) return;
     const target = retryFocusTargetRef.current;
     retryFocusTargetRef.current = null;
+    const active = document.activeElement;
     if (target === "title") {
-      document.getElementById("settings-title")?.focus();
+      // The Retry button unmounted; only take focus when it was actually lost,
+      // never stealing it from a control the user moved to during the retry.
+      if (focusIsLost(active, document.body)) document.getElementById("settings-title")?.focus();
     } else if (target === "retry") {
-      (retryButtonRef.current ?? loadErrorRef.current)?.focus();
+      // On failure the button stays mounted; restore only when focus was lost
+      // or remains on that Retry button, never from another focused control.
+      if (focusIsLost(active, document.body) || active === retryButtonRef.current) {
+        (retryButtonRef.current ?? loadErrorRef.current)?.focus();
+      }
     }
   }, [retryFocusToken]);
 

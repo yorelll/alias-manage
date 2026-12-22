@@ -6,6 +6,7 @@ import type {
   AliasPreflight,
   AliasSaveFocusTarget,
   EnvRow,
+  LocalizedMessage,
   PathRestriction,
   PreviewSnippet,
   RestrictionMode,
@@ -25,6 +26,7 @@ import {
   foldRestrictionPath,
   isImeComposing,
   latestPreviewResponse,
+  localized,
   normalizePreviewSnippets,
   normalizeShellStatuses,
   preflightMessage,
@@ -79,7 +81,7 @@ export function AliasWizard({
   const [errorFocusToken, setErrorFocusToken] = useState(0);
   const [preflight, setPreflight] = useState<AliasPreflight | null>(null);
   const [shellStatuses, setShellStatuses] = useState<ShellStatus[]>(() => normalizeShellStatuses(initialShellStatuses));
-  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<LocalizedMessage | null>(null);
   const [previews, setPreviews] = useState<PreviewSnippet[] | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -116,11 +118,9 @@ export function AliasWizard({
     summary.scrollIntoView?.({ block: "center" });
   }, [errorFocusToken, errorFocusTarget]);
 
-  // Preview errors are transient; active validation messages and the
-  // structured preflight block are kept and re-translated on a language switch
-  // instead of silently disappearing.
+  // Active validation/preview errors and the structured preflight block are
+  // kept and re-translated on a language switch instead of disappearing.
   useEffect(() => {
-    setPreviewError(null);
     if (Object.keys(fieldErrors).length === 0) return;
     const issues = aliasDraftIssues(finalizeAliasDraft(currentDraft()), language);
     if (issues.length === 0) return;
@@ -242,7 +242,7 @@ export function AliasWizard({
     const errors = validateAliasDraft(finalized, language);
     if (errors.length > 0) {
       setPreviewing(false);
-      setPreviewError(errors.join(" "));
+      setPreviewError(localized((lang) => validateAliasDraft(finalized, lang).join(" ")));
       setPreviews(null);
       return;
     }
@@ -256,7 +256,7 @@ export function AliasWizard({
       const latest = latestPreviewResponse(previewToken.current, token, snippets);
       if (latest) setPreviews(latest);
     } catch (reason) {
-      if (previewToken.current === token) setPreviewError(String(reason));
+      if (previewToken.current === token) setPreviewError(localized(() => String(reason)));
     } finally {
       if (previewToken.current === token) setPreviewing(false);
     }
@@ -671,7 +671,7 @@ export function AliasWizard({
         </div>
         <p className="visually-hidden" role="status" data-testid="wizard-preview-status">{previewStatus}</p>
         <p className="hint">{t("wizard.previewHint")}</p>
-        {previewError && <p className="form-error" role="alert">{t("wizard.previewFailed", { error: previewError })}</p>}
+        {previewError && <p className="form-error" role="alert">{t("wizard.previewFailed", { error: previewError.render(language, t) })}</p>}
         {previews && previews.length === 0 && <p className="hint">{t("wizard.noPreview")}</p>}
         {previews?.map((snippet, index) => (
           <section className="preview-snippet" key={`${snippet.shell}-${index}`}>

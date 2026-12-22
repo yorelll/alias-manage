@@ -22,6 +22,7 @@ import {
   aliasFiltersActive,
   claimAliasBusy,
   clearAliasFilters,
+  focusIsLost,
   isImeComposing,
   localized,
   releaseAliasBusy,
@@ -486,7 +487,7 @@ export function App() {
   const [shellRetrying, setShellRetrying] = useState(false);
   const shellRetryingRef = useRef(false);
   const startupRetryButtonRef = useRef<HTMLButtonElement | null>(null);
-  const startupRetryFocusTargetRef = useRef<"page" | "retry" | null>(null);
+  const startupRetryFocusTargetRef = useRef<"page" | "retry" | "wizard" | null>(null);
   const [startupRetryFocusToken, setStartupRetryFocusToken] = useState(0);
   const syncPageRef = useRef<HTMLDivElement | null>(null);
   const pageAreaRef = useRef<HTMLElement | null>(null);
@@ -519,7 +520,14 @@ export function App() {
     const state = await loadShellState();
     shellRetryingRef.current = false;
     setShellRetrying(false);
-    startupRetryFocusTargetRef.current = state ? "page" : "retry";
+    if (state?.firstRun) {
+      // First-run after a failed startup read: open the wizard only on this
+      // explicit Retry path (not on later refreshes after Skip/Close).
+      setShowShellWizard(true);
+      startupRetryFocusTargetRef.current = "wizard";
+    } else {
+      startupRetryFocusTargetRef.current = state ? "page" : "retry";
+    }
     setStartupRetryFocusToken((value) => value + 1);
   };
 
@@ -635,10 +643,21 @@ export function App() {
     if (startupRetryFocusToken === 0) return;
     const target = startupRetryFocusTargetRef.current;
     startupRetryFocusTargetRef.current = null;
-    if (target === "page") {
-      pageAreaRef.current?.querySelector<HTMLElement>(`[data-page="${page}"] h1`)?.focus();
+    const active = document.activeElement;
+    if (target === "wizard") {
+      // The first-run wizard mounts and focuses its own title when focus was
+      // lost; never pull focus away from a control the user moved to.
+      if (focusIsLost(active, document.body)) document.getElementById("shell-setup-title")?.focus();
+    } else if (target === "page") {
+      // The banner unmounted; only move to the page heading when focus was
+      // genuinely lost rather than moved elsewhere by the user mid-retry.
+      if (focusIsLost(active, document.body)) {
+        pageAreaRef.current?.querySelector<HTMLElement>(`[data-page="${page}"] h1`)?.focus();
+      }
     } else if (target === "retry") {
-      startupRetryButtonRef.current?.focus();
+      if (focusIsLost(active, document.body) || active === startupRetryButtonRef.current) {
+        startupRetryButtonRef.current?.focus();
+      }
     }
   }, [startupRetryFocusToken, page]);
 
@@ -805,6 +824,7 @@ export function App() {
                 >
                   {i18n.t("shellSetup.retry")}
                 </button>
+                {shellRetrying && <p role="status" className="hint">{i18n.t("common.loading")}</p>}
               </div>
             </div>
           )}
