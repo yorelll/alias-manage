@@ -12,7 +12,7 @@ import {
   uninstallRiskSummary,
   type UninstallPreview,
 } from "../lib";
-import { useI18n } from "../language";
+import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 
@@ -20,6 +20,7 @@ type Stage = "idle" | "reviewed" | "done";
 
 export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }) {
   const { language, t } = useI18n();
+  const latest = useLatestI18n();
   const [purge, setPurge] = useState(false);
   const [stage, setStage] = useState<Stage>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -91,7 +92,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
       setImpact(plan);
       setStage("reviewed");
     } catch (reason) {
-      if (requestToken.current === token) setError(uninstallErrorMessage(reason, language));
+      if (requestToken.current === token) setError(uninstallErrorMessage(reason, latest.language()));
     } finally {
       if (requestToken.current === token) setBusy(false);
     }
@@ -113,7 +114,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
       setStage("done");
       onUninstalled?.();
     } catch (reason) {
-      if (requestToken.current === token) setError(uninstallErrorMessage(reason, language));
+      if (requestToken.current === token) setError(uninstallErrorMessage(reason, latest.language()));
     } finally {
       if (requestToken.current === token) setBusy(false);
     }

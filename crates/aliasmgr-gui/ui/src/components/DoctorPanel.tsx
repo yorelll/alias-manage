@@ -26,7 +26,7 @@ import {
   syncFailureMessage,
   tauriInvoke,
 } from "../lib";
-import { useI18n } from "../language";
+import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 
@@ -36,6 +36,7 @@ function severityClass(severity: string): string {
 
 export function DoctorPanel() {
   const { language, t } = useI18n();
+  const latest = useLatestI18n();
   const [findings, setFindings] = useState<DoctorFinding[]>([]);
   const [overrides, setOverrides] = useState<OverriddenDefinition[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -112,7 +113,7 @@ export function DoctorPanel() {
       if (reloadToken > 0 && findingCount !== null) {
         const announcement = nextStatusAnnouncement(
           rescanSlot.current,
-          t("doctor.rescanComplete", { count: findingCount }),
+          latest.t("doctor.rescanComplete", { count: findingCount }),
         );
         rescanSlot.current = announcement.slot;
         setRescanAnnouncement(announcement.announcement);
@@ -129,12 +130,12 @@ export function DoctorPanel() {
     setCopiedKey(key);
     try {
       await navigator.clipboard.writeText(text);
-      setCopyNotice(t("doctor.copied", { label }));
+      setCopyNotice(latest.t("doctor.copied", { label }));
     } catch (reason) {
       setCopyNotice(null);
-      setCopyError(t("doctor.copyFailed", { label, error: String(reason) }));
+      setCopyError(latest.t("doctor.copyFailed", { label, error: String(reason) }));
     }
-  }, [t]);
+  }, [latest]);
 
   const scanOverrides = useCallback(async () => {
     setOverridesLoading(true);
@@ -176,15 +177,15 @@ export function DoctorPanel() {
         if (run.failed) {
           const failures = run.results
             .filter((result) => result.status === "failed")
-            .map((result) => `${shellLabel(result.shell, language)}: ${syncFailureMessage(result.error_code, language)}`)
+            .map((result) => `${shellLabel(result.shell, latest.language())}: ${syncFailureMessage(result.error_code, latest.language())}`)
             .join("; ");
-          setActionError(t("doctor.syncFailedResult", { error: failures }));
+          setActionError(latest.t("doctor.syncFailedResult", { error: failures }));
         } else {
           setActionNotice(
-            `${t("doctor.syncResult", {
+            `${latest.t("doctor.syncResult", {
               count: run.results.length,
               revision: run.revision,
-            })} ${t("doctor.reloadAfterSync")}`,
+            })} ${latest.t("doctor.reloadAfterSync")}`,
           );
         }
       } else {
@@ -196,36 +197,36 @@ export function DoctorPanel() {
         };
         const path = typeof outcome?.target === "string" ? outcome.target : "";
         if (outcome?.installed !== true) {
-          setActionError(t("doctor.installIncomplete", {
-            shell: shellLabel(shell, language),
+          setActionError(latest.t("doctor.installIncomplete", {
+            shell: shellLabel(shell, latest.language()),
             path,
           }));
         } else if (outcome?.changed === false) {
-          setActionNotice(t("doctor.installAlreadyPresent", {
-            shell: shellLabel(shell, language),
+          setActionNotice(latest.t("doctor.installAlreadyPresent", {
+            shell: shellLabel(shell, latest.language()),
             path,
           }));
         } else {
           setActionNotice(
-            `${t("doctor.installResult", {
-              shell: shellLabel(shell, language),
+            `${latest.t("doctor.installResult", {
+              shell: shellLabel(shell, latest.language()),
               path,
-            })} ${t("doctor.reloadAfterInstall")}`,
+            })} ${latest.t("doctor.reloadAfterInstall")}`,
           );
         }
       }
       // Re-scan so the finding reflects the new state without a manual click.
       setReloadToken((value) => value + 1);
     } catch (reason) {
-      setActionError(t("doctor.actionFailed", {
+      setActionError(latest.t("doctor.actionFailed", {
         error: action === "sync"
-          ? syncErrorMessage(reason, language)
-          : loaderErrorMessage(reason, language),
+          ? syncErrorMessage(reason, latest.language())
+          : loaderErrorMessage(reason, latest.language()),
       }));
     } finally {
       setActionBusy(null);
     }
-  }, [actionBusy, language, t]);
+  }, [actionBusy, latest]);
 
   const counts = severityCounts(findings);
   const severities = orderedSeverities(counts);

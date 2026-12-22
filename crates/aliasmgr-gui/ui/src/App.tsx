@@ -33,15 +33,15 @@ import {
   normalizeShellStartupState,
   preflightMessage,
   searchAliasesArgs,
+  revealInMainScroll,
   statusShellText,
   statusSummaryText,
-  stickyNavScrollDelta,
   tauriInvoke,
   toggleAliasEnabled,
   usesFilteredSearch,
 } from "./lib";
 import { DEFAULT_LANGUAGE, type Language, htmlLang } from "./i18n";
-import { I18nContext, useI18n } from "./language";
+import { I18nContext, useI18n, useLatestI18n } from "./language";
 import type { I18nContextValue } from "./language";
 import { t as translate } from "./i18n";
 
@@ -123,14 +123,15 @@ function revealSettingsSection(id: string) {
   // not mounted yet; land on the Settings heading instead of ignoring the link.
   const heading = document.getElementById(id) ?? document.getElementById("settings-title");
   if (!heading) return;
-  heading.scrollIntoView?.({ block: "start" });
-  if (heading instanceof HTMLElement) heading.focus({ preventScroll: true });
+  revealInMainScroll(heading, 64);
+  heading.focus({ preventScroll: true });
 }
 
 type WizardState = { mode: "create" } | { mode: "edit"; alias: AliasDto };
 
 export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, shellStatuses = [] }: { refreshToken?: number; onOpenImport?: () => void; onOpenShellSetup?: () => void; shellStatuses?: ShellStatus[] }) {
   const { language, t } = useI18n();
+  const latest = useLatestI18n();
   const [aliases, setAliases] = useState<AliasDto[]>([]);
   const [tagCounts, setTagCounts] = useState<Record<string, number>>({});
   const [query, setQuery] = useState("");
@@ -270,7 +271,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
       const result = normalizeDeleteAliasResult(
         await tauriInvoke("delete_alias", { id: alias.id }),
       );
-      showAutoSync(autoSyncNotice(result.autoSync, language));
+      showAutoSync(autoSyncNotice(result.autoSync, latest.language()));
       setDeletedAliasId(alias.id);
       cancelDelete();
       setError(null);
@@ -311,7 +312,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
         setError(null);
         return { error: null, preflight: result.preflight };
       }
-      showAutoSync(autoSyncNotice(result.autoSync, language));
+      showAutoSync(autoSyncNotice(result.autoSync, latest.language()));
       cancelDelete();
       setWizard(null);
       setError(null);
@@ -331,10 +332,10 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
         await tauriInvoke("update_alias", { alias: toggleAliasEnabled(alias) }),
       );
       if (!result.saved) {
-        showRowError(preflightMessage(result.preflight, language));
+        showRowError(preflightMessage(result.preflight, latest.language()));
         return;
       }
-      showAutoSync(autoSyncNotice(result.autoSync, language));
+      showAutoSync(autoSyncNotice(result.autoSync, latest.language()));
       cancelDelete();
       setError(null);
       refresh();
@@ -527,35 +528,6 @@ export function App() {
     languageRef.current = language;
   }, [language]);
 
-  // A focused Settings control can end up behind the sticky section nav when
-  // the page is already scrolled (focus does not scroll a partially visible
-  // element). Nudge the scroll container just enough to clear the bar without
-  // moving focus; hidden pages, the nav itself and modal dialogs are ignored.
-  useEffect(() => {
-    const onFocusIn = (event: FocusEvent) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
-      if (!target.closest('[data-page="settings"]') || target.closest(".page-section-nav")) return;
-      if (target.closest('[role="dialog"]')) return;
-      const scrollEl = target.closest<HTMLElement>(".main-scroll");
-      if (!scrollEl || target.getClientRects().length === 0) return;
-      const nav = scrollEl.querySelector<HTMLElement>(".page-section-nav");
-      if (!nav || nav.getClientRects().length === 0) return;
-      const navRect = nav.getBoundingClientRect();
-      const targetRect = target.getBoundingClientRect();
-      const delta = stickyNavScrollDelta({
-        targetTop: targetRect.top,
-        targetBottom: targetRect.bottom,
-        navTop: navRect.top,
-        navBottom: navRect.bottom,
-      });
-      if (delta === null) return;
-      scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);
-    };
-    document.addEventListener("focusin", onFocusIn);
-    return () => document.removeEventListener("focusin", onFocusIn);
-  }, []);
-
   useEffect(() => {
     let cancelled = false;
     // Default stays English when config cannot be read.
@@ -708,15 +680,7 @@ export function App() {
             const main = pageAreaRef.current;
             if (!main) return;
             main.focus({ preventScroll: true });
-            // Align main inside the scroll container only: scrollIntoView could
-            // also scroll the overflow-hidden layout shell around it.
-            const scroller = main.closest<HTMLElement>(".main-scroll");
-            if (scroller) {
-              const delta = main.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-              scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
-            } else {
-              main.scrollIntoView?.({ block: "start" });
-            }
+            revealInMainScroll(main);
           }}
         >
           {i18n.t("nav.skipToMain")}
@@ -737,7 +701,7 @@ export function App() {
             </div>
           )}
           {showShellWizard && (
-            <div className="shell-startup-banners" data-testid="shell-setup-banner" role="region" aria-label={i18n.t("shellSetup.wizardRegion")}>
+            <div className="shell-startup-banners" data-testid="shell-setup-banner">
               <ShellSetupWizard
                 statuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
                 loading={shellStateLoading}

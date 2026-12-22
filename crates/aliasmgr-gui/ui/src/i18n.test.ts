@@ -476,7 +476,6 @@ test("tier B busy accessible names keep the visible busy label prefix", () => {
 
 test("tier C: landmark and skip-link copy exists in both languages", () => {
   for (const key of [
-    "shellSetup.wizardRegion",
     "shellSetup.bannerRegion",
     "nav.skipToMain",
   ] as const) {

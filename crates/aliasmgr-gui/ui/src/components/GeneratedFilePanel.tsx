@@ -17,7 +17,7 @@ import {
   syncFailureMessage,
   tauriInvoke,
 } from "../lib";
-import { useI18n } from "../language";
+import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 
@@ -25,6 +25,7 @@ type RunKind = "generated_preview" | "reload_command" | "sync_aliases";
 
 export function GeneratedFilePanel() {
   const { language, t } = useI18n();
+  const latest = useLatestI18n();
   const [shell, setShell] = useState<string>("bash");
   const [preview, setPreview] = useState("");
   const [reload, setReload] = useState("");
@@ -90,14 +91,14 @@ export function GeneratedFilePanel() {
       if (requestToken.current !== token) return;
       if (command === "generated_preview") {
         setPreview(result);
-        const announcement = nextStatusAnnouncement(previewSlot.current, t("generated.previewReady"));
+        const announcement = nextStatusAnnouncement(previewSlot.current, latest.t("generated.previewReady"));
         previewSlot.current = announcement.slot;
         setPreviewAnnouncement(announcement.announcement);
       } else {
         setReload(result);
         const announcement = nextStatusAnnouncement(
           reloadSlot.current,
-          t("generated.reloadReady", { shell: shellLabel(shell, language) }),
+          latest.t("generated.reloadReady", { shell: shellLabel(shell, latest.language()) }),
         );
         reloadSlot.current = announcement.slot;
         setReloadAnnouncement(announcement.announcement);
@@ -106,7 +107,7 @@ export function GeneratedFilePanel() {
       if (requestToken.current === token) {
         setError(
           command === "generated_preview"
-            ? generatedPreviewErrorMessage(reason, language)
+            ? generatedPreviewErrorMessage(reason, latest.language())
             : String(reason),
         );
       }
@@ -127,11 +128,11 @@ export function GeneratedFilePanel() {
       const result = normalizeSyncRun(await tauriInvoke("sync_aliases", syncAliasesArgs()));
       setSyncRun(result);
       if (result.results.length === 0) {
-        setSyncMessage(t("generated.syncNoShells"));
+        setSyncMessage(latest.t("generated.syncNoShells"));
       } else if (result.failed) {
-        setSyncMessage(t("generated.syncFailed"));
+        setSyncMessage(latest.t("generated.syncFailed"));
       } else {
-        setSyncMessage(t("generated.syncComplete", { revision: result.revision }));
+        setSyncMessage(latest.t("generated.syncComplete", { revision: result.revision }));
       }
       // The selected shell's preview is stale after a sync.
       setPreview("");
@@ -139,7 +140,7 @@ export function GeneratedFilePanel() {
       setError(null);
     } catch (reason) {
       setSyncRun(null);
-      setSyncError(t("generated.syncError", { error: syncErrorMessage(reason, language) }));
+      setSyncError(latest.t("generated.syncError", { error: syncErrorMessage(reason, latest.language()) }));
     } finally {
       setBusy((current) => (current === "sync_aliases" ? null : current));
     }
@@ -151,11 +152,11 @@ export function GeneratedFilePanel() {
     setCopied(null);
     setCopiedKey(key);
     try {
-      await copyToClipboard(text, language);
-      setCopied(t("generated.copied", { label }));
+      await copyToClipboard(text, latest.language());
+      setCopied(latest.t("generated.copied", { label }));
     } catch (reason) {
       setCopied(null);
-      setCopyError(t("generated.copyFailed", { label, error: String(reason) }));
+      setCopyError(latest.t("generated.copyFailed", { label, error: String(reason) }));
     }
   };
   const copyFeedback = (key: string) => (

@@ -172,22 +172,19 @@ export function focusIsLost(
 }
 
 /**
- * Scroll adjustment for a focused control that intersects a sticky in-page
- * bar: returns the negative delta to add to the scroll container's scrollTop
- * so the control lands `gap` px below the bar, or null when it is clear.
+ * Scroll only the main content container so `element` sits `inset` px below
+ * its top edge. Never scrollIntoView the document shell; fall back to it only
+ * when the element is outside the main scroller.
  */
-export function stickyNavScrollDelta(options: {
-  targetTop: number;
-  targetBottom: number;
-  navTop: number;
-  navBottom: number;
-  gap?: number;
-}): number | null {
-  const gap = options.gap ?? 10;
-  const overlapsBar = options.targetTop < options.navBottom && options.targetBottom > options.navTop;
-  if (!overlapsBar) return null;
-  const delta = options.targetTop - (options.navBottom + gap);
-  return delta < 0 ? delta : null;
+export function revealInMainScroll(element: HTMLElement | null, inset = 0): void {
+  if (!element) return;
+  const scroller = element.closest<HTMLElement>(".main-scroll");
+  if (!scroller) {
+    element.scrollIntoView?.({ block: "start" });
+    return;
+  }
+  const delta = element.getBoundingClientRect().top - scroller.getBoundingClientRect().top - inset;
+  scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
 }
 
 /**

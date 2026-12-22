@@ -18,8 +18,8 @@ import {
   tauriInvoke,
 } from "../lib";
 import type { Language } from "../i18n";
-import { LANGUAGES, isLanguage } from "../i18n";
-import { useI18n } from "../language";
+import { LANGUAGES, isLanguage, t as translate } from "../i18n";
+import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 import { ShellSettingsPanel } from "./ShellSettingsPanel";
@@ -48,6 +48,7 @@ export function SettingsPanel({
   onBaselineLanguageChange?: (language: Language) => void;
 }) {
   const { language, setLanguage, t } = useI18n();
+  const latest = useLatestI18n();
   const [loaded, setLoaded] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -201,10 +202,10 @@ export function SettingsPanel({
     setExampleError(null);
     setExampleCopied(null);
     try {
-      await copyToClipboard(exampleCommand, language);
-      setExampleCopied(t("settings.exampleCopied"));
+      await copyToClipboard(exampleCommand, latest.language());
+      setExampleCopied(latest.t("settings.exampleCopied"));
     } catch (reason) {
-      setExampleError(t("settings.exampleCopyFailed", { error: String(reason) }));
+      setExampleError(latest.t("settings.exampleCopyFailed", { error: String(reason) }));
     }
   };
 
@@ -226,7 +227,7 @@ export function SettingsPanel({
       setLoaded({ ...stored });
       setDraft({ ...stored });
       setLanguage(stored.language);
-      setSaved(t("settings.saved", { directory: stored.config_directory }));
+      setSaved(translate(stored.language, "settings.saved", { directory: stored.config_directory }));
     } catch (reason) {
       // Keep the draft intact so the user can correct the path and retry.
       setSaved(null);

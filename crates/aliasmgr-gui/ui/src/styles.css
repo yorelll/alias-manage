@@ -139,7 +139,7 @@ h4 { font-size: var(--font-md); }
 .sidebar-nav-item.active { color: var(--text-on-accent); background: var(--surface-sidebar-active); font-weight: 600; box-shadow: inset 3px 0 0 var(--focus-ring-on-dark); }
 .sidebar :focus-visible { outline-color: var(--focus-ring-on-dark); }
 .main-content { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; }
-.main-scroll { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-x: hidden; overflow-y: auto; scroll-padding-top: 64px; }
+.main-scroll { position: relative; display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
 .page-area { flex: 1; padding: var(--space-8); min-width: 0; }
 /* Keyboard-only skip link: off-screen until focused, outside the flex flow. */
 .skip-link {
@@ -165,10 +165,10 @@ h4 { font-size: var(--font-md); }
   height: auto;
   overflow: visible;
   clip-path: none;
-  outline: 3px solid var(--focus-ring);
+  outline: 3px solid var(--focus-ring-on-dark);
   outline-offset: 2px;
   padding: var(--space-1-5) var(--space-3);
-  border: 1px solid var(--accent-strong);
+  border: 1px solid var(--focus-ring-on-dark);
 }
 main[tabindex="-1"]:focus-visible { outline: none; }
 .page-area > div { max-width: var(--content-max); margin-inline: auto; }

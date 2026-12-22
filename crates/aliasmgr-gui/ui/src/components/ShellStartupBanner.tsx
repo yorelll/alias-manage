@@ -13,7 +13,7 @@ import {
   setupOutcomeFailed,
   tauriInvoke,
 } from "../lib";
-import { useI18n } from "../language";
+import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 
@@ -40,6 +40,7 @@ export function ShellStartupBanner({
   onOpenSetup,
 }: ShellStartupBannerProps) {
   const { language, t } = useI18n();
+  const latest = useLatestI18n();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [outcomes, setOutcomes] = useState<ShellSetupOutcome[]>([]);
@@ -87,7 +88,7 @@ export function ShellStartupBanner({
     try {
       if (await action()) onChanged();
     } catch (reason) {
-      setError(t("shellSetup.bannerError", { error: setupErrorMessage(reason, language) }));
+      setError(latest.t("shellSetup.bannerError", { error: setupErrorMessage(reason, latest.language()) }));
     } finally {
       setBusy(null);
     }

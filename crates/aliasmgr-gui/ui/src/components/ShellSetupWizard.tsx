@@ -23,7 +23,7 @@ import {
   tauriInvoke,
   wizardReadiness,
 } from "../lib";
-import { useI18n } from "../language";
+import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 
@@ -47,6 +47,7 @@ export function ShellSetupWizard({
   onApplied,
 }: ShellSetupWizardProps) {
   const { language, t } = useI18n();
+  const latest = useLatestI18n();
   const [selected, setSelected] = useState<string[]>([]);
   const [overrides, setOverrides] = useState<Record<string, ShellPathOverride>>({});
   const [plans, setPlans] = useState<ShellSetupPlan[]>([]);
@@ -149,12 +150,12 @@ export function ShellSetupWizard({
       setPlans(next);
       const announcement = nextStatusAnnouncement(
         previewSlot.current,
-        t("shellSetup.wizardPreviewReady", { count: next.length }),
+        latest.t("shellSetup.wizardPreviewReady", { count: next.length }),
       );
       previewSlot.current = announcement.slot;
       setPreviewAnnouncement(announcement.announcement);
     } catch (reason) {
-      setActionError(t("shellSetup.applyFailed", { error: setupErrorMessage(reason, language) }));
+      setActionError(latest.t("shellSetup.applyFailed", { error: setupErrorMessage(reason, latest.language()) }));
     } finally {
       setBusy(null);
     }
@@ -181,7 +182,7 @@ export function ShellSetupWizard({
           );
           results.push(outcome);
         } catch (reason) {
-          setActionError(t("shellSetup.applyFailed", { error: setupErrorMessage(reason, language) }));
+          setActionError(latest.t("shellSetup.applyFailed", { error: setupErrorMessage(reason, latest.language()) }));
         }
       }
       setOutcomes(results);
@@ -189,7 +190,7 @@ export function ShellSetupWizard({
       if (results.length > 0) {
         const announcement = nextStatusAnnouncement(
           resultSlot.current,
-          t("shellSetup.wizardResultReady", { count: results.length }),
+          latest.t("shellSetup.wizardResultReady", { count: results.length }),
         );
         resultSlot.current = announcement.slot;
         setResultAnnouncement(announcement.announcement);
@@ -207,7 +208,7 @@ export function ShellSetupWizard({
       await tauriInvoke("shell_setup_skip");
       onClose();
     } catch (reason) {
-      setActionError(t("shellSetup.applyFailed", { error: String(reason) }));
+      setActionError(latest.t("shellSetup.applyFailed", { error: String(reason) }));
       setBusy(null);
     }
   };

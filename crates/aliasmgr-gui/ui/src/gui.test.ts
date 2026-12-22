@@ -77,7 +77,7 @@ import {
   shouldRestoreRowFocus,
   statusShellText,
   statusSummaryText,
-  stickyNavScrollDelta,
+  revealInMainScroll,
   syncAliasesArgs,
   syncErrorMessage,
   syncFailureMessage,
@@ -739,7 +739,7 @@ test("DoctorPanel scans overrides and copies desensitized metadata only", async 
   }
   assert.equal(doctor.includes("overridden_definitions"), false);
   assert.equal(/original_definition|recovery_text|entry\.definition\b/.test(doctor), false);
-  assert.match(doctor, /setCopyError\(t\("doctor\.copyFailed"/);
+  assert.match(doctor, /setCopyError\(latest\.t\("doctor\.copyFailed"/);
   assert.equal(/setError\(t\("doctor\.copyFailed"/.test(doctor), false, "copy errors must not be treated as load errors");
   assert.equal(/eval\(|new Function|child_process/.test(doctor), false);
 });
@@ -2238,7 +2238,7 @@ test("C11: Settings page exposes sticky in-page section links without remounting
     "const SETTINGS_SECTIONS = [",
     "revealSettingsSection",
     'const heading = document.getElementById(id) ?? document.getElementById("settings-title");',
-    "scrollIntoView?.({ block: \"start\" })",
+    "revealInMainScroll(heading, 64)",
     "focus({ preventScroll: true })",
     'className="page-section-nav"',
     'aria-label={i18n.t("settings.navAria")}',
@@ -2251,9 +2251,11 @@ test("C11: Settings page exposes sticky in-page section links without remounting
   }
   assert.ok(
     app.indexOf('document.getElementById(id) ?? document.getElementById("settings-title")')
-      < app.indexOf("heading.scrollIntoView?.({ block: \"start\" })"),
+      < app.indexOf("revealInMainScroll(heading, 64)"),
     "a missing section heading falls back to the Settings heading before scrolling",
   );
+  assert.equal(app.includes("heading.scrollIntoView"), false,
+    "section anchors scroll only the main scroller, never the document shell");
   const settingsH1 = app.indexOf('<h1 id="settings-title" className="page-title" tabIndex={-1}>');
   const navStart = app.indexOf('className="page-section-nav"');
   const settingsStart = app.indexOf("<SettingsPanel", navStart);
@@ -2429,7 +2431,7 @@ test("GeneratedFilePanel keeps copy failures next to the trigger", async () => {
   const generated = await source("GeneratedFilePanel");
   for (const fragment of [
     "const [copyError, setCopyError] = useState<string | null>(null);",
-    'setCopyError(t("generated.copyFailed", { label, error: String(reason) }));',
+    'setCopyError(latest.t("generated.copyFailed", { label, error: String(reason) }));',
     "copiedKey === key && copyError",
     'className="form-error" role="alert">{copyError}',
     "copiedKey === key && copied",
@@ -2440,7 +2442,7 @@ test("GeneratedFilePanel keeps copy failures next to the trigger", async () => {
   const copyEnd = generated.indexOf("const copyFeedback", copyStart);
   assert.ok(copyStart > 0 && copyEnd > copyStart);
   const copyBody = generated.slice(copyStart, copyEnd);
-  assert.ok(copyBody.includes('setCopyError(t("generated.copyFailed"'));
+  assert.ok(copyBody.includes('setCopyError(latest.t("generated.copyFailed"'));
   assert.equal(copyBody.includes("setError(String(reason))"), false,
     "copy errors must not travel to the panel-top error region");
   assert.ok(generated.indexOf("const copyFeedback = (key: string)") >= copyEnd && copyEnd > 0);
@@ -2620,7 +2622,7 @@ test("R9: async previews, results and rescans announce completion", async () => 
     'data-testid="generated-reload-status-alt"',
     "const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);",
     "const [reloadAnnouncement, setReloadAnnouncement] = useState<StatusAnnouncement | null>(null);",
-    'nextStatusAnnouncement(previewSlot.current, t("generated.previewReady"))',
+    'nextStatusAnnouncement(previewSlot.current, latest.t("generated.previewReady"))',
     '{reloadAnnouncement?.slot === 0 ? reloadAnnouncement.text : ""}',
     '{reloadAnnouncement?.slot === 1 ? reloadAnnouncement.text : ""}',
     "setPreviewAnnouncement(null);",
@@ -2652,8 +2654,8 @@ test("R9: async previews, results and rescans announce completion", async () => 
     'data-testid="shell-preview-status-alt"',
     'data-testid="shell-result-status"',
     'data-testid="shell-result-status-alt"',
-    't("shellSetup.shellPreviewReady", { shell: shellLabel(shell, language) })',
-    't("shellSetup.shellResultReady", { shell: shellLabel(shell, language) })',
+    'latest.t("shellSetup.shellPreviewReady", { shell: shellLabel(shell, latest.language()) })',
+    'latest.t("shellSetup.shellResultReady", { shell: shellLabel(shell, latest.language()) })',
     '{plan && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}',
     '{plan && previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}',
     '{outcome && resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}',
@@ -2698,8 +2700,8 @@ test("R9: async previews, results and rescans announce completion", async () => 
     'data-testid="shell-setup-preview-status-alt"',
     'data-testid="shell-setup-result-status"',
     'data-testid="shell-setup-result-status-alt"',
-    't("shellSetup.wizardPreviewReady", { count: next.length })',
-    't("shellSetup.wizardResultReady", { count: results.length })',
+    'latest.t("shellSetup.wizardPreviewReady", { count: next.length })',
+    'latest.t("shellSetup.wizardResultReady", { count: results.length })',
     '{plans.length > 0 && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}',
     '{plans.length > 0 && previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}',
     '{outcomes.length > 0 && resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}',
@@ -3153,52 +3155,101 @@ test("C1: localized notices, errors and action errors clear on a language switch
     "ShellStartupBanner must clear localized action errors on a language switch");
   assert.equal(/useEffect\(\(\) => \{[^}]*setOutcomes/.test(banner), false,
     "structured outcomes survive a language switch");
+
+  // Slow async continuations read the latest translator/language at completion
+  // so a request that settles after a language switch cannot write stale copy.
+  const language = await readFile(new URL("./language.tsx", import.meta.url), "utf8");
+  assert.ok(language.includes("export function useLatestI18n(): LatestI18n"));
+  assert.ok(language.includes("language: () => current.current.language"));
+  assert.ok(language.includes("t: (key, params) => current.current.t(key, params)"));
+  assert.ok(panel.includes("const latest = useLatestI18n();"));
+  assert.ok(panel.includes('latest.t("shellSetup.status.disabled")'));
+  assert.ok(panel.includes("setupErrorMessage(reason, latest.language())"));
+  assert.ok(panel.includes('latest.t("shellSetup.shellPreviewReady", { shell: shellLabel(shell, latest.language()) })'));
+  assert.ok(panel.includes('latest.t("shellSetup.shellResultReady", { shell: shellLabel(shell, latest.language()) })'));
+  assert.ok(panel.includes('latest.t("shellSetup.rescanFailed"'));
+  assert.ok(wizard.includes("const latest = useLatestI18n();"));
+  assert.ok(wizard.includes('latest.t("shellSetup.applyFailed"'));
+  assert.ok(wizard.includes('latest.t("shellSetup.wizardPreviewReady"'));
+  assert.ok(wizard.includes('latest.t("shellSetup.wizardResultReady"'));
+  assert.ok(banner.includes("const latest = useLatestI18n();"));
+  assert.ok(banner.includes('latest.t("shellSetup.bannerError", { error: setupErrorMessage(reason, latest.language()) })'));
+  assert.ok(aliases.includes("const latest = useLatestI18n();"));
+  assert.ok(aliases.includes("showAutoSync(autoSyncNotice(result.autoSync, latest.language()))"));
+  assert.ok(aliases.includes("showRowError(preflightMessage(result.preflight, latest.language()))"));
+
+  const generated = await source("GeneratedFilePanel");
+  assert.ok(generated.includes("const latest = useLatestI18n();"));
+  assert.ok(generated.includes('latest.t("generated.previewReady")'));
+  assert.ok(generated.includes('latest.t("generated.reloadReady", { shell: shellLabel(shell, latest.language()) })'));
+  assert.ok(generated.includes('latest.t("generated.syncComplete"'));
+  assert.ok(generated.includes('latest.t("generated.syncError"'));
+  assert.ok(generated.includes('latest.t("generated.copied"'));
+  const doctor = await source("DoctorPanel");
+  assert.ok(doctor.includes("const latest = useLatestI18n();"));
+  assert.ok(doctor.includes('latest.t("doctor.rescanComplete"'));
+  assert.ok(doctor.includes('latest.t("doctor.copyFailed"'));
+  assert.ok(doctor.includes('latest.t("doctor.actionFailed"'));
+  const uninstall = await source("UninstallPanel");
+  assert.ok(uninstall.includes("const latest = useLatestI18n();"));
+  assert.ok(uninstall.includes("uninstallErrorMessage(reason, latest.language())"));
+  const settingsPanel = await source("SettingsPanel");
+  assert.ok(settingsPanel.includes("const latest = useLatestI18n();"));
+  assert.ok(settingsPanel.includes('setSaved(translate(stored.language, "settings.saved"'));
 });
 
-test("C2: sticky Settings nav reveal math and focusin correction", async () => {
-  assert.equal(stickyNavScrollDelta({ targetTop: 20, targetBottom: 58, navTop: 8, navBottom: 50 }), -40);
-  assert.equal(stickyNavScrollDelta({ targetTop: 45, targetBottom: 80, navTop: 8, navBottom: 50, gap: 4 }), -9);
-  assert.equal(stickyNavScrollDelta({ targetTop: 60, targetBottom: 90, navTop: 8, navBottom: 50 }), null,
-    "a control already below the sticky bar is not moved");
-  assert.equal(stickyNavScrollDelta({ targetTop: 50, targetBottom: 60, navTop: 8, navBottom: 50, gap: 0 }), null,
-    "a target starting at the bar's bottom edge does not intersect it");
-  assert.equal(stickyNavScrollDelta({ targetTop: 0, targetBottom: 6, navTop: 8, navBottom: 50 }), null,
-    "a control above the bar does not intersect it");
+test("C2: sticky Settings nav uses scoped scroll margins and scroller-only reveals", async () => {
+  // revealInMainScroll adjusts only the scroller's scrollTop, preserving the inset.
+  const scroller = { scrollTop: 100, getBoundingClientRect: () => ({ top: 10 }) } as unknown as HTMLElement;
+  const target = { closest: () => scroller, getBoundingClientRect: () => ({ top: 50 }) } as unknown as HTMLElement;
+  revealInMainScroll(target, 64);
+  assert.equal(scroller.scrollTop, 76);
+  scroller.scrollTop = 20;
+  revealInMainScroll({
+    closest: () => scroller,
+    getBoundingClientRect: () => ({ top: -50 }),
+  } as unknown as HTMLElement, 0);
+  assert.equal(scroller.scrollTop, 0, "clamped at the top, still without touching any other container");
+  let fellBack = false;
+  revealInMainScroll({
+    closest: () => null,
+    getBoundingClientRect: () => ({ top: 10 }),
+    scrollIntoView: () => { fellBack = true; },
+  } as unknown as HTMLElement, 64);
+  assert.equal(fellBack, true, "elements outside the main scroller keep the scrollIntoView fallback");
+  revealInMainScroll(null);
+
+  const lib = await readFile(new URL("./lib.ts", import.meta.url), "utf8");
+  assert.ok(lib.includes("export function revealInMainScroll(element: HTMLElement | null, inset = 0): void {"));
+  assert.equal(lib.includes("stickyNavScrollDelta"), false,
+    "the dead focusin correction helper must be removed");
 
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   for (const fragment of [
-    "stickyNavScrollDelta",
-    "const onFocusIn = (event: FocusEvent) => {",
-    "target.closest('[data-page=\"settings\"]')",
-    'target.closest(".page-section-nav")',
-    "target.closest('[role=\"dialog\"]')",
-    'target.closest<HTMLElement>(".main-scroll")',
-    "target.getClientRects().length === 0",
-    'scrollEl.querySelector<HTMLElement>(".page-section-nav")',
-    "nav.getClientRects().length === 0",
-    "navRect = nav.getBoundingClientRect()",
-    "targetRect = target.getBoundingClientRect()",
-    "scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);",
-    'document.addEventListener("focusin", onFocusIn);',
-    'document.removeEventListener("focusin", onFocusIn);',
+    "revealInMainScroll",
+    "revealInMainScroll(heading, 64)",
+    "revealInMainScroll(main)",
   ]) {
-    assert.ok(app.includes(fragment), `App is missing sticky-nav focus correction ${fragment}`);
+    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
   }
-  const handlerStart = app.indexOf("const onFocusIn = (event: FocusEvent) => {");
-  const handlerEnd = app.indexOf('document.addEventListener("focusin", onFocusIn);', handlerStart);
-  const handler = app.slice(handlerStart, handlerEnd);
-  assert.equal(handler.includes(".focus("), false,
-    "the scroll correction must never move or steal focus");
-  assert.equal(handler.includes("preventDefault"), false,
-    "the scroll correction must not swallow the focus event");
-  assert.equal(handler.includes("setTimeout"), false,
-    "no async timeout is needed; scrolling does not fire focusin again");
+  assert.equal(app.includes("stickyNavScrollDelta"), false);
+  assert.equal(app.includes("onFocusIn"), false);
+  assert.equal(app.includes('addEventListener("focusin"'), false,
+    "no dead focusin correction remains once CSS scroll-margin handles focus");
 
   const css = await stylesText();
-  assert.match(ruleBody(css, ".main-scroll {"), /scroll-padding-top:\s*64px;/);
+  const mainScroll = ruleBody(css, ".main-scroll {");
+  assert.match(mainScroll, /position:\s*relative;/);
+  assert.equal(mainScroll.includes("scroll-padding-top"), false,
+    "scroll-padding-top must not stack with Settings scroll-margin-top");
   assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: 64px; \}/);
   const settingsMargin = css.match(/\[data-page="settings"\] :where\(button, input, select, textarea, summary, a, \[tabindex\]\) \{ scroll-margin-top: 64px; \}/);
-  assert.ok(settingsMargin, "Settings focusable controls must reserve space for the sticky nav");
+  assert.ok(settingsMargin, "Settings focusable controls keep their 64px scroll margin");
+
+  const shellPanel = await source("ShellSettingsPanel");
+  assert.ok(shellPanel.includes("revealInMainScroll(headingRef.current, 64)"));
+  assert.equal(shellPanel.includes("scrollIntoView"), false,
+    "Shell settings focusToken scrolls only the main scroller");
 });
 
 test("C3: heading hierarchy stays contiguous and first-run/banner containers are regions", async () => {
@@ -3217,8 +3268,13 @@ test("C3: heading hierarchy stays contiguous and first-run/banner containers are
   const banner = await source("ShellStartupBanner");
   assert.ok(banner.includes('<h3>{shellLabel(outcome.shell, language)}</h3>'));
   assert.equal(banner.includes("<h4"), false, "banner outcome rows must not use h4 under no h2/h3");
+  assert.ok(wizard.includes('className="panel shell-setup-wizard"'));
+  assert.ok(wizard.includes('aria-labelledby="shell-setup-title"'),
+    "the inner named section is the single wizard region");
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.ok(app.includes('data-testid="shell-setup-banner" role="region" aria-label={i18n.t("shellSetup.wizardRegion")}'));
+  assert.ok(app.includes('<div className="shell-startup-banners" data-testid="shell-setup-banner">'));
+  assert.equal(app.includes("shellSetup.wizardRegion"), false,
+    "the outer wrapper must not create a nested duplicate wizard region");
   assert.match(banner, /className="shell-startup-banners"\s+data-testid="shell-startup-banner"\s+role="region"\s+aria-label=\{t\("shellSetup\.bannerRegion"\)\}/);
   const css = await stylesText();
   assert.match(ruleBody(css, ".risk-column h3 {"), /margin: 0 0 var\(--space-2\);/);
@@ -3426,10 +3482,7 @@ test("C10: a keyboard skip link precedes the sidebar and targets the main region
     "event.preventDefault();",
     "const main = pageAreaRef.current;",
     "main.focus({ preventScroll: true });",
-    'const scroller = main.closest<HTMLElement>(".main-scroll");',
-    "const delta = main.getBoundingClientRect().top - scroller.getBoundingClientRect().top;",
-    "scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);",
-    'main.scrollIntoView?.({ block: "start" });',
+    "revealInMainScroll(main);",
     '{i18n.t("nav.skipToMain")}',
     '<main id="main-content" className="page-area" ref={pageAreaRef} tabIndex={-1}>',
   ]) {
@@ -3448,6 +3501,26 @@ test("C10: a keyboard skip link precedes the sidebar and targets the main region
   assert.match(skipRule, /padding:\s*0;/);
   assert.match(skipRule, /border:\s*0;/);
   assert.match(skipRule, /white-space:\s*nowrap;/);
-  assert.match(css, /\.skip-link:focus-visible \{\s*width:\s*auto;\s*height:\s*auto;\s*overflow:\s*visible;\s*clip-path:\s*none;\s*outline: 3px solid var\(--focus-ring\);\s*outline-offset:\s*2px;[\s\S]*?\}/);
+  assert.match(css, /\.skip-link:focus-visible \{\s*width:\s*auto;\s*height:\s*auto;\s*overflow:\s*visible;\s*clip-path:\s*none;\s*outline: 3px solid var\(--focus-ring-on-dark\);\s*outline-offset:\s*2px;[\s\S]*?\}/);
+  assert.match(css, /\.skip-link:focus-visible \{[\s\S]*?border: 1px solid var\(--focus-ring-on-dark\);/);
   assert.match(css, /main\[tabindex="-1"\]:focus-visible \{ outline: none; \}/);
+
+  const token = (name: string) => css.match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{3,8});`))?.[1] ?? "";
+  const luminance = (hex: string) => {
+    const value = hex.replace("#", "");
+    const full = value.length === 3 ? value.split("").map((char) => char + char).join("") : value;
+    const channels = [0, 2, 4]
+      .map((offset) => parseInt(full.slice(offset, offset + 2), 16) / 255)
+      .map((channel) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  };
+  const contrast = (one: string, two: string) => {
+    const a = luminance(one);
+    const b = luminance(two);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
+  assert.ok(contrast(token("focus-ring-on-dark"), token("surface-sidebar")) >= 3,
+    "the skip link focus ring must reach 3:1 against the dark sidebar it overlays");
+  assert.match(css, /--focus-ring-on-dark:\s*#8ab4ff;/);
+  assert.match(css, /--surface-sidebar:\s*#162033;/);
 });
