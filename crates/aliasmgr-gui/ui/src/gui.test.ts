@@ -1535,7 +1535,7 @@ test("A8: pages share one title scale, start position and header spacing", async
   assert.match(doctor, /<h1 className="page-title" tabIndex=\{-1\}>/);
   assert.ok(settings.includes('aria-labelledby="settings-title"'));
   assert.equal(settings.includes("<h1"), false, "the Settings panel must not render a duplicate page h1");
-  assert.match(shellWizard, /<h1 id="shell-setup-title" className="page-title">/);
+  assert.match(shellWizard, /<h1 id="shell-setup-title" className="page-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   assert.match(app, /<main className="page-area" ref=\{pageAreaRef\}>/);
   assert.match(app, /<h1 className="page-title" tabIndex=\{-1\}>\{i18n\.t\("sync\.title"\)\}<\/h1>/);
@@ -2654,4 +2654,58 @@ test("R9: async previews, results and rescans announce completion", async () => 
   const rescanEffect = doctor.slice(rescanStart);
   assert.ok(rescanEffect.indexOf("setRescanSummary(null);") < rescanEffect.indexOf('tauriInvoke("doctor_status")'),
     "each rescan clears the previous announcement before reloading");
+});
+
+test("R10: uninstall steps and the first-run wizard hand focus to the next context", async () => {
+  const uninstall = await source("UninstallPanel");
+  for (const fragment of [
+    "const reviewHeadingRef = useRef<HTMLHeadingElement | null>(null);",
+    "const doneHeadingRef = useRef<HTMLHeadingElement | null>(null);",
+    "const reviewButtonRef = useRef<HTMLButtonElement | null>(null);",
+    'const previousStage = useRef<Stage>("idle");',
+    "const previous = previousStage.current;",
+    "previousStage.current = stage;",
+    'if (stage === "reviewed") {',
+    "reviewHeadingRef.current?.focus();",
+    '} else if (stage === "done") {',
+    "doneHeadingRef.current?.focus();",
+    '} else if (previous !== "idle") {',
+    "reviewButtonRef.current?.focus();",
+    '<h3 ref={reviewHeadingRef} tabIndex={-1}>{t("uninstall.reviewTitle")}</h3>',
+    '<h3 ref={doneHeadingRef} tabIndex={-1}>{t("uninstall.cleanupComplete")}</h3>',
+    "ref={reviewButtonRef} onClick={review}",
+  ]) {
+    assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
+  }
+  const stageEffect = uninstall.slice(uninstall.indexOf("const previous = previousStage.current;"));
+  assert.ok(stageEffect.indexOf('if (stage === "reviewed")') < stageEffect.indexOf("reviewHeadingRef.current?.focus()"));
+  assert.ok(stageEffect.indexOf('} else if (stage === "done")') < stageEffect.indexOf("doneHeadingRef.current?.focus()"));
+  assert.ok(stageEffect.indexOf('} else if (previous !== "idle")') < stageEffect.indexOf("reviewButtonRef.current?.focus()"));
+
+  const wizard = await source("ShellSetupWizard");
+  for (const fragment of [
+    "const titleRef = useRef<HTMLHeadingElement | null>(null);",
+    "if (!firstRun) return;",
+    "const active = document.activeElement;",
+    "if (!active || active === document.body) titleRef.current?.focus();",
+    "<h1 id=\"shell-setup-title\" className=\"page-title\" ref={titleRef} tabIndex={-1}>",
+  ]) {
+    assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
+  }
+
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    "const focusAfterWizardClose = useRef(false);",
+    "const closeShellWizard = () => {",
+    "focusAfterWizardClose.current = true;",
+    "onClose={closeShellWizard}",
+    "if (showShellWizard || !focusAfterWizardClose.current) return;",
+    "focusAfterWizardClose.current = false;",
+    "const heading = pageAreaRef.current?.querySelector<HTMLElement>(`[data-page=\"${page}\"] h1`);",
+    "heading?.focus();",
+  ]) {
+    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
+  }
+  assert.equal(app.includes("onClose={() => { setShowShellWizard(false); void loadShellState(); }}"), false,
+    "closing the wizard must go through the focus-restoring handler");
 });

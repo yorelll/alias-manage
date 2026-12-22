@@ -23,10 +23,29 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<UninstallPreview | null>(null);
   const requestToken = useRef(0);
+  const reviewHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const doneHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const reviewButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousStage = useRef<Stage>("idle");
   const risk = uninstallRiskSummary(purge, language);
 
   // Localized loader errors must not survive a language switch.
   useEffect(() => { setError(null); }, [language]);
+
+  // Step changes swap the focused button out of the tree: land focus on the
+  // new step's heading, or back on Review when returning to the start.
+  useEffect(() => {
+    const previous = previousStage.current;
+    previousStage.current = stage;
+    if (previous === stage) return;
+    if (stage === "reviewed") {
+      reviewHeadingRef.current?.focus();
+    } else if (stage === "done") {
+      doneHeadingRef.current?.focus();
+    } else if (previous !== "idle") {
+      reviewButtonRef.current?.focus();
+    }
+  }, [stage]);
 
   const reset = () => {
     requestToken.current += 1;
@@ -109,7 +128,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
 
       {stage === "reviewed" && (
         <div className="review-block">
-          <h3>{t("uninstall.reviewTitle")}</h3>
+          <h3 ref={reviewHeadingRef} tabIndex={-1}>{t("uninstall.reviewTitle")}</h3>
           <ul>{risk.removed.map((item) => <li key={item}>{item}</li>)}</ul>
           <p className="hint">{t("uninstall.keptInline", { items: risk.kept.join("; ") })}</p>
 
@@ -202,7 +221,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
 
       {stage === "done" && (
         <div className="review-block" role="status">
-          <h3>{t("uninstall.cleanupComplete")}</h3>
+          <h3 ref={doneHeadingRef} tabIndex={-1}>{t("uninstall.cleanupComplete")}</h3>
           <p>{uninstallOutcomeText(purge, language)}</p>
           <p className="hint">{risk.protected.join(" ")}</p>
         </div>
@@ -214,7 +233,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
         {stage === "reviewed" && <button type="button" onClick={reset} disabled={busy}>{t("common.cancel")}</button>}
         {stage === "done" && <button type="button" onClick={reset}>{t("uninstall.startOver")}</button>}
         {stage === "idle" && (
-          <button type="button" onClick={review} disabled={busy}>
+          <button type="button" ref={reviewButtonRef} onClick={review} disabled={busy}>
             {busy ? t("uninstall.loadingImpact") : t(purge ? "uninstall.reviewPurge" : "uninstall.reviewUninstall")}
           </button>
         )}

@@ -50,6 +50,15 @@ export function ShellSetupWizard({
   const [busy, setBusy] = useState<"preview" | "apply" | "skip" | null>(null);
   const [applied, setApplied] = useState(false);
   const initialized = useRef(false);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+
+  // First-run setup takes the initial focus so keyboard users start on the
+  // wizard heading; never steal focus from a control the user already reached.
+  useEffect(() => {
+    if (!firstRun) return;
+    const active = document.activeElement;
+    if (!active || active === document.body) titleRef.current?.focus();
+  }, [firstRun]);
 
   // Default checks come from persisted intent/valid loaders, never from mere
   // detection alone. A rescan keeps the user's selection for surviving rows.
@@ -166,7 +175,7 @@ export function ShellSetupWizard({
       data-testid="shell-setup-wizard"
     >
       <div className="panel-header">
-        <h1 id="shell-setup-title" className="page-title">
+        <h1 id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>
           {firstRun ? t("shellSetup.firstRunTitle") : t("shellSetup.title")}
         </h1>
         <button type="button" onClick={onRescan} disabled={loading || busy !== null}>

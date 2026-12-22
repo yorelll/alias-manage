@@ -476,6 +476,7 @@ export function App() {
   const pageAreaRef = useRef<HTMLElement | null>(null);
   const focusSyncAfterNavigation = useRef(false);
   const focusPageHeading = useRef(false);
+  const focusAfterWizardClose = useRef(false);
 
   const invalidateAliasData = () => setDataVersion((value) => nextDataVersion(value));
 
@@ -615,6 +616,21 @@ export function App() {
     heading?.focus();
   }, [page]);
 
+  // Skipping or closing the first-run wizard unmounts the focused button, so
+  // move focus to the current page heading once the wizard is gone.
+  const closeShellWizard = () => {
+    focusAfterWizardClose.current = true;
+    setShowShellWizard(false);
+    void loadShellState();
+  };
+
+  useEffect(() => {
+    if (showShellWizard || !focusAfterWizardClose.current) return;
+    focusAfterWizardClose.current = false;
+    const heading = pageAreaRef.current?.querySelector<HTMLElement>(`[data-page="${page}"] h1`);
+    heading?.focus();
+  }, [showShellWizard, page]);
+
   useEffect(() => {
     tauriInvoke("startup_status").then((value) => setStatus(value as StartupStatus)).catch(() => setStatusError(true));
   }, []);
@@ -670,7 +686,7 @@ export function App() {
                 error={shellStateError}
                 firstRun
                 onRescan={() => void loadShellState()}
-                onClose={() => { setShowShellWizard(false); void loadShellState(); }}
+                onClose={closeShellWizard}
                 onApplied={() => void loadShellState()}
               />
             </div>
