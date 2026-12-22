@@ -1060,7 +1060,7 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
     "if (!trigger || trigger.isConnected) return;",
     "if (!active || active === document.body || !active.isConnected) visiblePageHeading()?.focus();",
     "disabled={busy !== null}",
-    "className=\"btn-secondary\" onClick={acknowledge}",
+    "onClick={acknowledge}",
   ]) {
     assert.ok(banner.includes(fragment), `ShellStartupBanner is missing ${fragment}`);
   }
@@ -1068,4 +1068,41 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
   assert.ok(banner.indexOf("const trigger = activeBusyTrigger();") > runBlock
     && banner.indexOf("const trigger = activeBusyTrigger();") < banner.indexOf("setBusy(key);", runBlock),
     "banner actions remember the trigger before busy");
+});
+
+// ── tier B: contextual accessible names (B2) ──────────────────────
+
+test("B2: startup banner and setup wizard actions name their shell context", async () => {
+  const banner = await component("ShellStartupBanner");
+  for (const fragment of [
+    'const detectedShellText = detected.map((shell) => shellLabel(shell, language)).join(", ");',
+    'aria-label={t("shellSetup.reenableAria", { shell: shellLabel(shell, language) })}',
+    'aria-label={t("shellSetup.ignoreAria", { shell: shellLabel(shell, language) })}',
+    'aria-label={t("shellSetup.disableShellAria", { shell: shellLabel(shell, language) })}',
+    'aria-label={t("shellSetup.enableDetectedAria", { shells: detectedShellText })}',
+    'aria-label={t("shellSetup.ignoreDetectedAria", { shells: detectedShellText })}',
+    'aria-label={t("shellSetup.closeResultAria", {',
+    "shells: outcomes.map((outcome) => shellLabel(outcome.shell, language)).join(\", \"),",
+    ': t("shellSetup.reenable")}',
+    '{t("shellSetup.ignore")}',
+    ': t("shellSetup.disableShell")}',
+    ': t("shellSetup.enableDetected")}',
+    ': t("shellSetup.ignoreDetected")}',
+    '{t("common.close")}',
+  ]) {
+    assert.ok(banner.includes(fragment), `ShellStartupBanner is missing ${fragment}`);
+  }
+  assert.equal(banner.includes('aria-label={t("shellSetup.reenable")}'), false,
+    "aria-labels must add the shell context, not replace the visible copy");
+
+  const wizard = await component("ShellSetupWizard");
+  for (const fragment of [
+    'aria-label={loading ? t("shellSetup.scanning") : t("shellSetup.rescanWizardAria")}',
+    ': t("shellSetup.rescan")}',
+    ': t("shellSetup.preview")}',
+    ': t("shellSetup.apply")}',
+    ': t("shellSetup.skip")}',
+  ]) {
+    assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
+  }
 });

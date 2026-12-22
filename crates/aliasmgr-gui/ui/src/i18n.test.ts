@@ -348,3 +348,99 @@ test("tier C copy is translated, action-oriented, and free of icon glyphs", () =
     }
   }
 });
+
+test("tier B context labels keep the visible label prefix and differ per target", () => {
+  const params = { shell: "Bash", shells: "Bash", index: 1, title: "Out of date", summary: "old (Bash)" };
+  const cases = [
+    ["shellSetup.enableAria", "shellSetup.enable"],
+    ["shellSetup.disableAria", "shellSetup.disable"],
+    ["shellSetup.updateAria", "shellSetup.update"],
+    ["shellSetup.installLoaderAria", "shellSetup.installLoader"],
+    ["shellSetup.repairLoaderAria", "shellSetup.repairLoader"],
+    ["shellSetup.removeLoaderAria", "shellSetup.removeLoader"],
+    ["shellSetup.reenableAria", "shellSetup.reenable"],
+    ["shellSetup.ignoreAria", "shellSetup.ignore"],
+    ["shellSetup.disableShellAria", "shellSetup.disableShell"],
+    ["shellSetup.enableDetectedAria", "shellSetup.enableDetected"],
+    ["shellSetup.ignoreDetectedAria", "shellSetup.ignoreDetected"],
+    ["shellSetup.closeResultAria", "common.close"],
+    ["shellSetup.cancelEditorAria", "common.cancel"],
+    ["shellSetup.previewEditorAria", "shellSetup.preview"],
+    ["shellSetup.applyEditorAria", "shellSetup.apply"],
+    ["shellSetup.clearExecutableAria", "shellSetup.clearExecutable"],
+    ["shellSetup.clearProfileAria", "shellSetup.clearProfile"],
+    ["shellSetup.rescanShellAria", "shellSetup.rescan"],
+    ["shellSetup.rescanWizardAria", "shellSetup.rescan"],
+    ["generated.copyPreviewAria", "common.copy"],
+    ["generated.copyReloadAria", "common.copy"],
+    ["generated.copySyncResultAria", "common.copy"],
+    ["doctor.copySuggestionAria", "doctor.copySuggestion"],
+    ["doctor.copyMetadataAria", "doctor.copyMetadata"],
+    ["settings.cancelAria", "common.cancel"],
+    ["uninstall.cancelReviewAria", "common.cancel"],
+  ] as const;
+  for (const [aria, visible] of cases) {
+    for (const language of ["en", "zh"] as const) {
+      const label = t(language, aria, params);
+      assert.ok(label.trim().length > 0, `${language}:${aria} is empty`);
+      assert.ok(label.startsWith(t(language, visible)),
+        `${language}:${aria} (${label}) must start with visible label ${t(language, visible)}`);
+    }
+    assert.notEqual(t("en", aria, params), t("zh", aria, params), `${aria} must be translated`);
+  }
+  for (const language of ["en", "zh"] as const) {
+    const action = t(language, "doctor.actionSync");
+    assert.ok(t(language, "doctor.actionAria", { action, context: "Bash — Out of date" }).startsWith(action),
+      `${language}: doctor.actionAria must keep the visible action first`);
+  }
+  assert.equal(t("en", "shellSetup.enableAria", { shell: "Bash" }), "Enable Bash");
+  assert.equal(t("zh", "shellSetup.enableAria", { shell: "Bash" }), "启用 Bash");
+  assert.equal(t("en", "shellSetup.disableShellAria", { shell: "Bash" }), "Disable Bash (startup notice)");
+  assert.equal(t("en", "doctor.copySuggestionAria", { index: 1, title: "Stale" }), "Copy suggestion: 1 — Stale");
+  assert.equal(t("zh", "doctor.copyMetadataAria", { summary: "old (Bash)" }), "复制元数据：old (Bash)");
+});
+
+test("tier B accessible names stay distinct across shells, findings and overrides", () => {
+  const shells = ["Bash", "Zsh", "PowerShell 5.1", "PowerShell 7"];
+  const shellKeys = [
+    "shellSetup.enableAria",
+    "shellSetup.disableAria",
+    "shellSetup.updateAria",
+    "shellSetup.installLoaderAria",
+    "shellSetup.repairLoaderAria",
+    "shellSetup.removeLoaderAria",
+    "shellSetup.reenableAria",
+    "shellSetup.ignoreAria",
+    "shellSetup.disableShellAria",
+    "shellSetup.enableDetectedAria",
+    "shellSetup.ignoreDetectedAria",
+    "shellSetup.closeResultAria",
+    "shellSetup.cancelEditorAria",
+    "shellSetup.previewEditorAria",
+    "shellSetup.applyEditorAria",
+    "shellSetup.clearExecutableAria",
+    "shellSetup.clearProfileAria",
+    "generated.copyReloadAria",
+    "generated.copySyncResultAria",
+  ] as const;
+  for (const key of shellKeys) {
+    for (const language of ["en", "zh"] as const) {
+      const names = shells.map((shell) => t(language, key, { shell, shells: shell }));
+      assert.equal(new Set(names).size, shells.length, `${language}:${key} must be unique per shell`);
+    }
+  }
+  for (const language of ["en", "zh"] as const) {
+    const suggestions = [0, 1, 2].map((index) => t(language, "doctor.copySuggestionAria", {
+      index: index + 1,
+      title: "Out of date",
+    }));
+    assert.equal(new Set(suggestions).size, 3, `${language}: suggestion copy names must differ per finding`);
+    const metadata = shells.map((shell) => t(language, "doctor.copyMetadataAria", { summary: `old (${shell})` }));
+    assert.equal(new Set(metadata).size, shells.length, `${language}: override copy names must differ per target`);
+    const actions = shells.map((shell) => t(language, "doctor.actionAria", {
+      action: t(language, "doctor.actionSync"),
+      context: `${shell} — Out of date`,
+    }));
+    assert.equal(new Set(actions).size, shells.length, `${language}: finding action names must differ per target`);
+  }
+});

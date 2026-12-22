@@ -3005,3 +3005,72 @@ test("B1: Import, Doctor and Uninstall busy actions keep a sensible focus landin
   assert.ok(uninstall.indexOf("target: captureBusyTrigger(confirmButtonRef.current),") < uninstall.indexOf("setBusy(true);", uninstall.indexOf("const confirm = async")),
     "confirm remembers focus before setBusy");
 });
+
+// ── tier B: contextual accessible names (B2) ──────────────────────
+
+test("B2: shell settings, generated copy and doctor actions name their target", async () => {
+  const panel = await source("ShellSettingsPanel");
+  for (const fragment of [
+    'aria-label={t("shellSetup.enableAria", { shell: shellLabel(status.shell, language) })}',
+    'aria-label={t("shellSetup.disableAria", { shell: shellLabel(status.shell, language) })}',
+    'aria-label={t("shellSetup.updateAria", { shell: shellLabel(status.shell, language) })}',
+    'aria-label={t("shellSetup.removeLoaderAria", { shell: shellLabel(status.shell, language) })}',
+    'status.loader_status === "installed" ? "shellSetup.repairLoaderAria" : "shellSetup.installLoaderAria"',
+    'aria-label={t("shellSetup.cancelEditorAria", { shell: shellLabel(status.shell, language) })}',
+    'aria-label={t("shellSetup.previewEditorAria", { shell: shellLabel(status.shell, language) })}',
+    'aria-label={t("shellSetup.applyEditorAria", { shell: shellLabel(status.shell, language) })}',
+    'aria-label={t("shellSetup.clearExecutableAria", { shell: shellLabel(status.shell, language) })}',
+    'aria-label={t("shellSetup.clearProfileAria", { shell: shellLabel(status.shell, language) })}',
+    'aria-label={loading ? t("shellSetup.scanning") : t("shellSetup.rescanShellAria")}',
+    '{t("shellSetup.enable")}',
+    '{t("shellSetup.disable")}',
+    '{t("shellSetup.update")}',
+    '? t("shellSetup.repairLoader")',
+    ': t("shellSetup.installLoader")}',
+    '{t("shellSetup.removeLoader")}',
+    '{t("common.cancel")}',
+  ]) {
+    assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
+  }
+
+  const generated = await source("GeneratedFilePanel");
+  for (const fragment of [
+    'aria-label={t("generated.copyPreviewAria")}',
+    'aria-label={t("generated.copyReloadAria", { shell: shellLabel(shell, language) })}',
+    'aria-label={t("generated.copySyncResultAria", { shell: shellLabel(result.shell, language) })}',
+    '{t("common.copy")}',
+  ]) {
+    assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
+  }
+  assert.equal((generated.match(/\{t\("common\.copy"\)\}/g) ?? []).length, 3,
+    "all three Copy buttons keep their visible label while gaining aria-labels");
+
+  const doctor = await source("DoctorPanel");
+  for (const fragment of [
+    "const actionContext = `${finding.shell ? shellLabel(finding.shell, language) : t(\"doctor.global\")} — ${text.title}`;",
+    'aria-label={t("doctor.copySuggestionAria", { index: index + 1, title: text.title })}',
+    'aria-label={t("doctor.copyMetadataAria", { summary: overrideSummary(entry, language) })}',
+    'aria-label={t("doctor.actionAria", {',
+    'action: actionBusy === actionKey ? t("doctor.actionRunning") : doctorActionLabel(action, language),',
+    "context: actionContext,",
+    '{t("doctor.copySuggestion")}',
+    '{t("doctor.copyMetadata")}',
+  ]) {
+    assert.ok(doctor.includes(fragment), `DoctorPanel is missing ${fragment}`);
+  }
+
+  const settings = await source("SettingsPanel");
+  for (const fragment of [
+    'aria-label={t("settings.cancelAria")}',
+    '{t("common.cancel")}',
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
+  }
+  const uninstall = await source("UninstallPanel");
+  for (const fragment of [
+    'aria-label={t("uninstall.cancelReviewAria")}',
+    '{t("common.cancel")}',
+  ]) {
+    assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
+  }
+});

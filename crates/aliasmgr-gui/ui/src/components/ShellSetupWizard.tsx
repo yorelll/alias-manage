@@ -230,6 +230,7 @@ export function ShellSetupWizard({
             onRescan();
           }}
           disabled={loading || busy !== null}
+          aria-label={loading ? t("shellSetup.scanning") : t("shellSetup.rescanWizardAria")}
         >
           {loading ? t("shellSetup.scanning") : t("shellSetup.rescan")}
         </button>

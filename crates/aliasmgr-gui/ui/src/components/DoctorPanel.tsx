@@ -289,6 +289,7 @@ export function DoctorPanel() {
           const text = doctorFindingText(finding, language);
           const action = doctorActionFor(finding);
           const actionKey = `${finding.code}-${finding.shell ?? "global"}-${index}`;
+          const actionContext = `${finding.shell ? shellLabel(finding.shell, language) : t("doctor.global")} — ${text.title}`;
           return (
             <details className="finding" key={`${finding.shell ?? "global"}-${finding.code}-${index}`}>
               <summary>
@@ -303,7 +304,11 @@ export function DoctorPanel() {
                   <div className="finding-action">
                     <p><strong>{t("doctor.suggestedAction")}</strong> {text.action}</p>
                     <span className="copy-feedback">
-                      <button type="button" onClick={() => void copy(text.action ?? "", t("doctor.labelSuggestion"), `suggestion-${index}`)}>
+                      <button
+                        type="button"
+                        onClick={() => void copy(text.action ?? "", t("doctor.labelSuggestion"), `suggestion-${index}`)}
+                        aria-label={t("doctor.copySuggestionAria", { index: index + 1, title: text.title })}
+                      >
                         {t("doctor.copySuggestion")}
                       </button>
                       {copyFeedback(`suggestion-${index}`)}
@@ -318,6 +323,10 @@ export function DoctorPanel() {
                       onClick={(event) => void runAction(finding, index, event.currentTarget)}
                       disabled={actionBusy !== null || loading}
                       aria-busy={actionBusy === actionKey}
+                      aria-label={t("doctor.actionAria", {
+                        action: actionBusy === actionKey ? t("doctor.actionRunning") : doctorActionLabel(action, language),
+                        context: actionContext,
+                      })}
                     >
                       {actionBusy === actionKey ? t("doctor.actionRunning") : doctorActionLabel(action, language)}
                     </button>
@@ -373,7 +382,11 @@ export function DoctorPanel() {
                   </p>
                   <pre className="code-block">{metadata}</pre>
                   <div className="copy-feedback">
-                    <button type="button" onClick={() => void copy(metadata, t("doctor.labelOverrideMetadata"), `override-${index}`)}>
+                    <button
+                      type="button"
+                      onClick={() => void copy(metadata, t("doctor.labelOverrideMetadata"), `override-${index}`)}
+                      aria-label={t("doctor.copyMetadataAria", { summary: overrideSummary(entry, language) })}
+                    >
                       {t("doctor.copyMetadata")}
                     </button>
                     {copyFeedback(`override-${index}`)}

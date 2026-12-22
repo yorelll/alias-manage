@@ -249,6 +249,7 @@ export function GeneratedFilePanel() {
                       <button
                         type="button"
                         onClick={() => void copy(result.reload_command, reloadCommandLabel(result.shell, language), `shell-${result.shell}`)}
+                        aria-label={t("generated.copySyncResultAria", { shell: shellLabel(result.shell, language) })}
                       >
                         {t("common.copy")}
                       </button>
@@ -276,7 +277,11 @@ export function GeneratedFilePanel() {
           <div className="preview-header">
             <h3>{t("generated.previewTitle")}</h3>
             <span className="copy-feedback">
-              <button type="button" onClick={() => void copy(preview, t("generated.previewTitle"), "preview")}>{t("common.copy")}</button>
+              <button
+                type="button"
+                onClick={() => void copy(preview, t("generated.previewTitle"), "preview")}
+                aria-label={t("generated.copyPreviewAria")}
+              >{t("common.copy")}</button>
               {copyFeedback("preview")}
             </span>
           </div>
@@ -289,7 +294,11 @@ export function GeneratedFilePanel() {
           <div className="preview-header">
             <h3>{t("generated.reloadTitle")}</h3>
             <span className="copy-feedback">
-              <button type="button" onClick={() => void copy(reload, reloadCommandLabel(shell, language), "reload")}>{t("common.copy")}</button>
+              <button
+                type="button"
+                onClick={() => void copy(reload, reloadCommandLabel(shell, language), "reload")}
+                aria-label={t("generated.copyReloadAria", { shell: shellLabel(shell, language) })}
+              >{t("common.copy")}</button>
               {copyFeedback("reload")}
             </span>
           </div>

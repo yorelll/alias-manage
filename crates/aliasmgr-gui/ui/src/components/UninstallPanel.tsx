@@ -254,7 +254,11 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
       {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error}</p>}
 
       <div className="form-actions">
-        {stage === "reviewed" && <button type="button" onClick={reset} disabled={busy}>{t("common.cancel")}</button>}
+        {stage === "reviewed" && (
+          <button type="button" onClick={reset} disabled={busy} aria-label={t("uninstall.cancelReviewAria")}>
+            {t("common.cancel")}
+          </button>
+        )}
         {stage === "done" && <button type="button" onClick={reset}>{t("uninstall.startOver")}</button>}
         {stage === "idle" && (
           <button type="button" ref={reviewButtonRef} onClick={review} disabled={busy}>

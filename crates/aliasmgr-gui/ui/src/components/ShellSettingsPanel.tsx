@@ -375,6 +375,7 @@ export function ShellSettingsPanel({
             void load();
           }}
           disabled={loading || busy !== null}
+          aria-label={loading ? t("shellSetup.scanning") : t("shellSetup.rescanShellAria")}
         >
           {loading ? t("shellSetup.scanning") : t("shellSetup.rescan")}
         </button>
@@ -454,6 +455,7 @@ export function ShellSettingsPanel({
                     type="button"
                     onClick={(event) => void disable(status.shell, event.currentTarget)}
                     disabled={busy !== null}
+                    aria-label={t("shellSetup.disableAria", { shell: shellLabel(status.shell, language) })}
                   >
                     {t("shellSetup.disable")}
                   </button>
@@ -463,6 +465,7 @@ export function ShellSettingsPanel({
                     className="btn-primary"
                     onClick={(event) => startEditing(status, event.currentTarget)}
                     disabled={busy !== null}
+                    aria-label={t("shellSetup.enableAria", { shell: shellLabel(status.shell, language) })}
                   >
                     {t("shellSetup.enable")}
                   </button>
@@ -471,6 +474,7 @@ export function ShellSettingsPanel({
                   type="button"
                   onClick={(event) => startEditing(status, event.currentTarget)}
                   disabled={busy !== null}
+                  aria-label={t("shellSetup.updateAria", { shell: shellLabel(status.shell, language) })}
                 >
                   {t("shellSetup.update")}
                 </button>
@@ -480,6 +484,10 @@ export function ShellSettingsPanel({
                   disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
                   title={loaderReason ?? undefined}
                   aria-describedby={loaderReason ? loaderReasonId : undefined}
+                  aria-label={t(
+                    status.loader_status === "installed" ? "shellSetup.repairLoaderAria" : "shellSetup.installLoaderAria",
+                    { shell: shellLabel(status.shell, language) },
+                  )}
                 >
                   {status.loader_status === "installed"
                     ? t("shellSetup.repairLoader")
@@ -491,6 +499,7 @@ export function ShellSettingsPanel({
                   disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
                   title={loaderReason ?? undefined}
                   aria-describedby={loaderReason ? loaderReasonId : undefined}
+                  aria-label={t("shellSetup.removeLoaderAria", { shell: shellLabel(status.shell, language) })}
                 >
                   {t("shellSetup.removeLoader")}
                 </button>
@@ -559,6 +568,7 @@ export function ShellSettingsPanel({
                         type="button"
                         onClick={(event) => clearOverride(status.shell, "executable", event.currentTarget)}
                         disabled={busy !== null}
+                        aria-label={t("shellSetup.clearExecutableAria", { shell: shellLabel(status.shell, language) })}
                       >
                         {t("shellSetup.clearExecutable")}
                       </button>
@@ -566,6 +576,7 @@ export function ShellSettingsPanel({
                         type="button"
                         onClick={(event) => clearOverride(status.shell, "profile", event.currentTarget)}
                         disabled={busy !== null}
+                        aria-label={t("shellSetup.clearProfileAria", { shell: shellLabel(status.shell, language) })}
                       >
                         {t("shellSetup.clearProfile")}
                       </button>
@@ -611,6 +622,7 @@ export function ShellSettingsPanel({
                         setEditing(null);
                       }}
                       disabled={busy !== null}
+                      aria-label={t("shellSetup.cancelEditorAria", { shell: shellLabel(status.shell, language) })}
                     >
                       {t("common.cancel")}
                     </button>
@@ -618,6 +630,7 @@ export function ShellSettingsPanel({
                       type="button"
                       onClick={(event) => void preview(status.shell, overrides[status.shell] ?? {}, event.currentTarget)}
                       disabled={busy !== null}
+                      aria-label={t("shellSetup.previewEditorAria", { shell: shellLabel(status.shell, language) })}
                     >
                       {busy === `preview-${status.shell}` ? t("shellSetup.previewing") : t("shellSetup.preview")}
                     </button>
@@ -626,6 +639,7 @@ export function ShellSettingsPanel({
                       className="btn-primary"
                       onClick={(event) => void apply(status.shell, event.currentTarget)}
                       disabled={busy !== null || !plan || plan.shell !== status.shell}
+                      aria-label={t("shellSetup.applyEditorAria", { shell: shellLabel(status.shell, language) })}
                     >
                       {busy === `apply-${status.shell}` ? t("shellSetup.applying") : t("shellSetup.apply")}
                     </button>

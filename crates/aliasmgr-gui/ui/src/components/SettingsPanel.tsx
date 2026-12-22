@@ -378,7 +378,7 @@ export function SettingsPanel({
       {error && <p className="form-error" role="alert">{error}</p>}
 
       <div className="form-actions">
-        <button type="button" ref={cancelButtonRef} onClick={requestCancel} disabled={busy}>{t("common.cancel")}</button>
+        <button type="button" ref={cancelButtonRef} onClick={requestCancel} disabled={busy} aria-label={t("settings.cancelAria")}>{t("common.cancel")}</button>
         <button type="button" ref={reloadButtonRef} onClick={requestReload} disabled={busy}>{t("settings.reload")}</button>
         <button type="button" ref={saveButtonRef} className="btn-primary" onClick={save} disabled={busy}>
           {busy ? t("common.saving") : t("settings.save")}

@@ -64,6 +64,7 @@ export function ShellStartupBanner({
 
   const invalid = state.invalidEnabled.filter((shell) => !ignored.includes(shell));
   const detected = state.newlyDetected.filter((shell) => !ignored.includes(shell));
+  const detectedShellText = detected.map((shell) => shellLabel(shell, language)).join(", ");
   const notConfigured = state.shells.length > 0 && state.shells.every((status) => !status.enabled);
 
   if (state.firstRun) return null;
@@ -175,7 +176,15 @@ export function ShellStartupBanner({
               </div>
             ))}
           </div>
-          <button type="button" className="btn-secondary" onClick={acknowledge} disabled={busy !== null}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={acknowledge}
+            disabled={busy !== null}
+            aria-label={t("shellSetup.closeResultAria", {
+              shells: outcomes.map((outcome) => shellLabel(outcome.shell, language)).join(", "),
+            })}
+          >
             {t("common.close")}
           </button>
         </div>
@@ -204,10 +213,18 @@ export function ShellStartupBanner({
               onClick={() => void reenable(shell)}
               disabled={busy !== null}
               aria-busy={busy === `enable-${shell}` || undefined}
+              aria-label={t("shellSetup.reenableAria", { shell: shellLabel(shell, language) })}
             >
               {busy === `enable-${shell}` ? t("shellSetup.reenabling") : t("shellSetup.reenable")}
             </button>
-            <button type="button" className="btn-secondary" onClick={() => onIgnore(shell)} disabled={busy !== null} onFocus={(event) => { lastTriggerRef.current = event.currentTarget; }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => onIgnore(shell)}
+              disabled={busy !== null}
+              aria-label={t("shellSetup.ignoreAria", { shell: shellLabel(shell, language) })}
+              onFocus={(event) => { lastTriggerRef.current = event.currentTarget; }}
+            >
               {t("shellSetup.ignore")}
             </button>
             <button
@@ -216,6 +233,7 @@ export function ShellStartupBanner({
               onClick={() => void disable(shell)}
               disabled={busy !== null}
               aria-busy={busy === `disable-${shell}` || undefined}
+              aria-label={t("shellSetup.disableShellAria", { shell: shellLabel(shell, language) })}
             >
               {busy === `disable-${shell}` ? t("shellSetup.disabling") : t("shellSetup.disableShell")}
             </button>
@@ -228,9 +246,7 @@ export function ShellStartupBanner({
           <div>
             <strong>{t("shellSetup.newDetectedTitle")}</strong>
             <p className="hint">
-              {t("shellSetup.newDetectedBody", {
-                shells: detected.map((shell) => shellLabel(shell, language)).join(", "),
-              })}
+              {t("shellSetup.newDetectedBody", { shells: detectedShellText })}
             </p>
           </div>
           <div className="form-actions">
@@ -240,6 +256,7 @@ export function ShellStartupBanner({
               onClick={() => void enableDetected()}
               disabled={busy !== null}
               aria-busy={busy === "detected" || undefined}
+              aria-label={t("shellSetup.enableDetectedAria", { shells: detectedShellText })}
             >
               {busy === "detected" ? t("shellSetup.enablingDetected") : t("shellSetup.enableDetected")}
             </button>
@@ -249,6 +266,7 @@ export function ShellStartupBanner({
               onClick={() => void ignoreDetected()}
               disabled={busy !== null}
               aria-busy={busy === "detected-ignore" || undefined}
+              aria-label={t("shellSetup.ignoreDetectedAria", { shells: detectedShellText })}
             >
               {busy === "detected-ignore" ? t("shellSetup.ignoringDetected") : t("shellSetup.ignoreDetected")}
             </button>
