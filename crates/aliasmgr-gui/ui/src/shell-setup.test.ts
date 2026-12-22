@@ -1053,6 +1053,8 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
     "lastTriggerRef.current = trigger;",
     "focusRef.current = { target: trigger, fallback: visiblePageHeading };",
     "lastTriggerRef.current = activeBusyTrigger();",
+    "onFocus={(event) => { lastTriggerRef.current = event.currentTarget; }}",
+    "onClick={() => onIgnore(shell)}",
     "const visiblePageHeading = (): HTMLElement | null =>",
     ".page-area > div:not([hidden]) h1",
     "if (!trigger || trigger.isConnected) return;",

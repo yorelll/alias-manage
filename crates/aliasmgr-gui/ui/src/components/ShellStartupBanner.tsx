@@ -207,7 +207,7 @@ export function ShellStartupBanner({
             >
               {busy === `enable-${shell}` ? t("shellSetup.reenabling") : t("shellSetup.reenable")}
             </button>
-            <button type="button" className="btn-secondary" onClick={() => onIgnore(shell)} disabled={busy !== null}>
+            <button type="button" className="btn-secondary" onClick={() => onIgnore(shell)} disabled={busy !== null} onFocus={(event) => { lastTriggerRef.current = event.currentTarget; }}>
               {t("shellSetup.ignore")}
             </button>
             <button
