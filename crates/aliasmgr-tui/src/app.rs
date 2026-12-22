@@ -6,7 +6,9 @@
 use crate::{
     data::{self, JobKind, JobResult, Jobs, Snapshot},
     i18n::{self, Key, Language},
-    import_export::{ExportAction, ExportState, ImportAction, ImportState},
+    import_export::{
+        ExportAction, ExportPhase, ExportState, ImportAction, ImportPhase, ImportState,
+    },
     input::{is_actionable, is_ctrl, TextInput},
     model::{DraftError, Editor, EditorOutcome, Field, ShellChoiceState},
     settings::{SettingsField, SettingsOutcome, SettingsState},
@@ -46,6 +48,19 @@ pub enum Focus {
     List,
     Detail,
 }
+
+/// Viewport metrics computed by the renderer for a scrollable pane. Key
+/// handling clamps against `max_scroll` and pages by `height`, so a scroll
+/// screen can never run past its content into blank space.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScrollMetrics {
+    pub height: usize,
+    pub rows: usize,
+    pub max_scroll: u16,
+}
+
+/// Maximum number of recent warning/error statuses kept for the message view.
+pub const STATUS_HISTORY_LIMIT: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusKind {
@@ -313,6 +328,17 @@ pub struct App {
     pub doctor_height: usize,
     pub doctor_max_scroll: u16,
     pub doctor_rows: usize,
+    /// Wrapped row `(start, height)` of each Doctor finding for selection
+    /// tracking, computed by the renderer alongside `doctor_rows`.
+    pub doctor_finding_rows: Vec<(usize, usize)>,
+    /// Renderer-computed viewport metrics per scrollable screen. Only the
+    /// active screen's entry is read by key handling.
+    pub detail_metrics: ScrollMetrics,
+    pub help_metrics: ScrollMetrics,
+    pub sync_metrics: ScrollMetrics,
+    pub bulk_metrics: ScrollMetrics,
+    pub import_metrics: ScrollMetrics,
+    pub export_metrics: ScrollMetrics,
     pub filter: FilterState,
     /// Tag counts from core `AliasService::tag_counts`, refreshed with the
     /// snapshot. Used only for display; the picker re-reads the shared API.
@@ -328,6 +354,8 @@ pub struct App {
     pub wide_layout: bool,
     pub modal: Option<Modal>,
     pub status: Status,
+    /// Recent warning/error statuses, newest last, for the `!`/`m` message view.
+    pub status_history: Vec<Status>,
     pub theme: Theme,
     /// Shared `runtime.language` mode read at startup / config reload.
     pub lang: Language,
@@ -405,6 +433,13 @@ impl App {
             doctor_height: 10,
             doctor_max_scroll: 0,
             doctor_rows: 0,
+            doctor_finding_rows: Vec::new(),
+            detail_metrics: ScrollMetrics::default(),
+            help_metrics: ScrollMetrics::default(),
+            sync_metrics: ScrollMetrics::default(),
+            bulk_metrics: ScrollMetrics::default(),
+            import_metrics: ScrollMetrics::default(),
+            export_metrics: ScrollMetrics::default(),
             filter: FilterState::default(),
             tag_counts,
             selection_mode: false,
@@ -418,6 +453,7 @@ impl App {
                 kind: StatusKind::Info,
                 text: language.text(Key::Ready).to_string(),
             },
+            status_history: Vec::new(),
             theme: Theme::detect(),
             lang: language,
             should_quit: false,
@@ -855,10 +891,24 @@ impl App {
     }
 
     pub fn set_status(&mut self, kind: StatusKind, message: impl Into<String>) {
-        self.status = Status {
+        let status = Status {
             kind,
             text: message.into(),
         };
+        if matches!(kind, StatusKind::Warning | StatusKind::Error) {
+            let duplicate = self
+                .status_history
+                .last()
+                .is_some_and(|last| last.kind == status.kind && last.text == status.text);
+            if !duplicate {
+                self.status_history.push(status.clone());
+                if self.status_history.len() > STATUS_HISTORY_LIMIT {
+                    let excess = self.status_history.len() - STATUS_HISTORY_LIMIT;
+                    self.status_history.drain(..excess);
+                }
+            }
+        }
+        self.status = status;
         self.dirty = true;
     }
 
@@ -1102,8 +1152,72 @@ impl App {
     }
 
     /// A terminal resize only needs a redraw; layout is recomputed from the
-    /// new frame area, including the too-small guard.
+    /// new frame area, including the too-small guard. Focus is reconciled
+    /// against the new layout during the next render and immediately for the
+    /// last known layout.
     pub fn on_resize(&mut self) {
+        self.reconcile_focus(self.wide_layout);
+        self.dirty = true;
+    }
+
+    /// Keeps `focus`/`show_detail` consistent with the active layout: the
+    /// detail pane is always visible in the wide two-pane layout, while a
+    /// narrow frame only has a focused detail when `show_detail` is set.
+    pub fn reconcile_focus(&mut self, wide: bool) {
+        let before = (self.focus, self.show_detail);
+        if wide {
+            if self.focus == Focus::List {
+                self.show_detail = false;
+            }
+        } else if self.show_detail {
+            self.focus = Focus::Detail;
+        } else {
+            self.focus = Focus::List;
+        }
+        if (self.focus, self.show_detail) != before {
+            self.dirty = true;
+        }
+    }
+
+    /// True when the current screen routes printable characters (including
+    /// `!` and `m`) into a text field, so status-message shortcuts must not
+    /// steal them.
+    fn text_input_active(&self) -> bool {
+        if self.filter.active {
+            return true;
+        }
+        match &self.screen {
+            Screen::Editor(editor) => editor.field.is_text() || editor.list_input.is_some(),
+            Screen::Settings(state) => state.field.is_text(),
+            Screen::Import(state) => state.phase == ImportPhase::Input,
+            Screen::Export(state) => state.phase == ExportPhase::Input,
+            Screen::ShellSetup(state) => state.accepts_text_input(),
+            _ => false,
+        }
+    }
+
+    fn open_status_messages(&mut self) {
+        let mut lines: Vec<String> = Vec::new();
+        let mut push = |kind: StatusKind, text: &str| {
+            let prefix = match kind {
+                StatusKind::Info => "[info]",
+                StatusKind::Success => "[ok]",
+                StatusKind::Warning => "[warn]",
+                StatusKind::Error => "[error]",
+            };
+            let line = format!("{prefix} {}", text::one_line(text));
+            if lines.last() != Some(&line) {
+                lines.push(line);
+            }
+        };
+        push(self.status.kind, &self.status.text);
+        for status in self.status_history.iter().rev().take(8) {
+            push(status.kind, &status.text);
+        }
+        self.modal = Some(Modal::Message {
+            title: tr!(self.lang, Key::StatusHistoryTitle).to_string(),
+            lines,
+        });
         self.dirty = true;
     }
 
@@ -1134,6 +1248,16 @@ impl App {
         if self.modal.is_some() {
             let modal = self.modal.take().expect("checked above");
             self.handle_modal(modal, key);
+            return;
+        }
+        // `!` and `m` open the full status/history view outside text fields;
+        // long errors truncated in the footer stay retrievable.
+        if !self.text_input_active()
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('!') | KeyCode::Char('m'))
+        {
+            self.open_status_messages();
             return;
         }
         match &mut self.screen {
@@ -1201,11 +1325,6 @@ impl App {
     }
 
     fn handle_browser_key(&mut self, key: KeyEvent) {
-        if key.modifiers.contains(KeyModifiers::CONTROL)
-            || key.modifiers.contains(KeyModifiers::ALT)
-        {
-            return;
-        }
         if self.filter.active {
             match key.code {
                 KeyCode::Enter => {
@@ -1219,15 +1338,17 @@ impl App {
                     self.clear_filters();
                     return;
                 }
-                KeyCode::Up => {
+                KeyCode::Up if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.move_selection(-1);
                     return;
                 }
-                KeyCode::Down => {
+                KeyCode::Down if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.move_selection(1);
                     return;
                 }
                 _ => {
+                    // Ctrl+W/U/K/A/E and Ctrl+Left/Right are handled by the
+                    // text input; Ctrl+C is intercepted globally before this.
                     let changed = self.filter.input.handle_key(key);
                     if changed {
                         self.recompute_visible();
@@ -1237,31 +1358,51 @@ impl App {
                 }
             }
         }
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            || key.modifiers.contains(KeyModifiers::ALT)
+        {
+            return;
+        }
         if self.selection_mode {
             self.handle_selection_key(key);
             return;
         }
+        if self.focus == Focus::Detail && !self.wide_layout && !self.show_detail {
+            // A resize can leave Detail focus without a visible detail pane;
+            // fall back to the list so navigation keeps working.
+            self.focus = Focus::List;
+        }
         if self.focus == Focus::Detail {
+            let max = self.detail_metrics.max_scroll;
+            let page = self.detail_metrics.height.max(1) as u16;
             match key.code {
                 KeyCode::Char('j') | KeyCode::Down => {
-                    self.detail_scroll = self.detail_scroll.saturating_add(1);
+                    self.detail_scroll = self.detail_scroll.saturating_add(1).min(max);
                     self.dirty = true;
                     return;
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
-                    self.detail_scroll = self.detail_scroll.saturating_sub(1);
+                    self.detail_scroll = self.detail_scroll.saturating_sub(1).min(max);
                     self.dirty = true;
                     return;
                 }
                 KeyCode::PageDown => {
-                    self.detail_scroll =
-                        self.detail_scroll.saturating_add(self.detail_height.max(1));
+                    self.detail_scroll = self.detail_scroll.saturating_add(page).min(max);
                     self.dirty = true;
                     return;
                 }
                 KeyCode::PageUp => {
-                    self.detail_scroll =
-                        self.detail_scroll.saturating_sub(self.detail_height.max(1));
+                    self.detail_scroll = self.detail_scroll.saturating_sub(page).min(max);
+                    self.dirty = true;
+                    return;
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    self.detail_scroll = 0;
+                    self.dirty = true;
+                    return;
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    self.detail_scroll = max;
                     self.dirty = true;
                     return;
                 }
@@ -1281,6 +1422,9 @@ impl App {
                 }
                 KeyCode::Tab | KeyCode::BackTab => {
                     self.focus = Focus::List;
+                    if !self.wide_layout {
+                        self.show_detail = false;
+                    }
                     self.dirty = true;
                     return;
                 }
@@ -1324,10 +1468,20 @@ impl App {
             KeyCode::Char('v') => self.enter_selection_mode(),
             KeyCode::Char(' ') => self.toggle_selected_enabled(),
             KeyCode::Tab | KeyCode::BackTab => {
-                self.focus = match self.focus {
-                    Focus::List => Focus::Detail,
-                    Focus::Detail => Focus::List,
-                };
+                if self.wide_layout || self.show_detail {
+                    self.focus = match self.focus {
+                        Focus::List => Focus::Detail,
+                        Focus::Detail => Focus::List,
+                    };
+                    if !self.wide_layout && self.focus == Focus::List {
+                        self.show_detail = false;
+                    }
+                } else {
+                    // Narrow layout: there is no second pane to focus, so Tab
+                    // opens the detail view and focuses it (same as Enter).
+                    self.show_detail = true;
+                    self.focus = Focus::Detail;
+                }
                 self.dirty = true;
             }
             KeyCode::Enter => {
@@ -2034,6 +2188,7 @@ impl App {
             Err(error) => {
                 if let Screen::Settings(state) = &mut self.screen {
                     state.lang = self.lang;
+                    state.reveal_pending = true;
                 }
                 let label = error
                     .field
@@ -2238,16 +2393,16 @@ impl App {
                 KeyCode::Esc => back = true,
                 KeyCode::Char('q') => quit = true,
                 KeyCode::Char('j') | KeyCode::Down => {
-                    state.scroll = state.scroll.saturating_add(1);
+                    state.scroll = state.scroll.saturating_add(1).min(end);
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
-                    state.scroll = state.scroll.saturating_sub(1);
+                    state.scroll = state.scroll.saturating_sub(1).min(end);
                 }
                 KeyCode::PageDown => {
                     state.scroll = state.scroll.saturating_add(page).min(end);
                 }
                 KeyCode::PageUp => {
-                    state.scroll = state.scroll.saturating_sub(page);
+                    state.scroll = state.scroll.saturating_sub(page).min(end);
                 }
                 KeyCode::Home | KeyCode::Char('g') => state.scroll = 0,
                 KeyCode::End | KeyCode::Char('G') => state.scroll = end,
@@ -2297,8 +2452,10 @@ impl App {
 
     fn handle_doctor_key(&mut self, key: KeyEvent) {
         let mut action = None;
-        let page = self.doctor_height.max(1) as u16;
-        let end = self.doctor_max_scroll;
+        let metrics = self.doctor_metrics();
+        let ranges = self.doctor_finding_rows.clone();
+        let page = metrics.height.max(1) as u16;
+        let end = metrics.max_scroll;
         {
             let Screen::Doctor(state) = &mut self.screen else {
                 return;
@@ -2311,23 +2468,35 @@ impl App {
                 KeyCode::Char('j') | KeyCode::Down => {
                     if !state.findings.is_empty() {
                         state.selected = (state.selected + 1).min(state.findings.len() - 1);
-                        state.scroll = state.scroll.saturating_add(1);
                     }
+                    reveal_doctor_selection(state, &ranges, metrics);
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
                     state.selected = state.selected.saturating_sub(1);
-                    state.scroll = state.scroll.saturating_sub(1);
+                    reveal_doctor_selection(state, &ranges, metrics);
                 }
                 KeyCode::PageDown => {
                     state.scroll = state.scroll.saturating_add(page).min(end);
+                    sync_doctor_selection_to_viewport(state, &ranges, metrics);
                 }
                 KeyCode::PageUp => {
-                    state.scroll = state.scroll.saturating_sub(page);
+                    state.scroll = state.scroll.saturating_sub(page).min(end);
+                    sync_doctor_selection_to_viewport(state, &ranges, metrics);
                 }
-                KeyCode::Home | KeyCode::Char('g') => state.scroll = 0,
-                KeyCode::End | KeyCode::Char('G') => state.scroll = end,
+                KeyCode::Home | KeyCode::Char('g') => {
+                    state.selected = 0;
+                    state.scroll = 0;
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    if !state.findings.is_empty() {
+                        state.selected = state.findings.len() - 1;
+                    }
+                    state.scroll = end;
+                    reveal_doctor_selection(state, &ranges, metrics);
+                }
                 _ => {}
             }
+            state.scroll = state.scroll.min(end);
         }
         match action {
             Some(DoctorAction::Back) => self.screen = Screen::Browse,
@@ -2339,24 +2508,30 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn doctor_metrics(&self) -> ScrollMetrics {
+        ScrollMetrics {
+            height: self.doctor_height,
+            rows: self.doctor_rows,
+            max_scroll: self.doctor_max_scroll,
+        }
+    }
+
     fn handle_sync_report_key(&mut self, key: KeyEvent) {
         let mut back = false;
         let mut quit = false;
         let mut retry = false;
         let mut sync = false;
+        let metrics = self.sync_metrics;
         match &mut self.screen {
-            Screen::SyncReport(state) => {
-                let max = state.run.results.len() * 4 + 6;
-                match key.code {
-                    KeyCode::Char('r') | KeyCode::Char('R') => retry = true,
-                    KeyCode::Char('s') => sync = true,
-                    _ => match scroll_event(&key, &mut state.scroll, max) {
-                        ScrollAction::Back => back = true,
-                        ScrollAction::Quit => quit = true,
-                        ScrollAction::None => {}
-                    },
-                }
-            }
+            Screen::SyncReport(state) => match key.code {
+                KeyCode::Char('r') | KeyCode::Char('R') => retry = true,
+                KeyCode::Char('s') => sync = true,
+                _ => match scroll_event(&key, &mut state.scroll, metrics) {
+                    ScrollAction::Back => back = true,
+                    ScrollAction::Quit => quit = true,
+                    ScrollAction::None => {}
+                },
+            },
             _ => return,
         }
         if back {
@@ -2396,18 +2571,16 @@ impl App {
         let mut back = false;
         let mut quit = false;
         let mut sync = false;
+        let metrics = self.bulk_metrics;
         match &mut self.screen {
-            Screen::BulkResult(state) => {
-                let max = state.results.len() + 8;
-                match key.code {
-                    KeyCode::Char('s') => sync = true,
-                    _ => match scroll_event(&key, &mut state.scroll, max) {
-                        ScrollAction::Back => back = true,
-                        ScrollAction::Quit => quit = true,
-                        ScrollAction::None => {}
-                    },
-                }
-            }
+            Screen::BulkResult(state) => match key.code {
+                KeyCode::Char('s') => sync = true,
+                _ => match scroll_event(&key, &mut state.scroll, metrics) {
+                    ScrollAction::Back => back = true,
+                    ScrollAction::Quit => quit = true,
+                    ScrollAction::None => {}
+                },
+            },
             _ => return,
         }
         if back {
@@ -2423,18 +2596,16 @@ impl App {
     fn handle_scroll_key(&mut self, key: KeyEvent) {
         let mut back = false;
         let mut quit = false;
+        let help_metrics = self.help_metrics;
+        let sync_metrics = self.sync_metrics;
         match &mut self.screen {
-            Screen::Help(state) => {
-                let max = state.lines.len();
-                match scroll_event(&key, &mut state.scroll, max) {
-                    ScrollAction::Back => back = true,
-                    ScrollAction::Quit => quit = true,
-                    ScrollAction::None => {}
-                }
-            }
+            Screen::Help(state) => match scroll_event(&key, &mut state.scroll, help_metrics) {
+                ScrollAction::Back => back = true,
+                ScrollAction::Quit => quit = true,
+                ScrollAction::None => {}
+            },
             Screen::SyncReport(state) => {
-                let max = state.run.results.len() * 4 + 6;
-                match scroll_event(&key, &mut state.scroll, max) {
+                match scroll_event(&key, &mut state.scroll, sync_metrics) {
                     ScrollAction::Back => back = true,
                     ScrollAction::Quit => quit = true,
                     ScrollAction::None => {}
@@ -3646,6 +3817,69 @@ fn union_shells(left: &[ShellKind], right: &[ShellKind]) -> Vec<ShellKind> {
         .collect()
 }
 
+/// Scrolls just enough to keep the selected Doctor finding (its whole wrapped
+/// block) inside the viewport.
+fn reveal_doctor_selection(
+    state: &mut DoctorState,
+    ranges: &[(usize, usize)],
+    metrics: ScrollMetrics,
+) {
+    let Some(&(start, height)) = ranges.get(state.selected) else {
+        state.scroll = state.scroll.min(metrics.max_scroll);
+        return;
+    };
+    let height = height.max(1);
+    let viewport = metrics.height.max(1);
+    let mut scroll = state.scroll as usize;
+    if start < scroll {
+        scroll = start;
+    } else if start + height > scroll + viewport {
+        scroll = start + height - viewport;
+    }
+    state.scroll = scroll.min(metrics.max_scroll as usize) as u16;
+}
+
+/// After a page scroll, moves the selection to a finding still fully visible
+/// in the viewport so the highlighted item never disappears off-screen.
+fn sync_doctor_selection_to_viewport(
+    state: &mut DoctorState,
+    ranges: &[(usize, usize)],
+    metrics: ScrollMetrics,
+) {
+    state.scroll = state.scroll.min(metrics.max_scroll);
+    if ranges.is_empty() {
+        return;
+    }
+    let scroll = state.scroll as usize;
+    let viewport = metrics.height.max(1);
+    let end = scroll + viewport;
+    let fully_visible = |index: usize| {
+        ranges.get(index).is_some_and(|&(start, height)| {
+            let height = height.max(1);
+            start >= scroll && start + height <= end
+        })
+    };
+    if fully_visible(state.selected) {
+        return;
+    }
+    let fully = ranges
+        .iter()
+        .enumerate()
+        .filter(|(_, &(start, height))| start >= scroll && start + height.max(1) <= end)
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if let Some(&index) = fully.first() {
+        state.selected = index;
+        return;
+    }
+    if let Some(index) = ranges
+        .iter()
+        .position(|&(start, height)| start < end && start + height.max(1) > scroll)
+    {
+        state.selected = index;
+    }
+}
+
 enum DoctorAction {
     Back,
     Quit,
@@ -3659,26 +3893,29 @@ enum ScrollAction {
     Quit,
 }
 
-fn scroll_event(key: &KeyEvent, scroll: &mut u16, max: usize) -> ScrollAction {
+fn scroll_event(key: &KeyEvent, scroll: &mut u16, metrics: ScrollMetrics) -> ScrollAction {
+    let max = metrics.max_scroll;
+    let page = metrics.height.max(1) as u16;
     match key.code {
         KeyCode::Esc => return ScrollAction::Back,
         KeyCode::Char('q') => return ScrollAction::Quit,
         KeyCode::Char('j') | KeyCode::Down => {
-            *scroll = scroll.saturating_add(1).min(max as u16);
+            *scroll = scroll.saturating_add(1).min(max);
         }
         KeyCode::Char('k') | KeyCode::Up => {
-            *scroll = scroll.saturating_sub(1);
+            *scroll = scroll.saturating_sub(1).min(max);
         }
         KeyCode::PageDown => {
-            *scroll = scroll.saturating_add(10).min(max as u16);
+            *scroll = scroll.saturating_add(page).min(max);
         }
         KeyCode::PageUp => {
-            *scroll = scroll.saturating_sub(10);
+            *scroll = scroll.saturating_sub(page).min(max);
         }
         KeyCode::Home | KeyCode::Char('g') => *scroll = 0,
-        KeyCode::End | KeyCode::Char('G') => *scroll = max as u16,
+        KeyCode::End | KeyCode::Char('G') => *scroll = max,
         _ => {}
     }
+    *scroll = (*scroll).min(max);
     ScrollAction::None
 }
 

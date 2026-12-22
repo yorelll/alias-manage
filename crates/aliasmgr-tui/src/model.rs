@@ -478,6 +478,12 @@ pub struct Editor {
     pub error: Option<DraftError>,
     pub saving: bool,
     pub scroll: u16,
+    /// Draft-checks side pane scroll/bounds (renderer-provided). In narrow
+    /// layouts PageUp/PageDown scroll the side pane so validation stays at the
+    /// top while argv preview and notes remain reachable below.
+    pub side_scroll: u16,
+    pub side_height: usize,
+    pub side_max_scroll: u16,
     /// Set when a save was refused because the stored revision moved on.
     pub conflict_revision: Option<i64>,
 }
@@ -508,6 +514,9 @@ impl Editor {
             error: None,
             saving: false,
             scroll: 0,
+            side_scroll: 0,
+            side_height: 0,
+            side_max_scroll: 0,
             conflict_revision: None,
         }
     }
@@ -840,6 +849,23 @@ impl Editor {
             self.commit_list_input(false);
             self.commit_text();
             return EditorOutcome::SaveRequested;
+        }
+        match key.code {
+            KeyCode::PageDown => {
+                self.side_scroll = self
+                    .side_scroll
+                    .saturating_add(self.side_height.max(1) as u16)
+                    .min(self.side_max_scroll);
+                return EditorOutcome::Dirty;
+            }
+            KeyCode::PageUp => {
+                self.side_scroll = self
+                    .side_scroll
+                    .saturating_sub(self.side_height.max(1) as u16)
+                    .min(self.side_max_scroll);
+                return EditorOutcome::Dirty;
+            }
+            _ => {}
         }
         if let Some(input) = self.list_input.as_mut() {
             match key.code {

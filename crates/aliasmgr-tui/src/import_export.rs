@@ -71,6 +71,9 @@ pub struct ImportState {
     pub error: Option<String>,
     pub busy: bool,
     pub scroll: u16,
+    /// Viewport metrics supplied by the renderer for scroll clamping/paging.
+    pub height: usize,
+    pub max_scroll: u16,
     /// Language for locally generated input errors.
     pub lang: Language,
 }
@@ -86,6 +89,8 @@ impl Default for ImportState {
             error: None,
             busy: false,
             scroll: 0,
+            height: 0,
+            max_scroll: 0,
             lang: Language::En,
         }
     }
@@ -191,29 +196,41 @@ impl ImportState {
                     },
                     None => ImportAction::None,
                 },
-                KeyCode::Char('j') | KeyCode::Down => {
-                    self.scroll = self.scroll.saturating_add(1);
+                _ => {
+                    self.scroll_by_key(key);
                     ImportAction::None
                 }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    self.scroll = self.scroll.saturating_sub(1);
-                    ImportAction::None
-                }
-                _ => ImportAction::None,
             },
             ImportPhase::Confirming | ImportPhase::Result => match key.code {
                 KeyCode::Esc | KeyCode::Enter => ImportAction::Back,
-                KeyCode::Char('j') | KeyCode::Down => {
-                    self.scroll = self.scroll.saturating_add(1);
+                _ => {
+                    self.scroll_by_key(key);
                     ImportAction::None
                 }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    self.scroll = self.scroll.saturating_sub(1);
-                    ImportAction::None
-                }
-                _ => ImportAction::None,
             },
         }
+    }
+
+    fn scroll_by_key(&mut self, key: KeyEvent) {
+        let page = self.height.max(1) as u16;
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.scroll = self.scroll.saturating_add(1).min(self.max_scroll);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.scroll = self.scroll.saturating_sub(1).min(self.max_scroll);
+            }
+            KeyCode::PageDown => {
+                self.scroll = self.scroll.saturating_add(page).min(self.max_scroll);
+            }
+            KeyCode::PageUp => {
+                self.scroll = self.scroll.saturating_sub(page).min(self.max_scroll);
+            }
+            KeyCode::Home | KeyCode::Char('g') => self.scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => self.scroll = self.max_scroll,
+            _ => {}
+        }
+        self.scroll = self.scroll.min(self.max_scroll);
     }
 }
 
@@ -240,6 +257,9 @@ pub struct ExportState {
     pub error: Option<String>,
     pub busy: bool,
     pub scroll: u16,
+    /// Viewport metrics supplied by the renderer for scroll clamping/paging.
+    pub height: usize,
+    pub max_scroll: u16,
     /// Language for locally generated input errors.
     pub lang: Language,
 }
@@ -254,6 +274,8 @@ impl Default for ExportState {
             error: None,
             busy: false,
             scroll: 0,
+            height: 0,
+            max_scroll: 0,
             lang: Language::En,
         }
     }
@@ -343,17 +365,34 @@ impl ExportState {
             },
             ExportPhase::Result => match key.code {
                 KeyCode::Esc | KeyCode::Enter => ExportAction::Back,
-                KeyCode::Char('j') | KeyCode::Down => {
-                    self.scroll = self.scroll.saturating_add(1);
+                _ => {
+                    self.scroll_by_key(key);
                     ExportAction::None
                 }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    self.scroll = self.scroll.saturating_sub(1);
-                    ExportAction::None
-                }
-                _ => ExportAction::None,
             },
         }
+    }
+
+    fn scroll_by_key(&mut self, key: KeyEvent) {
+        let page = self.height.max(1) as u16;
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.scroll = self.scroll.saturating_add(1).min(self.max_scroll);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.scroll = self.scroll.saturating_sub(1).min(self.max_scroll);
+            }
+            KeyCode::PageDown => {
+                self.scroll = self.scroll.saturating_add(page).min(self.max_scroll);
+            }
+            KeyCode::PageUp => {
+                self.scroll = self.scroll.saturating_sub(page).min(self.max_scroll);
+            }
+            KeyCode::Home | KeyCode::Char('g') => self.scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => self.scroll = self.max_scroll,
+            _ => {}
+        }
+        self.scroll = self.scroll.min(self.max_scroll);
     }
 }
 

@@ -83,6 +83,21 @@ pub fn take_width(value: &str, width: usize) -> String {
     output
 }
 
+/// Replaces typographic dashes with ASCII `-` directly in a rendered frame
+/// buffer. Used when the theme is in ASCII mode so localized labels such as
+/// `Uninstall — choose mode` never emit U+2014/U+2013 to an ASCII terminal.
+pub fn fold_ascii_buffer(buffer: &mut ratatui::buffer::Buffer) {
+    for cell in &mut buffer.content {
+        let replacement = match cell.symbol() {
+            "\u{2014}" | "\u{2013}" => Some("-"),
+            _ => None,
+        };
+        if let Some(symbol) = replacement {
+            cell.set_symbol(symbol);
+        }
+    }
+}
+
 /// Pads with spaces to exactly `width` display cells, truncating if needed.
 pub fn fit(value: &str, width: usize, ascii: bool) -> String {
     let mut value = truncate_display(value, width, ascii);
@@ -151,6 +166,24 @@ mod tests {
         assert_eq!(truncate_display("abc", 10, false), "abc");
         assert_eq!(truncate_display("a\u{1b}b", 10, false), "a?b");
         assert_eq!(truncate_display("abcdef", 0, false), "");
+    }
+
+    #[test]
+    fn fold_ascii_buffer_replaces_typographic_dashes_only() {
+        let mut buffer = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 8, 1));
+        buffer.set_string(
+            0,
+            0,
+            "a\u{2014}b\u{2013}c",
+            ratatui::style::Style::default(),
+        );
+        fold_ascii_buffer(&mut buffer);
+        let line = (0..5)
+            .map(|x| buffer[(x, 0)].symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert_eq!(line, "a-b-c");
+        assert!(!line.contains('\u{2014}') && !line.contains('\u{2013}'));
     }
 
     #[test]

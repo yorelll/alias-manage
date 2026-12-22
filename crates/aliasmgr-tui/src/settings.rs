@@ -229,6 +229,16 @@ pub struct SettingsState {
     pub error: Option<SettingsError>,
     /// Language used for validation/save messages on this screen.
     pub lang: Language,
+    /// Viewport scroll offset (rows) and renderer-provided bounds.
+    pub scroll: u16,
+    pub height: usize,
+    pub max_scroll: u16,
+    /// Wrapped row ranges `(start, end)` of the nine fields in `ALL` order,
+    /// filled by the renderer so navigation can reveal the selected field.
+    pub field_rows: Vec<(usize, usize)>,
+    /// Set when field navigation changed the selection; the next render keeps
+    /// that field inside the viewport without fighting manual scroll keys.
+    pub reveal_pending: bool,
 }
 
 impl SettingsState {
@@ -250,6 +260,11 @@ impl SettingsState {
             input,
             error: None,
             lang,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            field_rows: Vec::new(),
+            reveal_pending: true,
         })
     }
 
@@ -264,9 +279,93 @@ impl SettingsState {
     pub fn set_field(&mut self, field: SettingsField) {
         self.commit_input();
         self.field = field;
+        self.reveal_pending = true;
         if let Some(value) = self.draft.text(field) {
             self.input = TextInput::new(value.to_string());
         }
+    }
+
+    pub(crate) fn selected_index(&self) -> usize {
+        SettingsField::ALL
+            .iter()
+            .position(|field| *field == self.field)
+            .unwrap_or(0)
+    }
+
+    fn select_field_index(&mut self, index: usize) {
+        let Some(field) = SettingsField::ALL.get(index).copied() else {
+            return;
+        };
+        self.commit_input();
+        self.field = field;
+        if let Some(value) = self.draft.text(field) {
+            self.input = TextInput::new(value.to_string());
+        }
+    }
+
+    /// Applies a pending selection reveal computed by the renderer.
+    pub(crate) fn run_reveal_pending(&mut self) {
+        self.reveal_selected();
+        self.reveal_pending = false;
+    }
+
+    /// Scrolls the minimum amount needed to bring the selected field's
+    /// wrapped rows into the viewport.
+    fn reveal_selected(&mut self) {
+        let Some(&(start, end)) = self.field_rows.get(self.selected_index()) else {
+            return;
+        };
+        let height = self.height.max(1);
+        let max_scroll = self.max_scroll as usize;
+        let mut scroll = self.scroll as usize;
+        if start < scroll {
+            scroll = start;
+        } else if end > scroll + height {
+            scroll = end.saturating_sub(height);
+        }
+        self.scroll = scroll.min(max_scroll) as u16;
+    }
+
+    /// After a page scroll, moves the selection to a field still visible in
+    /// the new viewport so the highlighted field never disappears off-screen.
+    fn sync_selection_to_viewport(&mut self, down: bool) {
+        let height = self.height.max(1);
+        let start = self.scroll as usize;
+        let end = start + height;
+        let selected = self.selected_index();
+        let fully_visible = self
+            .field_rows
+            .get(selected)
+            .is_some_and(|&(row_start, row_end)| row_start >= start && row_end <= end);
+        if fully_visible {
+            return;
+        }
+        let fully = self
+            .field_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, (row_start, row_end))| *row_start >= start && *row_end <= end)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let visible = if fully.is_empty() {
+            self.field_rows
+                .iter()
+                .enumerate()
+                .filter(|(_, (row_start, row_end))| *row_start < end && *row_end > start)
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>()
+        } else {
+            fully
+        };
+        if visible.is_empty() || visible.contains(&selected) {
+            return;
+        }
+        let target = if down {
+            visible[0]
+        } else {
+            visible[visible.len() - 1]
+        };
+        self.select_field_index(target);
     }
 
     fn commit_input(&mut self) {
@@ -424,6 +523,52 @@ impl SettingsState {
                 return SettingsOutcome::Dirty;
             }
             _ => {}
+        }
+        match key.code {
+            KeyCode::PageDown => {
+                self.scroll = self
+                    .scroll
+                    .saturating_add(self.height.max(1) as u16)
+                    .min(self.max_scroll);
+                self.sync_selection_to_viewport(true);
+                self.reveal_pending = false;
+                return SettingsOutcome::None;
+            }
+            KeyCode::PageUp => {
+                self.scroll = self
+                    .scroll
+                    .saturating_sub(self.height.max(1) as u16)
+                    .min(self.max_scroll);
+                self.sync_selection_to_viewport(false);
+                self.reveal_pending = false;
+                return SettingsOutcome::None;
+            }
+            _ => {}
+        }
+        if !self.field.is_text() {
+            match key.code {
+                KeyCode::Up => {
+                    self.next_field(true);
+                    return SettingsOutcome::Dirty;
+                }
+                KeyCode::Down => {
+                    self.next_field(false);
+                    return SettingsOutcome::Dirty;
+                }
+                KeyCode::Home => {
+                    self.scroll = 0;
+                    self.select_field_index(0);
+                    self.reveal_pending = true;
+                    return SettingsOutcome::None;
+                }
+                KeyCode::End => {
+                    self.scroll = self.max_scroll;
+                    self.select_field_index(SettingsField::ALL.len() - 1);
+                    self.reveal_pending = true;
+                    return SettingsOutcome::None;
+                }
+                _ => {}
+            }
         }
         if self.field.is_text() {
             if key.code == KeyCode::Enter {

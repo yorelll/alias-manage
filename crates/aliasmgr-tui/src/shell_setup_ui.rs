@@ -128,6 +128,12 @@ impl SetupApp {
         Self::new_with_origin(paths, SetupOrigin::Doctor, &[])
     }
 
+    /// True while keys are typed into a path field rather than handled as
+    /// shortcuts (used to avoid stealing `!`/`m` for the status message view).
+    pub(crate) fn accepts_text_input(&self) -> bool {
+        matches!(self.mode, Mode::PathInput { .. })
+    }
+
     /// Builds the shared setup state and starts detection in the background.
     /// `checked` preselects shells for repair/preflight flows; first-run and
     /// settings still default to persisted intent or an already valid loader.
@@ -1345,6 +1351,13 @@ pub(crate) fn key_groups(origin: SetupOrigin, language: Language) -> Vec<Group> 
 /// Renders the setup state into an arbitrary area so the TUI can embed it as a
 /// screen and the standalone `doctor` flow can use the whole terminal.
 pub(crate) fn render_in(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme) {
+    render_inner(frame, area, app, theme);
+    if theme.ascii {
+        crate::text::fold_ascii_buffer(frame.buffer_mut());
+    }
+}
+
+fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme) {
     let list_mode = matches!(app.mode, Mode::List);
     let chunks = if list_mode {
         Layout::default()
@@ -3073,8 +3086,12 @@ mod tests {
         // target without panicking.
         let ascii = render_setup_string(&app, 80, 24, Theme::ascii_only());
         assert!(ascii.contains("Loader operation"), "{ascii}");
-        assert!(ascii.contains("Bash — install/repair loader"), "{ascii}");
+        assert!(ascii.contains("Bash - install/repair loader"), "{ascii}");
         assert!(ascii.contains("Target:"), "{ascii}");
+        assert!(
+            !ascii.contains('\u{2014}') && !ascii.contains('\u{2013}'),
+            "ascii mode must not emit typographic dashes: {ascii}"
+        );
 
         // Chinese language pack localizes the same modal.
         let zh_root = ui_root("settings-loader-render-zh");

@@ -4,7 +4,7 @@
 use crate::{
     app::{
         filter_summary_with_counts_in, parse_tag_input, App, BulkResultState, DoctorState, Focus,
-        Modal, PreviewState, Screen, ScrollState, StatusKind, SyncReportState,
+        Modal, PreviewState, Screen, ScrollMetrics, ScrollState, StatusKind, SyncReportState,
     },
     data,
     i18n::{self, Key, Language},
@@ -55,6 +55,18 @@ pub fn browser_layout(area: Rect) -> BrowserLayout {
     }
 }
 
+/// Layout for the body after the header/footer are carved out. The top-level
+/// `render` gate already rejects frames below 80x24; a two-line warning/error
+/// status can leave an 18-row body on a 24-row frame, which is still usable.
+fn body_layout(area: Rect) -> BrowserLayout {
+    // Only the width decides the body layout here; the frame-height gate ran
+    // in `render`, and a taller status area must not re-trigger TooSmall.
+    browser_layout(Rect {
+        height: area.height.max(MIN_HEIGHT),
+        ..area
+    })
+}
+
 fn span(value: impl Into<String>, style: Style) -> Span<'static> {
     Span::styled(value.into(), style)
 }
@@ -78,9 +90,12 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         // or a quit confirmation would act invisibly.
         app.modal = None;
         render_too_small(frame, area, app);
+        if app.theme.ascii {
+            text::fold_ascii_buffer(frame.buffer_mut());
+        }
         return;
     }
-    let footer_height = (footer_line_count(app, area.width as usize) + 1) as u16;
+    let footer_height = footer_line_count(app, area.width as usize) as u16;
     let chunks = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
@@ -93,10 +108,11 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     // auto-scroll) before taking an immutable view for rendering.
     let language = app.lang;
     let theme = app.theme;
+    let alias_count = app.snapshot.aliases.len();
     match &mut app.screen {
         Screen::Browse => {
-            app.wide_layout = browser_layout(body) == BrowserLayout::Wide;
-            match browser_layout(body) {
+            app.wide_layout = body_layout(body) == BrowserLayout::Wide;
+            match body_layout(body) {
                 BrowserLayout::Wide => {
                     let panes = Layout::horizontal([
                         Constraint::Percentage(60),
@@ -132,24 +148,90 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         }
         Screen::Preview(state) => {
             let lines = preview_lines(language, state, theme);
-            let inner_width = body.width.saturating_sub(2).max(1) as usize;
-            let inner_height = body.height.saturating_sub(2).max(1) as usize;
+            let (inner_width, inner_height) = pane_inner(body);
             let rows = wrapped_rows(&lines, inner_width);
             app.preview_height = inner_height;
             app.preview_rows = rows;
-            app.preview_max_scroll = rows.saturating_sub(inner_height) as u16;
+            app.preview_max_scroll =
+                rows.saturating_sub(inner_height).min(u16::MAX as usize) as u16;
+            state.scroll = state.scroll.min(app.preview_max_scroll);
         }
         Screen::Doctor(state) => {
-            let lines = doctor_lines(language, state, theme);
-            let inner_width = body.width.saturating_sub(2).max(1) as usize;
-            let inner_height = body.height.saturating_sub(2).max(1) as usize;
+            let (lines, ranges) = doctor_content(language, state, theme);
+            let (inner_width, inner_height) = pane_inner(body);
             let rows = wrapped_rows(&lines, inner_width);
+            let prefix_lines = ranges
+                .first()
+                .map(|(start, _)| *start)
+                .unwrap_or(lines.len());
+            let mut row = wrapped_rows(&lines[..prefix_lines], inner_width);
+            let mut finding_rows = Vec::with_capacity(ranges.len());
+            for (start, len) in ranges {
+                let block_rows = wrapped_rows(&lines[start..start + len], inner_width);
+                finding_rows.push((row, block_rows));
+                row += block_rows;
+            }
             app.doctor_height = inner_height;
             app.doctor_rows = rows;
-            app.doctor_max_scroll = rows.saturating_sub(inner_height) as u16;
+            app.doctor_max_scroll = rows.saturating_sub(inner_height).min(u16::MAX as usize) as u16;
+            app.doctor_finding_rows = finding_rows;
+            state.scroll = state.scroll.min(app.doctor_max_scroll);
+        }
+        Screen::Help(state) => {
+            let lines = help_render_lines(state);
+            app.help_metrics = scroll_metrics(&lines, body);
+            state.scroll = state.scroll.min(app.help_metrics.max_scroll);
+        }
+        Screen::SyncReport(state) => {
+            let lines = sync_report_lines(language, state, theme, &app.root);
+            let metrics = scroll_metrics(&lines, body);
+            state.scroll = state.scroll.min(metrics.max_scroll);
+            app.sync_metrics = metrics;
+        }
+        Screen::BulkResult(state) => {
+            let lines = bulk_result_lines(language, state, theme);
+            let metrics = scroll_metrics(&lines, body);
+            state.scroll = state.scroll.min(metrics.max_scroll);
+            app.bulk_metrics = metrics;
+        }
+        Screen::Import(state) => {
+            let lines = import_lines(language, state, theme);
+            let metrics = scroll_metrics(&lines, body);
+            state.height = metrics.height;
+            state.max_scroll = metrics.max_scroll;
+            state.scroll = state.scroll.min(metrics.max_scroll);
+            app.import_metrics = metrics;
+        }
+        Screen::Export(state) => {
+            let lines = export_lines(language, state, theme, alias_count);
+            let metrics = scroll_metrics(&lines, body);
+            state.height = metrics.height;
+            state.max_scroll = metrics.max_scroll;
+            state.scroll = state.scroll.min(metrics.max_scroll);
+            app.export_metrics = metrics;
+        }
+        Screen::Settings(state) => {
+            let (lines, field_lines, _) = settings_lines(language, state, theme);
+            let (inner_width, inner_height) = pane_inner(body);
+            let rows = wrapped_rows(&lines, inner_width);
+            let max_scroll = rows.saturating_sub(inner_height);
+            let mut field_rows = Vec::with_capacity(field_lines.len());
+            for line_start in field_lines {
+                let line_start = line_start.min(lines.len().saturating_sub(1));
+                let start_row = wrapped_rows(&lines[..line_start], inner_width);
+                let block_rows = wrapped_rows(&lines[line_start..=line_start], inner_width).max(1);
+                field_rows.push((start_row, start_row + block_rows));
+            }
+            state.field_rows = field_rows;
+            state.height = inner_height;
+            state.max_scroll = max_scroll.min(u16::MAX as usize) as u16;
+            state.scroll = state.scroll.min(state.max_scroll);
+            if state.reveal_pending {
+                state.run_reveal_pending();
+            }
         }
         Screen::Editor(editor) => {
-            let (fields, _) = editor_panes(body);
+            let (fields, side) = editor_panes(body);
             let inner_width = fields.width.saturating_sub(2).max(1);
             let inner_height = fields.height.saturating_sub(2).max(1) as usize;
             let (lines, selected_line) = editor_lines(editor, language, theme);
@@ -160,8 +242,41 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             // and for wrapped rows.
             let rows = wrapped_rows(&up_to_selected, inner_width as usize);
             editor.scroll = rows.saturating_sub(inner_height) as u16;
+            let side_lines = editor_side_lines(editor, language, theme);
+            let side_metrics = scroll_metrics(&side_lines, side);
+            editor.side_height = side_metrics.height;
+            editor.side_max_scroll = side_metrics.max_scroll;
+            editor.side_scroll = editor.side_scroll.min(side_metrics.max_scroll);
         }
         _ => {}
+    }
+
+    if matches!(app.screen, Screen::Browse) {
+        app.reconcile_focus(app.wide_layout);
+        let pane = match body_layout(body) {
+            BrowserLayout::Wide => {
+                Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
+                    .split(body)[1]
+            }
+            _ => body,
+        };
+        let metrics = match app.selected_alias() {
+            Some(alias) => {
+                let lines = detail_lines(app, alias);
+                scroll_metrics(&lines, pane)
+            }
+            None => {
+                let (_, height) = pane_inner(pane);
+                ScrollMetrics {
+                    height,
+                    rows: 0,
+                    max_scroll: 0,
+                }
+            }
+        };
+        app.detail_metrics = metrics;
+        app.detail_height = metrics.height as u16;
+        app.detail_scroll = app.detail_scroll.min(metrics.max_scroll);
     }
 
     let app = &*app;
@@ -171,7 +286,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         Screen::Editor(editor) => render_editor(frame, body, app, editor),
         Screen::Preview(state) => render_preview(frame, body, app, state),
         Screen::Doctor(state) => render_doctor(frame, body, app, state),
-        Screen::Help(state) => render_scroll(frame, body, app, state, false),
+        Screen::Help(state) => render_scroll(frame, body, app, state, true),
         Screen::SyncReport(state) => render_sync_report(frame, body, app, state),
         Screen::BulkResult(state) => render_bulk_result(frame, body, app, state),
         Screen::Import(state) => render_import(frame, body, app, state),
@@ -186,6 +301,37 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     }
     render_footer(frame, chunks[2], app);
     render_modal(frame, area, app);
+    if app.theme.ascii {
+        text::fold_ascii_buffer(frame.buffer_mut());
+    }
+}
+
+fn pane_inner(area: Rect) -> (usize, usize) {
+    (
+        area.width.saturating_sub(2).max(1) as usize,
+        area.height.saturating_sub(2).max(1) as usize,
+    )
+}
+
+/// Wrapped-row metrics for a bordered scroll pane: `height` is the inner
+/// viewport used for paging, `rows` the wrapped content height and
+/// `max_scroll` the largest non-blank scroll offset.
+fn scroll_metrics(lines: &[Line<'static>], area: Rect) -> ScrollMetrics {
+    let (width, height) = pane_inner(area);
+    let rows = wrapped_rows(lines, width);
+    ScrollMetrics {
+        height,
+        rows,
+        max_scroll: rows.saturating_sub(height).min(u16::MAX as usize) as u16,
+    }
+}
+
+fn help_render_lines(state: &ScrollState) -> Vec<Line<'static>> {
+    state
+        .lines
+        .iter()
+        .map(|value| Line::from(value.clone()))
+        .collect()
 }
 
 fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
@@ -269,6 +415,60 @@ fn focus_label(app: &App) -> String {
     }
 }
 
+struct HeaderPart {
+    /// Lower numbers are more important and survive when the line is too
+    /// narrow for every field.
+    priority: u8,
+    spans: Vec<Span<'static>>,
+    width: usize,
+}
+
+fn header_part(priority: u8, spans: Vec<Span<'static>>) -> HeaderPart {
+    let width = spans
+        .iter()
+        .map(|span| text::display_width(span.content.as_ref()))
+        .sum();
+    HeaderPart {
+        priority,
+        spans,
+        width,
+    }
+}
+
+/// Keeps the tail of `value` within `width` cells, prefixing the ellipsis when
+/// characters are removed. Used for the active search query so the cursor at
+/// the end stays visible in a narrow header.
+fn tail_truncate_display(value: &str, width: usize, ascii: bool) -> String {
+    if text::display_width(value) <= width {
+        return value.to_string();
+    }
+    let marker = text::ellipsis(ascii);
+    let marker_width = text::display_width(marker);
+    if width <= marker_width {
+        return text::take_width(value, width);
+    }
+    let keep = width - marker_width;
+    let chars = value.chars().collect::<Vec<_>>();
+    let mut kept = Vec::new();
+    let mut used = 0usize;
+    for character in chars.iter().rev() {
+        let character_width = if character.is_control() {
+            0
+        } else {
+            unicode_width::UnicodeWidthChar::width(*character).unwrap_or(0)
+        };
+        if used + character_width > keep {
+            break;
+        }
+        used += character_width;
+        kept.push(*character);
+    }
+    kept.reverse();
+    let mut output = marker.to_string();
+    output.extend(kept);
+    output
+}
+
 fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     let language = app.lang;
     let width = area.width as usize;
@@ -295,65 +495,143 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         span(suffix, app.theme.muted()),
     ]);
     let sync = sync_status(app);
+    let sync_width = text::display_width(&sync.0);
     let refreshed = app.last_refresh.elapsed().as_secs();
-    let mut second_spans = vec![
-        span(
+    let searching = app.filter.active;
+    let mut parts: Vec<HeaderPart> = Vec::new();
+    parts.push(header_part(
+        if searching { 15 } else { 5 },
+        vec![span(
             tr!(language, Key::FocusPrefix, focus_label(app)),
             app.theme.accent(),
-        ),
-        span("  |  ", app.theme.muted()),
-        span(
-            tr!(language, Key::RefreshedAgo, refreshed),
-            app.theme.muted(),
-        ),
-        span("  |  ", app.theme.muted()),
-        span(
-            filter_summary_with_counts_in(language, &app.filter, &app.tag_counts),
-            app.theme.muted(),
-        ),
-    ];
-    if app.selection_mode {
-        second_spans.push(span("  |  ", app.theme.muted()));
-        second_spans.push(span(
-            tr!(language, Key::SelectionHeader, app.marked.len()),
-            app.theme.accent(),
+        )],
+    ));
+    if searching {
+        let label = tr!(language, Key::SearchHighlight);
+        let label_width = text::display_width(label);
+        // Search input + cursor are always kept visible together with sync;
+        // long queries scroll from the left so the cursor stays on screen.
+        let budget = width
+            .saturating_sub(sync_width + 5 + 4)
+            .max(label_width + 2);
+        let query_budget = budget.saturating_sub(label_width + 1);
+        let query = tail_truncate_display(
+            &text::one_line(app.filter.input.value()),
+            query_budget,
+            app.theme.ascii,
+        );
+        parts.push(header_part(
+            1,
+            vec![span(format!("{label}{query}_"), app.theme.accent())],
         ));
     }
-    second_spans.push(span("  |  ", app.theme.muted()));
-    second_spans.push(span(
-        sync.0,
-        if sync.1 {
-            app.theme.warning()
-        } else {
-            app.theme.success()
-        },
+    parts.push(header_part(
+        30,
+        vec![span(
+            tr!(language, Key::RefreshedAgo, refreshed),
+            app.theme.muted(),
+        )],
+    ));
+    parts.push(header_part(
+        if searching { 40 } else { 10 },
+        vec![span(
+            filter_summary_with_counts_in(language, &app.filter, &app.tag_counts),
+            app.theme.muted(),
+        )],
+    ));
+    if app.selection_mode {
+        parts.push(header_part(
+            3,
+            vec![span(
+                tr!(language, Key::SelectionHeader, app.marked.len()),
+                app.theme.accent(),
+            )],
+        ));
+    }
+    parts.push(header_part(
+        1,
+        vec![span(
+            sync.0,
+            if sync.1 {
+                app.theme.warning()
+            } else {
+                app.theme.success()
+            },
+        )],
     ));
     if let Some(busy) = app.busy_label() {
-        second_spans.push(span("  |  ", app.theme.muted()));
-        second_spans.push(span(
-            tr!(language, Key::BusyPrefix, busy),
-            app.theme.warning(),
+        parts.push(header_part(
+            2,
+            vec![span(
+                tr!(language, Key::BusyPrefix, busy),
+                app.theme.warning(),
+            )],
         ));
     }
     if app.external_pending {
-        second_spans.push(span("  |  ", app.theme.muted()));
-        second_spans.push(span(
-            tr!(language, Key::ExternalChangeSeen),
-            app.theme.warning(),
+        parts.push(header_part(
+            4,
+            vec![span(
+                tr!(language, Key::ExternalChangeSeen),
+                app.theme.warning(),
+            )],
         ));
     }
-    if app.filter.active {
-        second_spans.push(span(
-            format!("  |  {}", tr!(language, Key::SearchHighlight)),
-            app.theme.muted(),
-        ));
-        second_spans.push(span(
-            format!("{}_", text::one_line(app.filter.input.value())),
-            app.theme.accent(),
-        ));
+
+    let separator = "  |  ";
+    let separator_width = text::display_width(separator);
+    let mut selected = vec![true; parts.len()];
+    loop {
+        let mut total = 0usize;
+        let mut count = 0usize;
+        for (index, part) in parts.iter().enumerate() {
+            if selected[index] {
+                total += part.width;
+                count += 1;
+            }
+        }
+        if count > 1 {
+            total += (count - 1) * separator_width;
+        }
+        if total <= width {
+            break;
+        }
+        let victim = parts
+            .iter()
+            .enumerate()
+            .filter(|(index, part)| selected[*index] && part.priority > 1)
+            .max_by_key(|(index, part)| (part.priority, *index))
+            .map(|(index, _)| index);
+        match victim {
+            Some(index) => selected[index] = false,
+            None => break,
+        }
+    }
+    let mut second_spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for (index, part) in parts.iter().enumerate() {
+        if !selected[index] {
+            continue;
+        }
+        if !second_spans.is_empty() {
+            second_spans.push(span(separator, app.theme.muted()));
+            used += separator_width;
+        }
+        second_spans.extend(part.spans.iter().cloned());
+        used += part.width;
+    }
+    if selected.iter().any(|kept| !kept) {
+        let marker = app.theme.ellipsis();
+        let marker_width = text::display_width(marker);
+        if used + separator_width + marker_width <= width {
+            second_spans.push(span(separator, app.theme.muted()));
+            second_spans.push(span(marker, app.theme.muted()));
+        } else if used + marker_width <= width {
+            second_spans.push(span(marker, app.theme.muted()));
+        }
     }
     frame.render_widget(
-        Paragraph::new(Text::from(vec![first, line(second_spans)])).wrap(Wrap { trim: true }),
+        Paragraph::new(Text::from(vec![first, line(second_spans)])),
         area,
     );
 }
@@ -379,7 +657,7 @@ fn sync_status(app: &App) -> (String, bool) {
 }
 
 fn render_browser(frame: &mut Frame, area: Rect, app: &App) {
-    match browser_layout(area) {
+    match body_layout(area) {
         BrowserLayout::Wide => {
             let panes =
                 Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
@@ -583,12 +861,19 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         ""
     };
-    let title = match &app.screen {
-        Screen::Browse if !app.show_detail => {
-            tr!(language, Key::DetailTitleEnter, focus)
-        }
+    let mut title = match &app.screen {
+        Screen::Browse if !app.show_detail => tr!(language, Key::DetailTitleEnter, focus),
         _ => tr!(language, Key::DetailTitleBack, focus),
     };
+    let metrics = app.detail_metrics;
+    let range = if metrics.rows == 0 {
+        tr!(language, Key::RowsZero).to_string()
+    } else {
+        let first_row = (app.detail_scroll as usize + 1).min(metrics.rows);
+        let last_row = (app.detail_scroll as usize + metrics.height).min(metrics.rows);
+        tr!(language, Key::RowsRange, first_row, last_row, metrics.rows)
+    };
+    title = format!("{title}  {range}");
     let container = block(&title, app.theme);
     let Some(alias) = app.selected_alias() else {
         frame.render_widget(
@@ -884,32 +1169,47 @@ fn wrapped_text_rows(text: &str, width: usize) -> usize {
     if width == 0 {
         return 1;
     }
+    // Tokenise into whitespace and non-whitespace runs so leading indentation
+    // and repeated spaces consume their real cells (the earlier per-word
+    // heuristic over-counted every indented Help line by one or more rows).
     let mut rows = 1usize;
     let mut used = 0usize;
-    for word in text.split(' ') {
-        let mut word_width = text::display_width(word);
-        if word_width == 0 {
-            // Consecutive spaces (or an empty leading segment).
-            if used < width {
-                used += 1;
-            } else {
-                rows += 1;
-                used = 1;
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let whitespace = chars[index].is_whitespace();
+        let mut token_width = 0usize;
+        while index < chars.len() && chars[index].is_whitespace() == whitespace {
+            let character = chars[index];
+            if !character.is_control() {
+                token_width += unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
             }
+            index += 1;
+        }
+        if used + token_width <= width {
+            used += token_width;
             continue;
         }
-        if used > 0 && used + 1 + word_width <= width {
-            used += 1 + word_width;
+        if whitespace {
+            // A whitespace run that does not fit wraps onto the next row.
+            rows += 1;
+            let mut remaining = token_width;
+            while remaining > width {
+                rows += 1;
+                remaining -= width;
+            }
+            used = remaining;
             continue;
         }
         if used > 0 {
             rows += 1;
         }
-        while word_width > width {
+        let mut remaining = token_width;
+        while remaining > width {
             rows += 1;
-            word_width -= width;
+            remaining -= width;
         }
-        used = word_width;
+        used = remaining;
     }
     rows
 }
@@ -950,7 +1250,8 @@ fn render_editor(frame: &mut Frame, area: Rect, app: &App, editor: &Editor) {
     frame.render_widget(
         Paragraph::new(Text::from(info))
             .block(block(tr!(language, Key::DraftChecksTitle), app.theme))
-            .wrap(Wrap { trim: false }),
+            .wrap(Wrap { trim: false })
+            .scroll((editor.side_scroll, 0)),
         side,
     );
 }
@@ -1299,6 +1600,41 @@ fn editor_lines(editor: &Editor, language: Language, theme: Theme) -> (Vec<Line<
 
 fn editor_side_lines(editor: &Editor, language: Language, theme: Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
+    // Validation first: in a narrow 80x24 frame the side pane is only a few
+    // rows tall, and the live core validation result plus any conflict must
+    // never be pushed below the argv preview. Target semantics follows, then
+    // the argv preview, then the save/sync notes (reachable with PgUp/PgDn).
+    match editor.validate_now_in(language) {
+        Ok(_) => lines.push(line(vec![span(
+            tr!(language, Key::CoreValidateOk),
+            theme.success(),
+        )])),
+        Err(error) => {
+            let label = error
+                .field
+                .map(|field| field.label_in(language))
+                .unwrap_or(tr!(language, Key::RecordFallback));
+            lines.push(line(vec![span(
+                format!("! {}: {}", label, text::one_line(&error.message)),
+                theme.error(),
+            )]));
+        }
+    }
+    if let Some(revision) = editor.conflict_revision {
+        lines.push(line(vec![span(
+            tr!(language, Key::ConflictRevision, revision),
+            theme.warning(),
+        )]));
+    }
+    lines.push(line(vec![span(
+        tr!(language, Key::TargetSemanticsHeading),
+        theme.title(),
+    )]));
+    lines.push(line(vec![span(
+        target_type_semantics_in(language, &editor.draft.target_type).to_string(),
+        theme.muted(),
+    )]));
+    lines.push(Line::default());
     lines.push(line(vec![span(
         tr!(language, Key::ArgvPreviewHeading),
         theme.title(),
@@ -1330,38 +1666,6 @@ fn editor_side_lines(editor: &Editor, language: Language, theme: Theme) -> Vec<L
                 theme.error(),
             )]));
         }
-    }
-    lines.push(Line::default());
-    lines.push(line(vec![span(
-        tr!(language, Key::TargetSemanticsHeading),
-        theme.title(),
-    )]));
-    lines.push(line(vec![span(
-        target_type_semantics_in(language, &editor.draft.target_type).to_string(),
-        theme.muted(),
-    )]));
-    lines.push(Line::default());
-    match editor.validate_now_in(language) {
-        Ok(_) => lines.push(line(vec![span(
-            tr!(language, Key::CoreValidateOk),
-            theme.success(),
-        )])),
-        Err(error) => {
-            let label = error
-                .field
-                .map(|field| field.label_in(language))
-                .unwrap_or(tr!(language, Key::RecordFallback));
-            lines.push(line(vec![span(
-                format!("! {}: {}", label, text::one_line(&error.message)),
-                theme.error(),
-            )]));
-        }
-    }
-    if let Some(revision) = editor.conflict_revision {
-        lines.push(line(vec![span(
-            tr!(language, Key::ConflictRevision, revision),
-            theme.warning(),
-        )]));
     }
     lines.push(Line::default());
     lines.push(line(vec![span(
@@ -1401,19 +1705,21 @@ fn names_line(
     ]))
 }
 
-fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) {
-    let language = app.lang;
-    let title = match state.phase {
+fn import_title(language: Language, state: &ImportState) -> &'static str {
+    match state.phase {
         ImportPhase::Input => tr!(language, Key::ImportTitleInput),
         ImportPhase::Preview if state.busy => tr!(language, Key::ImportTitlePreviewWorking),
         ImportPhase::Preview => tr!(language, Key::ImportTitlePreview),
         ImportPhase::Confirming => tr!(language, Key::ImportTitleConfirming),
         ImportPhase::Result => tr!(language, Key::ImportTitleResult),
-    };
+    }
+}
+
+fn import_lines(language: Language, state: &ImportState, theme: Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    let mut path_spans = vec![span(tr!(language, Key::LabelFile), app.theme.label())];
+    let mut path_spans = vec![span(tr!(language, Key::LabelFile), theme.label())];
     if state.phase == ImportPhase::Input {
-        path_spans.extend(input_spans(&state.path_input, app.theme));
+        path_spans.extend(input_spans(&state.path_input, theme));
     } else {
         path_spans.push(span(
             state
@@ -1426,7 +1732,7 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
     }
     lines.push(line(path_spans));
     lines.push(line(vec![
-        span(tr!(language, Key::LabelFormat), app.theme.label()),
+        span(tr!(language, Key::LabelFormat), theme.label()),
         span(
             if state.path.is_some() {
                 tr!(language, Key::FormatExtension, state.format())
@@ -1437,25 +1743,25 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
         ),
     ]));
     lines.push(line(vec![
-        span(tr!(language, Key::LabelConflictStrategy), app.theme.label()),
+        span(tr!(language, Key::LabelConflictStrategy), theme.label()),
         span(
             strategy_label_in(language, state.strategy).to_string(),
             Style::default(),
         ),
-        span(tr!(language, Key::StrategyHint), app.theme.muted()),
+        span(tr!(language, Key::StrategyHint), theme.muted()),
     ]));
     if state.busy {
         lines.push(Line::default());
         lines.push(line(vec![span(
             tr!(language, Key::ImportBusyHint),
-            app.theme.warning(),
+            theme.warning(),
         )]));
     }
     if let Some(error) = &state.error {
         lines.push(Line::default());
         lines.push(line(vec![span(
             format!("! {}", text::one_line(error)),
-            app.theme.error(),
+            theme.error(),
         )]));
     }
     if let Some(report) = &state.report {
@@ -1469,25 +1775,25 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
                 report.unsupported.len(),
                 report.warnings.len()
             ),
-            app.theme.title(),
+            theme.title(),
         )]));
         for (label, names) in [
             (tr!(language, Key::LabelImported), &report.imported),
             (tr!(language, Key::LabelSkipped), &report.skipped),
             (tr!(language, Key::LabelUnsupported), &report.unsupported),
         ] {
-            if let Some(value) = names_line(language, label, names, app.theme) {
+            if let Some(value) = names_line(language, label, names, theme) {
                 lines.push(value);
             }
         }
         if !report.warnings.is_empty() {
             lines.push(line(vec![span(
                 tr!(language, Key::LabelWarnings),
-                app.theme.warning(),
+                theme.warning(),
             )]));
             for warning in &report.warnings {
                 lines.push(line(vec![
-                    span("  ! ", app.theme.warning()),
+                    span("  ! ", theme.warning()),
                     span(text::one_line(warning), Style::default()),
                 ]));
             }
@@ -1497,28 +1803,28 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
                 lines.push(Line::default());
                 lines.push(line(vec![span(
                     tr!(language, Key::ImportPreviewOnlyHint),
-                    app.theme.warning(),
+                    theme.warning(),
                 )]));
             }
             ImportPhase::Preview => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
                     tr!(language, Key::ImportRefreshingHint),
-                    app.theme.warning(),
+                    theme.warning(),
                 )]));
             }
             ImportPhase::Confirming => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
                     tr!(language, Key::ImportConfirmingHint),
-                    app.theme.warning(),
+                    theme.warning(),
                 )]));
             }
             ImportPhase::Result => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
                     tr!(language, Key::ImportCommittedHint),
-                    app.theme.success(),
+                    theme.success(),
                 )]));
             }
             ImportPhase::Input => {}
@@ -1527,9 +1833,16 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
         lines.push(Line::default());
         lines.push(line(vec![span(
             tr!(language, Key::ImportInputHint),
-            app.theme.muted(),
+            theme.muted(),
         )]));
     }
+    lines
+}
+
+fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) {
+    let language = app.lang;
+    let title = import_title(language, state);
+    let lines = import_lines(language, state, app.theme);
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .block(block(title, app.theme))
@@ -1539,17 +1852,24 @@ fn render_import(frame: &mut Frame, area: Rect, app: &App, state: &ImportState) 
     );
 }
 
-fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) {
-    let language = app.lang;
-    let title = match state.phase {
+fn export_title(language: Language, state: &ExportState) -> &'static str {
+    match state.phase {
         ExportPhase::Input => tr!(language, Key::ExportTitleInput),
         ExportPhase::ConfirmOverwrite => tr!(language, Key::ExportTitleOverwrite),
         ExportPhase::Result => tr!(language, Key::ExportTitleResult),
-    };
+    }
+}
+
+fn export_lines(
+    language: Language,
+    state: &ExportState,
+    theme: Theme,
+    alias_count: usize,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    let mut path_spans = vec![span(tr!(language, Key::LabelFile), app.theme.label())];
+    let mut path_spans = vec![span(tr!(language, Key::LabelFile), theme.label())];
     if state.phase == ExportPhase::Input {
-        path_spans.extend(input_spans(&state.path_input, app.theme));
+        path_spans.extend(input_spans(&state.path_input, theme));
     } else {
         path_spans.push(span(
             state
@@ -1562,7 +1882,7 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
     }
     lines.push(line(path_spans));
     lines.push(line(vec![
-        span(tr!(language, Key::LabelFormat), app.theme.label()),
+        span(tr!(language, Key::LabelFormat), theme.label()),
         span(
             if state.path.is_some() {
                 tr!(language, Key::FormatExtension, state.format())
@@ -1573,28 +1893,28 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
         ),
     ]));
     lines.push(line(vec![
-        span(tr!(language, Key::LabelScope), app.theme.label()),
+        span(tr!(language, Key::LabelScope), theme.label()),
         span(
-            tr!(language, Key::ExportScopeAll, app.snapshot.aliases.len()),
+            tr!(language, Key::ExportScopeAll, alias_count),
             Style::default(),
         ),
     ]));
     lines.push(line(vec![span(
         tr!(language, Key::ExportSensitiveHint),
-        app.theme.muted(),
+        theme.muted(),
     )]));
     if state.busy {
         lines.push(Line::default());
         lines.push(line(vec![span(
             tr!(language, Key::ExportBusyHint),
-            app.theme.warning(),
+            theme.warning(),
         )]));
     }
     if let Some(error) = &state.error {
         lines.push(Line::default());
         lines.push(line(vec![span(
             format!("! {}", text::one_line(error)),
-            app.theme.error(),
+            theme.error(),
         )]));
     }
     if state.busy {
@@ -1606,14 +1926,14 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
                 lines.push(Line::default());
                 lines.push(line(vec![span(
                     tr!(language, Key::ExportInputHint),
-                    app.theme.muted(),
+                    theme.muted(),
                 )]));
             }
             ExportPhase::ConfirmOverwrite => {
                 lines.push(Line::default());
                 lines.push(line(vec![span(
                     tr!(language, Key::ExportOverwriteHint),
-                    app.theme.warning(),
+                    theme.warning(),
                 )]));
             }
             ExportPhase::Result => {
@@ -1627,16 +1947,23 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
                             summary.format,
                             text::one_line(&summary.path.display().to_string())
                         ),
-                        app.theme.success(),
+                        theme.success(),
                     )]));
                     lines.push(line(vec![span(
                         tr!(language, Key::EscReturnsHint),
-                        app.theme.muted(),
+                        theme.muted(),
                     )]));
                 }
             }
         }
     }
+    lines
+}
+
+fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) {
+    let language = app.lang;
+    let title = export_title(language, state);
+    let lines = export_lines(language, state, app.theme, app.snapshot.aliases.len());
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .block(block(title, app.theme))
@@ -1646,55 +1973,58 @@ fn render_export(frame: &mut Frame, area: Rect, app: &App, state: &ExportState) 
     );
 }
 
-fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsState) {
-    let language = app.lang;
-    let title = tr!(language, Key::SettingsTitle, state.field.label_in(language));
+fn settings_lines(
+    language: Language,
+    state: &SettingsState,
+    theme: Theme,
+) -> (Vec<Line<'static>>, Vec<usize>, Option<usize>) {
     let mut lines = vec![
         line(vec![
-            span(tr!(language, Key::SettingsConfigDir), app.theme.label()),
+            span(tr!(language, Key::SettingsConfigDir), theme.label()),
             span(
                 text::one_line(&state.config_dir.display().to_string()),
                 Style::default(),
             ),
-            span(
-                tr!(language, Key::SettingsFixedAtStartup),
-                app.theme.muted(),
-            ),
+            span(tr!(language, Key::SettingsFixedAtStartup), theme.muted()),
         ]),
         line(vec![span(
             tr!(language, Key::SettingsConfigRootHint),
-            app.theme.muted(),
+            theme.muted(),
         )]),
         line(vec![span(
             tr!(language, Key::SettingsSharedHint),
-            app.theme.muted(),
+            theme.muted(),
         )]),
         Line::default(),
     ];
+    let mut error_line = None;
     if let Some(error) = &state.error {
         let label = error
             .field
             .map(|field| field.label_in(language))
             .unwrap_or_else(|| tr!(language, Key::ConfigToml).to_string());
+        error_line = Some(lines.len());
         lines.push(line(vec![span(
             format!("! {}: {}", label, text::one_line(&error.message)),
-            app.theme.error(),
+            theme.error(),
         )]));
         lines.push(Line::default());
     }
+    let mut field_lines = Vec::with_capacity(SettingsField::ALL.len());
     for field in SettingsField::ALL {
         let selected = state.field == field;
+        field_lines.push(lines.len());
         let mut spans = vec![
-            span(if selected { "> " } else { "  " }, app.theme.accent()),
-            span(format!("{}: ", field.label_in(language)), app.theme.label()),
+            span(if selected { "> " } else { "  " }, theme.accent()),
+            span(format!("{}: ", field.label_in(language)), theme.label()),
         ];
         if selected && field.is_text() {
-            spans.extend(input_spans(&state.input, app.theme));
+            spans.extend(input_spans(&state.input, theme));
         } else {
             spans.push(span(
                 text::one_line(&state.draft.display_in(language, field)),
                 if selected {
-                    app.theme.selected()
+                    theme.selected()
                 } else {
                     Style::default()
                 },
@@ -1705,7 +2035,7 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsSta
     lines.push(Line::default());
     lines.push(line(vec![span(
         tr!(language, Key::SettingsEffectsHeading),
-        app.theme.title(),
+        theme.title(),
     )]));
     for effect in [
         Key::EffectBackups,
@@ -1715,12 +2045,20 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsSta
         Key::EffectAutoSync,
         Key::EffectShellPanel,
     ] {
-        lines.push(line(vec![span(effect.text(language), app.theme.muted())]));
+        lines.push(line(vec![span(effect.text(language), theme.muted())]));
     }
+    (lines, field_lines, error_line)
+}
+
+fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsState) {
+    let language = app.lang;
+    let title = tr!(language, Key::SettingsTitle, state.field.label_in(language));
+    let (lines, _, _) = settings_lines(language, state, app.theme);
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .block(block(&title, app.theme))
-            .wrap(Wrap { trim: false }),
+            .wrap(Wrap { trim: false })
+            .scroll((state.scroll, 0)),
         area,
     );
 }
@@ -1771,8 +2109,16 @@ fn render_preview(frame: &mut Frame, area: Rect, app: &App, state: &PreviewState
     );
 }
 
-fn doctor_lines(language: Language, state: &DoctorState, theme: Theme) -> Vec<Line<'static>> {
+/// Doctor body lines plus the `[start, len)` line range of each finding
+/// (including its trailing blank separator) so selection tracking can use the
+/// finding's real wrapped height instead of a one-row approximation.
+fn doctor_content(
+    language: Language,
+    state: &DoctorState,
+    theme: Theme,
+) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
     let mut lines = Vec::new();
+    let mut ranges = Vec::new();
     if state.busy {
         lines.push(line(vec![span(
             tr!(language, Key::DoctorScanning),
@@ -1796,6 +2142,7 @@ fn doctor_lines(language: Language, state: &DoctorState, theme: Theme) -> Vec<Li
         )]));
     }
     for (index, finding) in state.findings.iter().enumerate() {
+        let start = lines.len();
         let (marker, style) = match finding.severity {
             "error" => ("[error]", theme.error()),
             "warning" => ("[warn]", theme.warning()),
@@ -1832,8 +2179,13 @@ fn doctor_lines(language: Language, state: &DoctorState, theme: Theme) -> Vec<Li
             )]));
         }
         lines.push(Line::default());
+        ranges.push((start, lines.len() - start));
     }
-    lines
+    (lines, ranges)
+}
+
+fn doctor_lines(language: Language, state: &DoctorState, theme: Theme) -> Vec<Line<'static>> {
+    doctor_content(language, state, theme).0
 }
 
 fn render_doctor(frame: &mut Frame, area: Rect, app: &App, state: &DoctorState) {
@@ -1868,11 +2220,7 @@ fn render_doctor(frame: &mut Frame, area: Rect, app: &App, state: &DoctorState) 
 }
 
 fn render_scroll(frame: &mut Frame, area: Rect, app: &App, state: &ScrollState, wrap: bool) {
-    let lines = state
-        .lines
-        .iter()
-        .map(|value| Line::from(value.clone()))
-        .collect::<Vec<_>>();
+    let lines = help_render_lines(state);
     let paragraph = Paragraph::new(Text::from(lines))
         .block(block(&state.title, app.theme))
         .scroll((state.scroll, 0));
@@ -1884,8 +2232,7 @@ fn render_scroll(frame: &mut Frame, area: Rect, app: &App, state: &ScrollState, 
     frame.render_widget(paragraph, area);
 }
 
-fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncReportState) {
-    let language = app.lang;
+fn sync_report_title(language: Language, state: &SyncReportState) -> String {
     let heading = match &state.auto {
         Some(reason) => tr!(
             language,
@@ -1895,19 +2242,27 @@ fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncRepo
         None if state.retry => tr!(language, Key::SyncRetryTitle).to_string(),
         None => tr!(language, Key::SyncResultsTitle).to_string(),
     };
-    let title = tr!(
+    tr!(
         language,
         Key::SyncTitleRevision,
         heading,
         state.run.revision
-    );
+    )
+}
+
+fn sync_report_lines(
+    language: Language,
+    state: &SyncReportState,
+    theme: Theme,
+    root: &std::path::Path,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for result in &state.run.results {
         let (marker, style) = match result.status {
-            ShellStatus::Ok => ("[ok]", app.theme.success()),
-            ShellStatus::Failed => ("[error]", app.theme.error()),
-            ShellStatus::Stale => ("[warn]", app.theme.warning()),
-            ShellStatus::LoaderMissing | ShellStatus::Unknown => ("[warn]", app.theme.warning()),
+            ShellStatus::Ok => ("[ok]", theme.success()),
+            ShellStatus::Failed => ("[error]", theme.error()),
+            ShellStatus::Stale => ("[warn]", theme.warning()),
+            ShellStatus::LoaderMissing | ShellStatus::Unknown => ("[warn]", theme.warning()),
         };
         let status_key = match result.status {
             ShellStatus::Ok => Key::SyncStatusOk,
@@ -1928,14 +2283,14 @@ fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncRepo
             ),
         ]));
         lines.push(line(vec![
-            span(tr!(language, Key::SyncGeneratedLabel), app.theme.label()),
+            span(tr!(language, Key::SyncGeneratedLabel), theme.label()),
             span(
                 result.generated_path.display().to_string(),
                 Style::default(),
             ),
         ]));
         lines.push(line(vec![
-            span(tr!(language, Key::SyncLoaderLabel), app.theme.label()),
+            span(tr!(language, Key::SyncLoaderLabel), theme.label()),
             span(
                 if result.loader_installed {
                     tr!(language, Key::SyncLoaderInstalled).to_string()
@@ -1946,16 +2301,16 @@ fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncRepo
                     }
                     message
                 },
-                app.theme.muted(),
+                theme.muted(),
             ),
         ]));
         if let Some(error) = &result.error {
-            lines.push(line(vec![span(format!("  ! {error}"), app.theme.error())]));
+            lines.push(line(vec![span(format!("  ! {error}"), theme.error())]));
         }
         lines.push(line(vec![
-            span(tr!(language, Key::SyncReloadLabel), app.theme.label()),
+            span(tr!(language, Key::SyncReloadLabel), theme.label()),
             span(
-                text::one_line(&sync::reload_command(&app.root, &result.shell)),
+                text::one_line(&sync::reload_command(root, &result.shell)),
                 Style::default(),
             ),
         ]));
@@ -1963,8 +2318,15 @@ fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncRepo
     }
     lines.push(line(vec![span(
         tr!(language, Key::ReloadNotExecuted),
-        app.theme.warning(),
+        theme.warning(),
     )]));
+    lines
+}
+
+fn render_sync_report(frame: &mut Frame, area: Rect, app: &App, state: &SyncReportState) {
+    let language = app.lang;
+    let title = sync_report_title(language, state);
+    let lines = sync_report_lines(language, state, app.theme, &app.root);
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .block(block(&title, app.theme))
@@ -2063,31 +2425,74 @@ fn render_bulk_result(frame: &mut Frame, area: Rect, app: &App, state: &BulkResu
     );
 }
 
-fn footer_line_count(app: &App, width: usize) -> usize {
-    keybar::render_groups(app.theme, &footer_groups(app), width, 2).len()
-}
-
-fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let language = app.lang;
-    let keys = keybar::render_groups(app.theme, &footer_groups(app), area.width as usize, 2);
-    let (prefix, style) = match app.status.kind {
+fn footer_status_text(app: &App) -> String {
+    let (prefix, _) = match app.status.kind {
         StatusKind::Info => ("[info]", app.theme.muted()),
         StatusKind::Success => ("[ok]", app.theme.success()),
         StatusKind::Warning => ("[warn]", app.theme.warning()),
         StatusKind::Error => ("[error]", app.theme.error()),
     };
-    let width = area.width as usize;
     let busy = app
         .busy_label()
-        .map(|busy| format!("  |  {}", tr!(language, Key::BusyPrefix, busy)))
+        .map(|busy| format!("  |  {}", tr!(app.lang, Key::BusyPrefix, busy)))
         .unwrap_or_default();
-    let status = format!("{prefix} {}{busy}", text::one_line(&app.status.text),);
-    let mut lines = keys;
-    lines.push(line(vec![span(
-        text::truncate_display(&status, width, app.theme.ascii),
-        style,
-    )]));
-    frame.render_widget(Paragraph::new(Text::from(lines)), area);
+    format!("{prefix} {}{busy}", text::one_line(&app.status.text))
+}
+
+/// Warnings and errors may use a second line so trailing recovery guidance
+/// (`press s to retry`, …) is not silently cut off; other statuses stay on
+/// one line. The full message remains available through `!`/`m`.
+fn footer_status_rows(app: &App, width: usize) -> usize {
+    let text = footer_status_text(app);
+    let rows = wrapped_text_rows(&text, width.max(1));
+    match app.status.kind {
+        StatusKind::Warning | StatusKind::Error => rows.clamp(1, 2),
+        _ => 1,
+    }
+}
+
+fn footer_line_count(app: &App, width: usize) -> usize {
+    keybar::render_groups(app.theme, &footer_groups(app), width, 2).len()
+        + footer_status_rows(app, width)
+}
+
+fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
+    let width = area.width as usize;
+    let keys = keybar::render_groups(app.theme, &footer_groups(app), width, 2);
+    let (_, style) = match app.status.kind {
+        StatusKind::Info => ("[info]", app.theme.muted()),
+        StatusKind::Success => ("[ok]", app.theme.success()),
+        StatusKind::Warning => ("[warn]", app.theme.warning()),
+        StatusKind::Error => ("[error]", app.theme.error()),
+    };
+    let status = footer_status_text(app);
+    let status_rows = footer_status_rows(app, width) as u16;
+    let key_height = (keys.len() as u16).min(area.height.saturating_sub(status_rows));
+    if key_height > 0 {
+        let key_area = Rect::new(area.x, area.y, area.width, key_height);
+        frame.render_widget(Paragraph::new(Text::from(keys)), key_area);
+    }
+    let status_area = Rect::new(
+        area.x,
+        area.y + key_height,
+        area.width,
+        status_rows.min(area.height.saturating_sub(key_height)),
+    );
+    if status_rows > 1 {
+        frame.render_widget(
+            Paragraph::new(Text::from(vec![Line::from(Span::styled(status, style))]))
+                .wrap(Wrap { trim: false }),
+            status_area,
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(Text::from(vec![Line::from(Span::styled(
+                text::truncate_display(&status, width, app.theme.ascii),
+                style,
+            ))])),
+            status_area,
+        );
+    }
 }
 
 fn hint(language: Language, key: &str, label: Key) -> Hint {
@@ -2241,6 +2646,26 @@ fn footer_groups(app: &App) -> Vec<Group> {
                 ],
             ),
         ],
+        Screen::Browse if app.focus == Focus::Detail && (app.wide_layout || app.show_detail) => {
+            vec![
+                key_group(
+                    100,
+                    vec![
+                        hint(language, "j/k", Key::KeyScroll),
+                        hint(language, "PgUp/PgDn", Key::KeyPage),
+                        hint(language, "Home/End", Key::KeyEnds),
+                    ],
+                ),
+                key_group(95, vec![hint(language, "Esc/Tab", Key::KeyBack)]),
+                key_group(
+                    99,
+                    vec![
+                        hint(language, "?", Key::KeyHelpMore),
+                        hint(language, "q", Key::KeyQuit),
+                    ],
+                ),
+            ]
+        }
         Screen::Browse => vec![
             key_group(
                 100,
@@ -2265,12 +2690,12 @@ fn footer_groups(app: &App) -> Vec<Group> {
                 vec![
                     hint(language, "s", Key::KeySync),
                     hint(language, "p", Key::KeyPreview),
-                    hint(language, "D", Key::KeyDoctor),
                 ],
             ),
             key_group(
                 70,
                 vec![
+                    hint(language, "D", Key::KeyDoctor),
                     hint(language, "I", Key::KeyImport),
                     hint(language, "X", Key::KeyExport),
                     hint(language, "S", Key::KeySettings),
@@ -2283,7 +2708,7 @@ fn footer_groups(app: &App) -> Vec<Group> {
             key_group(
                 99,
                 vec![
-                    hint(language, "?", Key::KeyHelp),
+                    hint(language, "?", Key::KeyHelpMore),
                     hint(language, "q", Key::KeyQuit),
                 ],
             ),
@@ -2518,7 +2943,14 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &App) {
     };
     let (title, lines) = modal_lines(modal, app, area);
     let width = area.width.saturating_sub(4).clamp(20, 72).min(area.width);
-    let height = (lines.len() as u16 + 2).min(area.height);
+    // The status message view must show the full wrapped error text, so its
+    // height follows wrapped rows rather than source line count.
+    let content_rows = if matches!(modal, Modal::Message { .. }) {
+        wrapped_rows(&lines, width.saturating_sub(2).max(1) as usize)
+    } else {
+        lines.len()
+    };
+    let height = (content_rows as u16 + 2).min(area.height);
     let x = area.x + area.width.saturating_sub(width) / 2;
     let y = area.y + area.height.saturating_sub(height) / 2;
     let popup = Rect::new(x, y, width, height);
@@ -3230,6 +3662,8 @@ mod tests {
             error: None,
             busy: true,
             scroll: 0,
+            height: 0,
+            max_scroll: 0,
             lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
@@ -3245,6 +3679,8 @@ mod tests {
             error: None,
             busy: true,
             scroll: 0,
+            height: 0,
+            max_scroll: 0,
             lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
@@ -3266,6 +3702,8 @@ mod tests {
             error: None,
             busy: true,
             scroll: 0,
+            height: 0,
+            max_scroll: 0,
             lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
@@ -3307,6 +3745,8 @@ mod tests {
             error: None,
             busy: false,
             scroll: 0,
+            height: 0,
+            max_scroll: 0,
             lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
@@ -3340,6 +3780,8 @@ mod tests {
             error: None,
             busy: false,
             scroll: 0,
+            height: 0,
+            max_scroll: 0,
             lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
@@ -3362,6 +3804,8 @@ mod tests {
             error: None,
             busy: false,
             scroll: 0,
+            height: 0,
+            max_scroll: 0,
             lang: crate::i18n::Language::En,
         });
         let rendered = render_string(&mut app, 100, 30);
@@ -4772,8 +5216,11 @@ mod tests {
         assert_eq!(keys(&groups[0]), vec!["Up/Down", "Enter", "/"]);
         assert_eq!(keys(&groups[1]), vec!["n", "e", "r", "Space", "d"]);
         assert!(groups[1].hints.last().unwrap().destructive);
-        assert_eq!(keys(&groups[2]), vec!["s", "p", "D"]);
-        assert_eq!(keys(&groups[3]), vec!["I", "X", "S", "U", "L", "R", "v"]);
+        assert_eq!(keys(&groups[2]), vec!["s", "p"]);
+        assert_eq!(
+            keys(&groups[3]),
+            vec!["D", "I", "X", "S", "U", "L", "R", "v"]
+        );
         assert_eq!(keys(&groups[4]), vec!["?", "q"]);
 
         // 120 columns keeps every group; labels use `·` inside a group and
@@ -4814,8 +5261,9 @@ mod tests {
         }
 
         // 80 columns drops the low-priority config group whole (including the
-        // language hint), keeps the essential sync/view group, and never
-        // truncates a token.
+        // language hint), keeps the essential sync/view group and the
+        // `? help / more` cue so every hidden action stays discoverable, and
+        // never truncates a token.
         let narrow = keybar::render_groups(Theme::mono(), &groups, 80, 2);
         assert!(narrow.len() <= 2, "{:?}", keybar::plain_text(&narrow));
         let narrow_text = keybar::plain_text(&narrow).join("\n");
@@ -4830,8 +5278,7 @@ mod tests {
             "d delete (!)",
             "s sync",
             "p preview",
-            "D doctor",
-            "? help",
+            "? help / more",
             "q quit",
         ] {
             assert!(
@@ -4840,6 +5287,7 @@ mod tests {
             );
         }
         for token in [
+            "D doctor",
             "I import",
             "X export",
             "S settings",
@@ -4851,6 +5299,16 @@ mod tests {
                 !narrow_text.contains(token),
                 "config group must be dropped whole, found {token}: {narrow_text}"
             );
+        }
+        // Every action dropped from the 80-column bar is still listed in Help.
+        let help = crate::app::help_lines().join("\n");
+        for token in [
+            "I: type a path",
+            "X: type a path",
+            "S: Tab field",
+            "Doctor:",
+        ] {
+            assert!(help.contains(token), "help lost {token}: {help}");
         }
         assert!(!narrow_text.contains('…') && !narrow_text.contains("..."));
         for line in keybar::plain_text(&narrow) {
@@ -4874,7 +5332,10 @@ mod tests {
         seed(&zh_app, "gs", "tool");
         zh_app.reload();
         let zh_groups = footer_groups(&zh_app);
-        assert_eq!(keys(&zh_groups[3]), vec!["I", "X", "S", "U", "L", "R", "v"]);
+        assert_eq!(
+            keys(&zh_groups[3]),
+            vec!["D", "I", "X", "S", "U", "L", "R", "v"]
+        );
         assert_eq!(keys(&zh_groups[4]), vec!["?", "q"]);
         let zh_narrow = keybar::render_groups(Theme::mono(), &zh_groups, 80, 2);
         assert!(zh_narrow.len() <= 2, "{:?}", keybar::plain_text(&zh_narrow));
@@ -4890,8 +5351,7 @@ mod tests {
             "d 删除 (!)",
             "s 同步",
             "p 预览",
-            "D 诊断",
-            "? 帮助",
+            "? 帮助 / 更多",
             "q 退出",
         ] {
             assert!(
@@ -4899,7 +5359,7 @@ mod tests {
                 "essential zh token {token} must stay visible at 80x24: {zh_text}"
             );
         }
-        for token in ["I 导入", "X 导出", "S 设置", "L 语言", "R 刷新"] {
+        for token in ["D 诊断", "I 导入", "X 导出", "S 设置", "L 语言", "R 刷新"] {
             assert!(
                 !zh_text.contains(token),
                 "zh config group must be dropped whole, found {token}: {zh_text}"
@@ -5197,6 +5657,8 @@ mod tests {
             error: None,
             busy: false,
             scroll: 0,
+            height: 0,
+            max_scroll: 0,
             lang: crate::i18n::Language::Zh,
         });
         let report = render_string(&mut app, 120, 40);
@@ -6627,5 +7089,1179 @@ mod tests {
         }
         drop(zh_app);
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn narrow_tab_opens_detail_focus_and_keys_return_to_list() {
+        let (root, mut app) = test_app("a1-narrow-tab");
+        for name in ["a01", "a02", "a03"] {
+            seed(&app, name, "tool");
+        }
+        app.reload();
+        let list = render_string(&mut app, 80, 24);
+        assert!(list.contains("Aliases (3)"), "{list}");
+        assert_eq!(app.focus, Focus::List);
+        assert!(!app.show_detail);
+
+        // Tab on the narrow list opens and focuses the detail view instead of
+        // moving focus to a hidden pane.
+        press(&mut app, crossterm::event::KeyCode::Tab);
+        assert!(app.show_detail);
+        assert_eq!(app.focus, Focus::Detail);
+        let detail = render_string(&mut app, 80, 24);
+        assert!(detail.contains("Executable:"), "{detail}");
+        assert!(detail.contains("focus: detail"), "{detail}");
+        // j/k now scroll the visible detail; the list selection stays put.
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.detail_scroll, 1);
+
+        // Tab returns to the list (detail closes), so j moves the selection.
+        press(&mut app, crossterm::event::KeyCode::Tab);
+        assert!(!app.show_detail);
+        assert_eq!(app.focus, Focus::List);
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        assert_eq!(app.selected, 1);
+        let list_again = render_string(&mut app, 80, 24);
+        assert!(list_again.contains("2/3"), "{list_again}");
+
+        // Enter opens detail, Esc returns and clears applied filters.
+        press(&mut app, crossterm::event::KeyCode::Char('/'));
+        type_text(&mut app, "a0");
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        press(&mut app, crossterm::event::KeyCode::Tab);
+        assert!(app.show_detail);
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert!(!app.show_detail);
+        assert_eq!(app.focus, Focus::List);
+        assert!(app.filter.input.is_empty());
+
+        // BackTab on the narrow list also opens detail.
+        press(&mut app, crossterm::event::KeyCode::BackTab);
+        assert!(app.show_detail);
+        assert_eq!(app.focus, Focus::Detail);
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resize_between_wide_and_narrow_reconciles_detail_focus() {
+        let (root, mut app) = test_app("a1-resize");
+        for name in ["a01", "a02", "a03"] {
+            seed(&app, name, "tool");
+        }
+        app.reload();
+        let _ = render_string(&mut app, 120, 40);
+        assert!(app.wide_layout);
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        assert_eq!(app.focus, Focus::Detail);
+        assert!(!app.show_detail);
+
+        // Wide -> narrow: the detail pane is no longer visible, so focus is
+        // reconciled back to the list and j moves the selection again.
+        let narrow = render_string(&mut app, 80, 24);
+        assert!(!app.wide_layout);
+        assert_eq!(app.focus, Focus::List);
+        assert!(!app.show_detail);
+        assert!(narrow.contains("Aliases (3)"), "{narrow}");
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        assert_eq!(app.selected, 1);
+
+        // Narrow detail survives a trip through wide and back.
+        press(&mut app, crossterm::event::KeyCode::Tab);
+        assert!(app.show_detail && app.focus == Focus::Detail);
+        let _ = render_string(&mut app, 120, 40);
+        assert!(app.wide_layout);
+        let _ = render_string(&mut app, 80, 24);
+        assert!(!app.wide_layout);
+        assert!(app.show_detail);
+        assert_eq!(app.focus, Focus::Detail);
+
+        // Wide focus switch with Tab, Esc back, then narrow shows the list.
+        press(&mut app, crossterm::event::KeyCode::Tab);
+        let wide = render_string(&mut app, 120, 40);
+        assert_eq!(app.focus, Focus::List);
+        assert!(wide.contains("focus: list"), "{wide}");
+        press(&mut app, crossterm::event::KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Detail);
+        let _ = render_string(&mut app, 120, 40);
+        assert_eq!(app.focus, Focus::Detail);
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert_eq!(app.focus, Focus::List);
+        let narrow_after = render_string(&mut app, 80, 24);
+        assert!(!app.show_detail);
+        assert_eq!(app.focus, Focus::List);
+        assert!(narrow_after.contains("Aliases (3)"), "{narrow_after}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn help_wraps_and_scroll_bounds_are_reachable_at_80x24_en_and_zh() {
+        let (root, mut app) = test_app("a2-help-en");
+        seed(&app, "gs", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('?'));
+        let first = render_string(&mut app, 80, 24);
+        assert!(first.contains("Alias Manager TUI"), "{first}");
+        let metrics = app.help_metrics;
+        assert!(metrics.max_scroll > 10, "{metrics:?}");
+        assert_eq!(metrics.height, 18);
+        // PageDown steps by the real viewport height.
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        let scroll = match &app.screen {
+            Screen::Help(state) => state.scroll,
+            _ => panic!("help"),
+        };
+        assert_eq!(scroll, metrics.height as u16);
+        press(&mut app, crossterm::event::KeyCode::Home);
+        let mut collected = String::new();
+        let mut guard = 0;
+        loop {
+            let frame = render_string(&mut app, 80, 24);
+            collected.push_str(&frame);
+            let scroll = match &app.screen {
+                Screen::Help(state) => state.scroll,
+                _ => panic!("help"),
+            };
+            if scroll >= metrics.max_scroll {
+                break;
+            }
+            press(&mut app, crossterm::event::KeyCode::PageDown);
+            guard += 1;
+            assert!(guard < 40, "PageDown never reached the end");
+        }
+        press(&mut app, crossterm::event::KeyCode::End);
+        let end = render_string(&mut app, 80, 24);
+        let end_scroll = match &app.screen {
+            Screen::Help(state) => state.scroll,
+            _ => panic!("help"),
+        };
+        assert_eq!(end_scroll, metrics.max_scroll);
+        // j at the end clamps instead of scrolling into blank space.
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        assert_eq!(
+            match &app.screen {
+                Screen::Help(state) => state.scroll,
+                _ => panic!("help"),
+            },
+            metrics.max_scroll
+        );
+        let all = normalized_screen(&format!("{collected}\n{end}"));
+        for needle in [
+            "source/Invoke-Expression",
+            "resize to continue",
+            "are never deleted",
+        ] {
+            assert!(all.contains(needle), "missing `{needle}` in help:\n{all}");
+        }
+        // End shows the final help section, never an empty body.
+        assert!(
+            end.contains("UNINSTALL") || end.contains("are never deleted"),
+            "{end}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (zh_root, mut zh_app) = test_app_zh("a2-help-zh");
+        seed(&zh_app, "gs", "tool");
+        zh_app.reload();
+        press(&mut zh_app, crossterm::event::KeyCode::Char('?'));
+        let zh_metrics = zh_app.help_metrics;
+        if zh_metrics.max_scroll == 0 {
+            let _ = render_string(&mut zh_app, 80, 24);
+        }
+        let zh_metrics = zh_app.help_metrics;
+        assert!(zh_metrics.max_scroll > 5, "{zh_metrics:?}");
+        let mut zh_collected = String::new();
+        let mut guard = 0;
+        loop {
+            let frame = render_string(&mut zh_app, 80, 24);
+            zh_collected.push_str(&frame);
+            let scroll = match &zh_app.screen {
+                Screen::Help(state) => state.scroll,
+                _ => panic!("help zh"),
+            };
+            if scroll >= zh_metrics.max_scroll {
+                break;
+            }
+            press(&mut zh_app, crossterm::event::KeyCode::PageDown);
+            guard += 1;
+            assert!(guard < 40, "zh PageDown never reached the end");
+        }
+        press(&mut zh_app, crossterm::event::KeyCode::End);
+        let zh_end = render_string(&mut zh_app, 80, 24);
+        let zh_norm = normalized_screen(&format!("{zh_collected}\n{zh_end}"));
+        for needle in [
+            "从不运行 source/Invoke-Expression",
+            "调整大小后继续",
+            "绝不会删除",
+        ] {
+            assert!(
+                zh_norm.contains(needle),
+                "zh missing `{needle}`:\n{zh_norm}"
+            );
+        }
+        assert!(
+            zh_end.contains("卸载") || zh_end.contains("说明") || zh_end.contains("状态层"),
+            "{zh_end}"
+        );
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn sync_report_and_bulk_result_scroll_clamp_to_real_wrapped_rows() {
+        let (root, mut app) = test_app("a2-sync-bulk-scroll");
+        let long = "very-long-generated-path-".repeat(8);
+        let results = (0..6)
+            .map(|index| aliasmgr_core::sync::ShellSyncOutcome {
+                shell: ShellKind::Bash,
+                status: ShellStatus::Failed,
+                error: Some(format!("failure {index} {}", "details ".repeat(8))),
+                error_code: None,
+                generated_path: root.join(format!("generated/{long}{index}.sh")),
+                loader_installed: false,
+                loader_error_code: Some("loader_missing".into()),
+            })
+            .collect();
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 7,
+                results,
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        let _ = render_string(&mut app, 80, 24);
+        let metrics = app.sync_metrics;
+        assert!(metrics.max_scroll > 8, "{metrics:?}");
+        assert!(
+            metrics.rows > 6 * 5 + 1,
+            "wrapped rows must be counted, not results*4+6: {metrics:?}"
+        );
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        let scroll = match &app.screen {
+            Screen::SyncReport(state) => state.scroll,
+            _ => panic!("sync report"),
+        };
+        assert_eq!(scroll, metrics.height as u16);
+        press(&mut app, crossterm::event::KeyCode::Home);
+        press(&mut app, crossterm::event::KeyCode::End);
+        let end = render_string(&mut app, 80, 24);
+        let scroll = match &app.screen {
+            Screen::SyncReport(state) => state.scroll,
+            _ => panic!("sync report"),
+        };
+        assert_eq!(scroll, metrics.max_scroll);
+        assert!(
+            normalized_screen(&end).contains("NOT executed automatically"),
+            "{end}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        assert_eq!(
+            match &app.screen {
+                Screen::SyncReport(state) => state.scroll,
+                _ => panic!("sync report"),
+            },
+            metrics.max_scroll
+        );
+
+        let results = (0..30)
+            .map(|index| aliasmgr_core::bulk::BulkItemResult {
+                id: uuid::Uuid::new_v4(),
+                name: format!("alias-{index}-{}", "longname".repeat(10)),
+                outcome: if index == 29 {
+                    aliasmgr_core::bulk::BulkOutcome::Error("late failure".into())
+                } else if index % 3 == 0 {
+                    aliasmgr_core::bulk::BulkOutcome::Updated
+                } else {
+                    aliasmgr_core::bulk::BulkOutcome::Conflict("revision moved".into())
+                },
+                shells: vec![ShellKind::Bash],
+            })
+            .collect();
+        app.screen = Screen::BulkResult(BulkResultState {
+            operation: crate::app::BulkOperation::Enable,
+            results,
+            sync: "auto-sync is off; press s to sync".into(),
+            scroll: 0,
+        });
+        let _ = render_string(&mut app, 80, 24);
+        let bulk = app.bulk_metrics;
+        assert!(bulk.max_scroll > 5, "{bulk:?}");
+        assert!(
+            bulk.rows > 30,
+            "wrapped long names must be counted: {bulk:?}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Home);
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        assert_eq!(
+            match &app.screen {
+                Screen::BulkResult(state) => state.scroll,
+                _ => panic!("bulk"),
+            },
+            bulk.height as u16
+        );
+        press(&mut app, crossterm::event::KeyCode::End);
+        let end = render_string(&mut app, 80, 24);
+        assert!(normalized_screen(&end).contains("late failure"), "{end}");
+        assert_eq!(
+            match &app.screen {
+                Screen::BulkResult(state) => state.scroll,
+                _ => panic!("bulk"),
+            },
+            bulk.max_scroll
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detail_scroll_is_bounded_with_row_indicator_and_home_end() {
+        let (root, mut app) = test_app("a6-detail-scroll");
+        let alias = AliasRecord {
+            name: "longdetail".into(),
+            executable: "tool".into(),
+            description: "desc".into(),
+            fixed_args: (0..20)
+                .map(|index| format!("arg-{index}-{}", "value".repeat(6)))
+                .collect(),
+            shells: vec![ShellKind::Bash],
+            tags: vec!["git".into()],
+            ..Default::default()
+        };
+        AliasService::new(&app.database).create(alias).unwrap();
+        app.reload();
+        let _ = render_string(&mut app, 80, 24);
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        let first = render_string(&mut app, 80, 24);
+        let metrics = app.detail_metrics;
+        assert!(metrics.max_scroll > 10, "{metrics:?}");
+        assert_eq!(metrics.height, 17);
+        assert!(first.contains("rows 1-17/"), "{first}");
+
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        assert_eq!(app.detail_scroll, metrics.height as u16);
+        press(&mut app, crossterm::event::KeyCode::End);
+        assert_eq!(app.detail_scroll, metrics.max_scroll);
+        let end = render_string(&mut app, 80, 24);
+        let expected_range = format!(
+            "rows {}-{}/{}",
+            metrics.max_scroll as usize + 1,
+            metrics.rows,
+            metrics.rows
+        );
+        assert!(end.contains(&expected_range), "{expected_range}: {end}");
+        let end_text = normalized_screen(&end);
+        assert!(end_text.contains("Updated:"), "{end}");
+        assert!(
+            end_text.contains("Saving writes the database only"),
+            "{end}"
+        );
+        // j at the bottom clamps instead of scrolling to blank space.
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        assert_eq!(app.detail_scroll, metrics.max_scroll);
+        press(&mut app, crossterm::event::KeyCode::Home);
+        assert_eq!(app.detail_scroll, 0);
+        let top = render_string(&mut app, 80, 24);
+        assert!(top.contains("Target type:"), "{top}");
+        assert!(top.contains("rows 1-17/"), "{top}");
+
+        // Wide layout detail focus clamps the same way with its own height.
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        let _ = render_string(&mut app, 120, 40);
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        assert_eq!(app.focus, Focus::Detail);
+        let _ = render_string(&mut app, 120, 40);
+        let wide = app.detail_metrics;
+        assert!(wide.max_scroll > 0, "{wide:?}");
+        press(&mut app, crossterm::event::KeyCode::End);
+        assert_eq!(app.detail_scroll, wide.max_scroll);
+        let wide_end = render_string(&mut app, 120, 40);
+        assert!(
+            normalized_screen(&wide_end).contains("Updated:"),
+            "{wide_end}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn doctor_selection_tracks_wrapped_finding_blocks_at_80x24() {
+        let (root, mut app) = test_app("a6-doctor-select");
+        let findings = (0..12)
+            .map(|index| DoctorFinding {
+                shell: Some(ShellKind::Bash),
+                severity: "warning",
+                code: "custom_test_code",
+                message: format!("finding {index}"),
+                action: None,
+                detail: Some(format!("detail {index} {}", "wrapped ".repeat(14))),
+            })
+            .collect();
+        app.screen = Screen::Doctor(DoctorState {
+            findings,
+            selected: 0,
+            scroll: 0,
+            busy: false,
+            error: None,
+        });
+        let _ = render_string(&mut app, 80, 24);
+        let metrics = app.doctor_metrics();
+        let doctor = |app: &App| -> (usize, usize) {
+            match &app.screen {
+                Screen::Doctor(state) => (state.selected, state.scroll as usize),
+                _ => panic!("doctor"),
+            }
+        };
+        assert_eq!(app.doctor_finding_rows.len(), 12);
+        assert!(
+            app.doctor_finding_rows
+                .iter()
+                .any(|(_, height)| *height > 3),
+            "multi-line finding heights: {:?}",
+            app.doctor_finding_rows
+        );
+        for _ in 0..5 {
+            press(&mut app, crossterm::event::KeyCode::Char('j'));
+            let _ = render_string(&mut app, 80, 24);
+        }
+        let (selected, scroll) = doctor(&app);
+        assert_eq!(selected, 5);
+        let (start, height) = app.doctor_finding_rows[5];
+        assert!(
+            start >= scroll && start + height <= scroll + metrics.height,
+            "finding 5 block {start}+{height} off-screen at scroll {scroll} height {}",
+            metrics.height
+        );
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("sel 6/12"), "{rendered}");
+        assert!(
+            normalized_screen(&rendered).contains("finding 5"),
+            "{rendered}"
+        );
+
+        press(&mut app, crossterm::event::KeyCode::End);
+        let end = render_string(&mut app, 80, 24);
+        let (selected, scroll) = doctor(&app);
+        assert_eq!(selected, 11);
+        let (start, height) = app.doctor_finding_rows[11];
+        assert!(
+            start >= scroll && start + height <= scroll + metrics.height,
+            "last finding off-screen at scroll {scroll}"
+        );
+        assert_eq!(scroll as u16, app.doctor_max_scroll);
+        assert!(normalized_screen(&end).contains("finding 11"), "{end}");
+
+        press(&mut app, crossterm::event::KeyCode::Home);
+        let home = render_string(&mut app, 80, 24);
+        let (selected, scroll) = doctor(&app);
+        assert_eq!(selected, 0);
+        assert_eq!(scroll, 0);
+        assert!(normalized_screen(&home).contains("finding 0"), "{home}");
+
+        // PageDown keeps the selected finding inside the viewport.
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        let _ = render_string(&mut app, 80, 24);
+        let (selected, scroll) = doctor(&app);
+        let (start, height) = app.doctor_finding_rows[selected];
+        assert!(
+            start >= scroll && start + height <= scroll + metrics.height,
+            "selection {selected} block {start}+{height} off-screen after PageDown at {scroll}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn import_and_export_scroll_bounds_use_wrapped_rows() {
+        let (root, mut app) = test_app("a6-transfer-scroll");
+        app.screen = Screen::Import(crate::import_export::ImportState {
+            path_input: crate::input::TextInput::new("in.json"),
+            path: Some(PathBuf::from("in.json")),
+            strategy: aliasmgr_core::transfer::ConflictStrategy::Ask,
+            phase: crate::import_export::ImportPhase::Result,
+            report: Some(data::ImportReportSummary {
+                imported: (0..20).map(|index| format!("imported-{index}")).collect(),
+                skipped: vec!["skipped-one".into()],
+                unsupported: vec![],
+                warnings: (0..25)
+                    .map(|index| format!("warning {index} {}", "detail ".repeat(8)))
+                    .collect(),
+                strategy: aliasmgr_core::transfer::ConflictStrategy::Ask,
+                path: PathBuf::from("in.json"),
+                format: "JSON",
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            }),
+            error: None,
+            busy: false,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: crate::i18n::Language::En,
+        });
+        let _ = render_string(&mut app, 80, 24);
+        let metrics = app.import_metrics;
+        assert!(metrics.max_scroll > 0, "{metrics:?}");
+        press(&mut app, crossterm::event::KeyCode::End);
+        let scroll = match &app.screen {
+            Screen::Import(state) => state.scroll,
+            _ => panic!("import"),
+        };
+        assert_eq!(scroll, metrics.max_scroll);
+        let end = render_string(&mut app, 80, 24);
+        assert!(
+            normalized_screen(&end).contains("Import committed in one transaction"),
+            "{end}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        assert_eq!(
+            match &app.screen {
+                Screen::Import(state) => state.scroll,
+                _ => panic!("import"),
+            },
+            metrics.max_scroll
+        );
+        press(&mut app, crossterm::event::KeyCode::Home);
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        assert_eq!(
+            match &app.screen {
+                Screen::Import(state) => state.scroll,
+                _ => panic!("import"),
+            },
+            metrics.height as u16
+        );
+
+        let long_path = root.join(format!("{}.json", "long-export-directory-".repeat(25)));
+        app.screen = Screen::Export(crate::import_export::ExportState {
+            path_input: crate::input::TextInput::new(""),
+            path: Some(long_path.clone()),
+            phase: crate::import_export::ExportPhase::Result,
+            summary: Some(data::ExportSummary {
+                count: 12,
+                path: long_path,
+                format: "JSON",
+            }),
+            error: None,
+            busy: false,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: crate::i18n::Language::En,
+        });
+        let _ = render_string(&mut app, 80, 24);
+        let metrics = app.export_metrics;
+        assert!(metrics.max_scroll > 0, "{metrics:?}");
+        press(&mut app, crossterm::event::KeyCode::End);
+        let scroll = match &app.screen {
+            Screen::Export(state) => state.scroll,
+            _ => panic!("export"),
+        };
+        assert_eq!(scroll, metrics.max_scroll);
+        let end = render_string(&mut app, 80, 24);
+        assert!(
+            normalized_screen(&end).contains("Esc returns to the alias list"),
+            "{end}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        assert_eq!(
+            match &app.screen {
+                Screen::Export(state) => state.scroll,
+                _ => panic!("export"),
+            },
+            metrics.max_scroll
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_scrolls_at_80x24_keeping_selected_field_and_effects_reachable() {
+        let (root, mut app) = test_app("a3-settings-scroll");
+        press(&mut app, crossterm::event::KeyCode::Char('S'));
+        if let Screen::Settings(state) = &mut app.screen {
+            state.config_dir = root.join("very-long-config-root-".repeat(8));
+        }
+        let initial = render_string(&mut app, 80, 24);
+        assert!(
+            normalized_screen(&initial).contains("> runtime.default_shell"),
+            "{initial}"
+        );
+        assert_eq!(
+            match &app.screen {
+                Screen::Settings(state) => state.scroll,
+                _ => panic!("settings"),
+            },
+            0
+        );
+
+        // End selects the last field and scrolls to the Effects block while
+        // keeping that selected field inside the viewport.
+        press(&mut app, crossterm::event::KeyCode::End);
+        let bottom = render_string(&mut app, 80, 24);
+        let bottom_norm = normalized_screen(&bottom);
+        assert!(bottom_norm.contains("Effects"), "{bottom}");
+        assert!(bottom_norm.contains("Shell integration panel"), "{bottom}");
+        assert!(
+            bottom_norm.contains("> shells.enabled"),
+            "selected last field must stay visible at End: {bottom}"
+        );
+        let (selected, scroll) = match &app.screen {
+            Screen::Settings(state) => (state.field, state.scroll),
+            _ => panic!("settings"),
+        };
+        assert_eq!(selected, SettingsField::ShellIntegration);
+        assert!(scroll > 0);
+
+        press(&mut app, crossterm::event::KeyCode::Home);
+        let top = render_string(&mut app, 80, 24);
+        let top_norm = normalized_screen(&top);
+        assert!(top_norm.contains("Config dir:"), "{top}");
+        assert!(top_norm.contains("> runtime.default_shell"), "{top}");
+        assert_eq!(
+            match &app.screen {
+                Screen::Settings(state) => state.scroll,
+                _ => panic!("settings"),
+            },
+            0
+        );
+
+        // Up/Down navigate fields and the viewport follows the selection.
+        press(&mut app, crossterm::event::KeyCode::Down);
+        assert!(matches!(
+            &app.screen,
+            Screen::Settings(state) if state.field == SettingsField::Language
+        ));
+        press(&mut app, crossterm::event::KeyCode::Up);
+        press(&mut app, crossterm::event::KeyCode::Up);
+        assert!(matches!(
+            &app.screen,
+            Screen::Settings(state) if state.field == SettingsField::ShellIntegration
+        ));
+        let last = render_string(&mut app, 80, 24);
+        assert!(
+            normalized_screen(&last).contains("> shells.enabled"),
+            "{last}"
+        );
+
+        // A save failure inserts an error above the fields; the selected last
+        // field must stay inside the viewport and the error stays reachable.
+        if let Screen::Settings(state) = &mut app.screen {
+            state.draft.rc_keep = "abc".into();
+        }
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('s'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
+        assert!(
+            matches!(&app.screen, Screen::Settings(state) if state.error.is_some()),
+            "save must fail with a field error"
+        );
+        let with_error = render_string(&mut app, 80, 24);
+        let with_error_norm = normalized_screen(&with_error);
+        assert!(
+            with_error_norm.contains("> shells.enabled"),
+            "selected field must stay visible with an error: {with_error}"
+        );
+        let (selected, scroll, height) = match &app.screen {
+            Screen::Settings(state) => (state.field, state.scroll as usize, state.height),
+            _ => panic!("settings"),
+        };
+        assert_eq!(selected, SettingsField::ShellIntegration);
+        let (start, end) = match &app.screen {
+            Screen::Settings(state) => state.field_rows[state.selected_index()],
+            _ => panic!("settings"),
+        };
+        assert!(
+            start < scroll + height && end > scroll,
+            "selected field rows {start}..{end} outside {scroll}..{}",
+            scroll + height
+        );
+        press(&mut app, crossterm::event::KeyCode::Home);
+        let error_top = render_string(&mut app, 80, 24);
+        let error_top_norm = normalized_screen(&error_top);
+        assert!(error_top_norm.contains("backups.rc_keep"), "{error_top}");
+        assert!(
+            error_top_norm.contains("non-negative integer"),
+            "{error_top}"
+        );
+
+        // PageDown moves the viewport down by a page, reveals Effects and
+        // keeps the selection on a visible field.
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        let paged = render_string(&mut app, 80, 24);
+        assert!(normalized_screen(&paged).contains("Effects"), "{paged}");
+        let (selected, scroll, height) = match &app.screen {
+            Screen::Settings(state) => (state.field, state.scroll as usize, state.height),
+            _ => panic!("settings"),
+        };
+        let (start, end) = match &app.screen {
+            Screen::Settings(state) => state.field_rows[state.selected_index()],
+            _ => panic!("settings"),
+        };
+        assert!(
+            start < scroll + height && end > scroll,
+            "selected {selected:?} rows {start}..{end} outside {scroll}..{}",
+            scroll + height
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (zh_root, mut zh_app) = test_app_zh("a3-settings-scroll-zh");
+        press(&mut zh_app, crossterm::event::KeyCode::Char('S'));
+        let zh_top = render_string(&mut zh_app, 80, 24);
+        assert!(
+            normalized_screen(&zh_top).contains("> runtime.default_shell"),
+            "{zh_top}"
+        );
+        press(&mut zh_app, crossterm::event::KeyCode::End);
+        let zh_bottom = render_string(&mut zh_app, 80, 24);
+        let zh_bottom_norm = normalized_screen(&zh_bottom);
+        assert!(zh_bottom_norm.contains("作用"), "{zh_bottom}");
+        assert!(
+            zh_bottom_norm.contains("runtime.language 是共享语言模式"),
+            "{zh_bottom}"
+        );
+        assert!(zh_bottom_norm.contains("> shells.enabled"), "{zh_bottom}");
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn editor_narrow_shows_live_validation_semantics_conflict_and_side_scroll() {
+        let (root, mut app) = test_app("a4-editor-narrow");
+        let _alias = seed(&app, "gs", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        let ok = render_string(&mut app, 80, 24);
+        assert!(ok.contains("Draft checks"), "{ok}");
+        assert!(
+            ok.contains("[ok] core validate_alias accepts this draft"),
+            "{ok}"
+        );
+        assert!(
+            normalized_screen(&ok).contains("runs `executable` directly"),
+            "target semantics must stay visible at 80x24: {ok}"
+        );
+
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.name = "bad name".into();
+            editor.input = crate::input::TextInput::new("bad name");
+            editor.conflict_revision = Some(9);
+        }
+        let invalid = render_string(&mut app, 80, 24);
+        assert!(invalid.contains("Draft checks"), "{invalid}");
+        assert!(
+            normalized_screen(&invalid).contains("! Name:"),
+            "live validation error must be visible at 80x24: {invalid}"
+        );
+        assert!(
+            !normalized_screen(&invalid).contains("[ok] core validate_alias accepts"),
+            "{invalid}"
+        );
+        assert!(
+            normalized_screen(&invalid).contains("conflict: stored revision is now 9"),
+            "conflict notice must be visible at 80x24: {invalid}"
+        );
+
+        // PageDown scrolls the Draft checks pane to the argv preview and notes.
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        let scrolled = render_string(&mut app, 80, 24);
+        let side_scroll = match &app.screen {
+            Screen::Editor(editor) => editor.side_scroll,
+            _ => panic!("editor"),
+        };
+        assert!(side_scroll > 0);
+        let scrolled_text = normalized_screen(&scrolled);
+        assert!(
+            scrolled_text.contains("argv preview") || scrolled_text.contains("Ctrl+S writes"),
+            "side pane scroll must reveal lower content: {scrolled}"
+        );
+        // Esc still returns to the editor's dirty-discard confirmation.
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert!(matches!(app.modal, Some(Modal::ConfirmDiscard)));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (zh_root, mut zh_app) = test_app_zh("a4-editor-narrow-zh");
+        let _ = seed_tagged(&zh_app, "gs", &[]);
+        zh_app.reload();
+        press(&mut zh_app, crossterm::event::KeyCode::Char('e'));
+        let zh = render_string(&mut zh_app, 80, 24);
+        assert!(zh.contains("草稿检查"), "{zh}");
+        assert!(zh.contains("[ok] 核心 validate_alias 已接受此草稿"), "{zh}");
+        assert!(
+            normalized_screen(&zh).contains("目标类型语义"),
+            "zh target semantics must stay visible: {zh}"
+        );
+        assert!(
+            normalized_screen(&zh).contains("直接运行 `executable`"),
+            "{zh}"
+        );
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn header_prioritizes_search_cursor_sync_selection_busy_and_external_at_80() {
+        let (root, mut app) = test_app("a5-header");
+        seed(&app, "alpha", "tool");
+        seed(&app, "beta", "tool");
+        aliasmgr_core::sync::sync_config_dir(&root).unwrap();
+        app.reload();
+        let plain = render_string(&mut app, 80, 24);
+        assert!(plain.contains("focus: list"), "{plain}");
+        assert!(plain.contains("sync: up to date"), "{plain}");
+
+        // Active search: query + cursor and sync stay visible; low-priority
+        // trailing segments are dropped with an ellipsis instead of clipped.
+        press(&mut app, crossterm::event::KeyCode::Char('/'));
+        type_text(&mut app, "needle-query");
+        let search = render_string(&mut app, 80, 24);
+        assert!(search.contains("search: needle-query_"), "{search}");
+        assert!(search.contains("sync: up to date"), "{search}");
+        let header_line = search.lines().nth(1).unwrap_or("");
+        assert!(text::display_width(header_line) <= 80, "{header_line}");
+        assert!(
+            header_line.contains('…'),
+            "dropped fields need a cue: {header_line}"
+        );
+
+        // A long query keeps its tail and cursor visible next to sync.
+        for character in "abcdefghijklmnopqrstuvwxyz0123456789".repeat(3).chars() {
+            press(&mut app, crossterm::event::KeyCode::Char(character));
+        }
+        type_text(&mut app, "TAIL");
+        let long = render_string(&mut app, 80, 24);
+        assert!(normalized_screen(&long).contains("TAIL_"), "{long}");
+        assert!(
+            long.contains("sync: up to date") || long.contains("sync: needed"),
+            "{long}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Selection mode keeps `selected: N` and sync on the line.
+        press(&mut app, crossterm::event::KeyCode::Char('v'));
+        press(&mut app, crossterm::event::KeyCode::Char(' '));
+        press(&mut app, crossterm::event::KeyCode::Char('j'));
+        press(&mut app, crossterm::event::KeyCode::Char(' '));
+        let selection = render_string(&mut app, 80, 24);
+        assert!(selection.contains("selected: 2"), "{selection}");
+        assert!(selection.contains("sync: up to date"), "{selection}");
+
+        // Busy and external-pending indicators remain visible alongside them.
+        app.jobs.mark_running_for_test(crate::data::JobKind::Doctor);
+        app.external_pending = true;
+        let status = render_string(&mut app, 80, 24);
+        let line = status.lines().nth(1).unwrap_or("");
+        assert!(text::display_width(line) <= 80, "{line}");
+        assert!(
+            status.contains("busy: running doctor") || status.contains("external change seen"),
+            "{status}"
+        );
+        assert!(status.contains("selected: 2"), "{status}");
+        assert!(
+            status
+                .lines()
+                .nth(1)
+                .unwrap_or("")
+                .contains("sync: up to date"),
+            "{status}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (zh_root, mut zh_app) = test_app_zh("a5-header-zh");
+        seed(&zh_app, "alpha", "tool");
+        zh_app.reload();
+        press(&mut zh_app, crossterm::event::KeyCode::Char('/'));
+        type_text(&mut zh_app, "查询");
+        let zh = render_string(&mut zh_app, 80, 24);
+        assert!(zh.contains("搜索：查询_"), "{zh}");
+        assert!(zh.contains("同步："), "{zh}");
+        let zh_line = zh.lines().nth(1).unwrap_or("");
+        assert!(text::display_width(zh_line) <= 80, "{zh_line}");
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn detail_focus_footer_shows_detail_keys_and_help_cue_at_80() {
+        let (root, mut app) = test_app("a8-detail-footer");
+        seed(&app, "alpha", "tool");
+        seed(&app, "beta", "tool");
+        app.reload();
+        let list = render_string(&mut app, 80, 24);
+        assert!(list.contains("Up/Down move"), "{list}");
+        assert!(list.contains("? help / more"), "{list}");
+        assert!(list.contains("d delete (!)"), "{list}");
+
+        press(&mut app, crossterm::event::KeyCode::Tab);
+        let detail = render_string(&mut app, 80, 24);
+        assert!(detail.contains("j/k scroll"), "{detail}");
+        assert!(detail.contains("PgUp/PgDn page"), "{detail}");
+        assert!(detail.contains("Home/End ends"), "{detail}");
+        assert!(detail.contains("Esc/Tab back"), "{detail}");
+        assert!(detail.contains("? help / more"), "{detail}");
+        assert!(detail.contains("q quit"), "{detail}");
+        assert!(!detail.contains("Up/Down move"), "{detail}");
+        assert!(!detail.contains("n new"), "{detail}");
+
+        press(&mut app, crossterm::event::KeyCode::Tab);
+        let back = render_string(&mut app, 80, 24);
+        assert!(back.contains("Up/Down move"), "{back}");
+        assert!(!back.contains("j/k scroll"), "{back}");
+
+        // Wide two-pane layout: list focus shows list keys, Enter switches to
+        // detail keys, Esc returns.
+        let _ = render_string(&mut app, 120, 40);
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        let wide_detail = render_string(&mut app, 120, 40);
+        assert_eq!(app.focus, Focus::Detail);
+        assert!(wide_detail.contains("j/k scroll"), "{wide_detail}");
+        assert!(wide_detail.contains("Esc/Tab back"), "{wide_detail}");
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        let wide_list = render_string(&mut app, 120, 40);
+        assert_eq!(app.focus, Focus::List);
+        assert!(wide_list.contains("Up/Down move"), "{wide_list}");
+        assert!(!wide_list.contains("Esc/Tab back"), "{wide_list}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn long_warning_and_error_use_two_footer_lines_and_message_history_modal() {
+        let (root, mut app) = test_app("a7-status-long");
+        app.theme = Theme::mono();
+        seed(&app, "gs", "tool");
+        app.reload();
+        let first_error = "auto-sync after save finished with failures; the database save is committed and safe; press s to retry";
+        app.set_status(StatusKind::Error, first_error);
+        let rendered = render_string(&mut app, 80, 24);
+        let footer = rendered.lines().rev().take(2).collect::<Vec<_>>().join(" ");
+        let footer_norm = normalized_screen(&footer);
+        assert!(footer_norm.contains("[error]"), "{rendered}");
+        assert!(footer_norm.contains("press s to retry"), "{rendered}");
+        assert_eq!(rendered.lines().count(), 24);
+        // The taller error footer shrinks the body by one row but must not
+        // trip the too-small body guard at the supported 80x24 size.
+        assert!(!rendered.contains("Terminal too small"), "{rendered}");
+        assert!(rendered.contains("Aliases (1)"), "{rendered}");
+
+        // A very long error still keeps its whole text retrievable via `!`.
+        let huge = format!(
+            "sync failed while writing generated files: {}; press s to retry",
+            "details ".repeat(30)
+        );
+        app.set_status(StatusKind::Error, &huge);
+        let long_frame = render_string(&mut app, 80, 24);
+        assert!(
+            long_frame.contains("sync failed while writing"),
+            "{long_frame}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Char('!'));
+        assert!(matches!(app.modal, Some(Modal::Message { .. })));
+        let modal = render_string(&mut app, 80, 24);
+        let modal_text = normalized_screen(&modal);
+        assert!(modal_text.contains("Messages"), "{modal}");
+        assert!(modal_text.contains("press s to retry"), "{modal}");
+        assert!(modal_text.contains("sync failed while writing"), "{modal}");
+        // Earlier errors remain in the history list.
+        assert!(
+            modal_text.contains("auto-sync after save finished"),
+            "{modal}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert!(app.modal.is_none());
+
+        // `m` opens the same view; plain chars in a text field are not stolen.
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        press(&mut app, crossterm::event::KeyCode::Tab); // Target type
+        press(&mut app, crossterm::event::KeyCode::Tab); // Executable text field
+        press(&mut app, crossterm::event::KeyCode::Char('!'));
+        press(&mut app, crossterm::event::KeyCode::Char('m'));
+        assert!(app.modal.is_none(), "text fields keep ! and m as input");
+        if let Screen::Editor(editor) = &app.screen {
+            assert!(
+                editor.input.value().contains("!m"),
+                "{}",
+                editor.input.value()
+            );
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Char('y'));
+        assert!(matches!(app.screen, Screen::Browse));
+        press(&mut app, crossterm::event::KeyCode::Char('m'));
+        assert!(matches!(app.modal, Some(Modal::Message { .. })));
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ascii_rendering_folds_typographic_dashes_across_screens() {
+        let _home = crate::test_support::HomeGuard::new("ascii-fold");
+        let (root, mut app) = test_app("a9-ascii-fold");
+        app.theme = Theme::ascii_only();
+        seed(&app, "gs", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('U'));
+        let uninstall = normalized_screen(&render_string(&mut app, 120, 40));
+        assert!(uninstall.contains("Uninstall - choose mode"), "{uninstall}");
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        let browse = render_string(&mut app, 80, 24);
+        // Help and the main screen in ASCII mode never emit em/en dashes.
+        press(&mut app, crossterm::event::KeyCode::Char('?'));
+        let help = render_string(&mut app, 80, 24);
+        for text in [&browse, &help] {
+            assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'));
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (zh_root, mut zh_app) = test_app_zh("a9-ascii-fold-zh");
+        zh_app.theme = Theme::ascii_only();
+        press(&mut zh_app, crossterm::event::KeyCode::Char('U'));
+        let zh = render_string(&mut zh_app, 120, 40);
+        let zh_norm = normalized_screen(&zh);
+        assert!(zh_norm.contains("卸载 - 选择模式"), "{zh_norm}");
+        assert!(!zh.contains('\u{2014}') && !zh.contains('\u{2013}'), "{zh}");
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn ctrl_word_and_line_editing_works_in_filter_editor_settings_and_rename() {
+        let ctrl = |code: crossterm::event::KeyCode| {
+            crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::CONTROL)
+        };
+        let (root, mut app) = test_app("a10-integration");
+        seed(&app, "alpha", "tool");
+        seed(&app, "beta", "tool");
+        app.reload();
+
+        // Browser filter: Ctrl+W deletes the previous word (CJK included),
+        // Ctrl+U clears to start, Ctrl+E/A/K move/delete in a mixed string.
+        press(&mut app, crossterm::event::KeyCode::Char('/'));
+        type_text(&mut app, "hello 世界");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('w')));
+        assert_eq!(app.filter.input.value(), "hello ");
+        type_text(&mut app, "abc def");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('w')));
+        assert_eq!(app.filter.input.value(), "hello abc ");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('a')));
+        assert_eq!(app.filter.input.cursor(), 0);
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('k')));
+        assert_eq!(app.filter.input.value(), "");
+        type_text(&mut app, "x y");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('e')));
+        assert_eq!(app.filter.input.cursor(), 3);
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('u')));
+        assert_eq!(app.filter.input.value(), "");
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Ctrl+S/C in the filter are not swallowed as edits or globals.
+        press(&mut app, crossterm::event::KeyCode::Char('/'));
+        type_text(&mut app, "ab");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('s')));
+        assert_eq!(app.filter.input.value(), "ab");
+        assert!(!app.should_quit);
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Rename modal: Ctrl+U clears, typing works, Esc cancels.
+        press(&mut app, crossterm::event::KeyCode::Char('r'));
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('u')));
+        if let Some(Modal::Rename { input, .. }) = &app.modal {
+            assert_eq!(input.value(), "");
+        } else {
+            panic!("rename modal");
+        }
+        type_text(&mut app, "new name");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('w')));
+        if let Some(Modal::Rename { input, .. }) = &app.modal {
+            assert_eq!(input.value(), "new ");
+        } else {
+            panic!("rename modal");
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+
+        // Editor text field: Ctrl+A/E/W/U/K work; Ctrl+S still saves.
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.field = crate::model::Field::Name;
+            editor.input = crate::input::TextInput::new("alpha");
+        }
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('a')));
+        type_text(&mut app, "pre-");
+        if let Screen::Editor(editor) = &app.screen {
+            assert_eq!(editor.input.value(), "pre-alpha");
+            assert_eq!(editor.input.cursor(), 4);
+        }
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('k')));
+        if let Screen::Editor(editor) = &app.screen {
+            assert_eq!(editor.input.value(), "pre-");
+        }
+        type_text(&mut app, "alpha");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('w')));
+        if let Screen::Editor(editor) = &app.screen {
+            assert_eq!(editor.input.value(), "");
+        }
+        type_text(&mut app, "alpha beta");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('w')));
+        if let Screen::Editor(editor) = &app.screen {
+            assert_eq!(editor.input.value(), "alpha ");
+        }
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('u')));
+        if let Screen::Editor(editor) = &app.screen {
+            assert_eq!(editor.input.value(), "");
+        }
+        type_text(&mut app, "alpha");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('s')));
+        // Ctrl+S saved the unchanged draft and returned to Browse.
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // Import path input: the same word/line editing keys work there.
+        press(&mut app, crossterm::event::KeyCode::Char('I'));
+        type_text(&mut app, "my file.json");
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('w')));
+        if let Screen::Import(state) = &app.screen {
+            assert_eq!(state.path_input.value(), "my ");
+        } else {
+            panic!("import input");
+        }
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('a')));
+        type_text(&mut app, "pre-");
+        if let Screen::Import(state) = &app.screen {
+            assert_eq!(state.path_input.value(), "pre-my ");
+            assert_eq!(state.path_input.cursor(), 4);
+        } else {
+            panic!("import input");
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // Settings text field: Ctrl+W/U/A/E edit the numeric text input.
+        press(&mut app, crossterm::event::KeyCode::Char('S'));
+        if let Screen::Settings(state) = &mut app.screen {
+            state.set_field(SettingsField::RcKeep);
+            state.input = crate::input::TextInput::new("12 34");
+        }
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('w')));
+        if let Screen::Settings(state) = &app.screen {
+            assert_eq!(state.input.value(), "12 ");
+            assert_eq!(state.draft.rc_keep, "12 ");
+        }
+        app.handle_key(ctrl(crossterm::event::KeyCode::Char('u')));
+        if let Screen::Settings(state) = &app.screen {
+            assert_eq!(state.input.value(), "");
+        }
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
