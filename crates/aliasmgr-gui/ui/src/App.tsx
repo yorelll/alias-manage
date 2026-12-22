@@ -708,7 +708,15 @@ export function App() {
             const main = pageAreaRef.current;
             if (!main) return;
             main.focus({ preventScroll: true });
-            main.scrollIntoView?.({ block: "start" });
+            // Align main inside the scroll container only: scrollIntoView could
+            // also scroll the overflow-hidden layout shell around it.
+            const scroller = main.closest<HTMLElement>(".main-scroll");
+            if (scroller) {
+              const delta = main.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+              scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+            } else {
+              main.scrollIntoView?.({ block: "start" });
+            }
           }}
         >
           {i18n.t("nav.skipToMain")}

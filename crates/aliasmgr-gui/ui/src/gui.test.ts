@@ -3426,6 +3426,9 @@ test("C10: a keyboard skip link precedes the sidebar and targets the main region
     "event.preventDefault();",
     "const main = pageAreaRef.current;",
     "main.focus({ preventScroll: true });",
+    'const scroller = main.closest<HTMLElement>(".main-scroll");',
+    "const delta = main.getBoundingClientRect().top - scroller.getBoundingClientRect().top;",
+    "scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);",
     'main.scrollIntoView?.({ block: "start" });',
     '{i18n.t("nav.skipToMain")}',
     '<main id="main-content" className="page-area" ref={pageAreaRef} tabIndex={-1}>',
@@ -3442,7 +3445,9 @@ test("C10: a keyboard skip link precedes the sidebar and targets the main region
   assert.match(skipRule, /height:\s*1px;/);
   assert.match(skipRule, /overflow:\s*hidden;/);
   assert.match(skipRule, /clip-path:\s*inset\(50%\);/);
+  assert.match(skipRule, /padding:\s*0;/);
+  assert.match(skipRule, /border:\s*0;/);
   assert.match(skipRule, /white-space:\s*nowrap;/);
-  assert.match(css, /\.skip-link:focus-visible \{\s*width:\s*auto;\s*height:\s*auto;\s*overflow:\s*visible;\s*clip-path:\s*none;\s*outline: 3px solid var\(--focus-ring\);\s*outline-offset:\s*2px;\s*\}/);
+  assert.match(css, /\.skip-link:focus-visible \{\s*width:\s*auto;\s*height:\s*auto;\s*overflow:\s*visible;\s*clip-path:\s*none;\s*outline: 3px solid var\(--focus-ring\);\s*outline-offset:\s*2px;[\s\S]*?\}/);
   assert.match(css, /main\[tabindex="-1"\]:focus-visible \{ outline: none; \}/);
 });
