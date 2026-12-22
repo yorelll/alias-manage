@@ -2643,6 +2643,10 @@ test("R9: async previews, results and rescans announce completion", async () => 
     'data-testid="shell-result-status-alt"',
     't("shellSetup.shellPreviewReady", { shell: shellLabel(shell, language) })',
     't("shellSetup.shellResultReady", { shell: shellLabel(shell, language) })',
+    '{plan && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}',
+    '{plan && previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}',
+    '{outcome && resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}',
+    '{outcome && resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}',
     "setPreviewAnnouncement(null);",
     "setResultAnnouncement(null);",
   ]) {
@@ -2650,10 +2654,25 @@ test("R9: async previews, results and rescans announce completion", async () => 
   }
   assert.equal(panel.includes("shell-preview-status-${status.shell}"), false,
     "announcements live in panel-level alternating regions, not per row");
+  assert.equal((panel.match(/onBlur=\{\(\) => \{ setPlan\(null\); setPreviewAnnouncement\(null\); \}\}/g) || []).length, 2,
+    "blurring a path field clears the preview announcement together with the plan");
+  const replaceStart = panel.indexOf("const replaceStatuses =");
+  const replaceBody = panel.slice(replaceStart, panel.indexOf("const disable =", replaceStart));
+  assert.ok(replaceBody.includes("setPreviewAnnouncement(null);") && replaceBody.includes("setResultAnnouncement(null);"),
+    "replaceStatuses clears both announcements together with plan/outcome");
   const previewStart = panel.indexOf("const preview = async");
   const previewBody = panel.slice(previewStart, panel.indexOf("const startEditing", previewStart));
   assert.ok(previewBody.indexOf("setPreviewAnnouncement(null);") < previewBody.indexOf('tauriInvoke("shell_setup_plan"'),
     "each preview clears the previous preview announcement before running");
+  assert.ok(previewBody.indexOf("setResultAnnouncement(null);") > 0
+    && previewBody.indexOf("setResultAnnouncement(null);") < previewBody.indexOf('tauriInvoke("shell_setup_plan"'),
+    "each preview clears the stale result announcement with its outcome");
+  const panelLanguageEnd = panel.indexOf("}, [language]);");
+  assert.ok(panelLanguageEnd > 0, "ShellSettingsPanel must clear announcements on language change");
+  const panelLanguageEffect = panel.slice(panel.lastIndexOf("useEffect", panelLanguageEnd), panelLanguageEnd);
+  assert.ok(panelLanguageEffect.includes("setPreviewAnnouncement(null);")
+    && panelLanguageEffect.includes("setResultAnnouncement(null);"),
+    "language switches clear resolved shell panel announcements");
   const applyStart = panel.indexOf("const apply = async");
   const applyBody = panel.slice(applyStart, panel.indexOf("const openLoaderPlan", applyStart));
   assert.ok(applyBody.indexOf("setResultAnnouncement(null);") < applyBody.indexOf('tauriInvoke("shell_setup_apply"'),
@@ -2670,6 +2689,10 @@ test("R9: async previews, results and rescans announce completion", async () => 
     'data-testid="shell-setup-result-status-alt"',
     't("shellSetup.wizardPreviewReady", { count: next.length })',
     't("shellSetup.wizardResultReady", { count: results.length })',
+    '{plans.length > 0 && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}',
+    '{plans.length > 0 && previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}',
+    '{outcomes.length > 0 && resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}',
+    '{outcomes.length > 0 && resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}',
     "setPreviewAnnouncement(null);",
     "setResultAnnouncement(null);",
   ]) {
@@ -2677,6 +2700,12 @@ test("R9: async previews, results and rescans announce completion", async () => 
   }
   assert.equal(wizard.includes('aria-live="polite"'), false,
     "the wizard uses hidden role=status regions, not a loose live attribute");
+  const wizardLanguageEnd = wizard.indexOf("}, [language]);");
+  assert.ok(wizardLanguageEnd > 0, "ShellSetupWizard must clear announcements on language change");
+  const wizardLanguageEffect = wizard.slice(wizard.lastIndexOf("useEffect", wizardLanguageEnd), wizardLanguageEnd);
+  assert.ok(wizardLanguageEffect.includes("setPreviewAnnouncement(null);")
+    && wizardLanguageEffect.includes("setResultAnnouncement(null);"),
+    "language switches clear resolved wizard announcements");
   const wizardApplyStart = wizard.indexOf("const apply = async");
   const wizardApply = wizard.slice(wizardApplyStart, wizard.indexOf("const skip = async", wizardApplyStart));
   assert.ok(wizardApply.indexOf("setResultAnnouncement(null);") > 0

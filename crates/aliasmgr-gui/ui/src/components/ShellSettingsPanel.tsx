@@ -79,6 +79,13 @@ export function ShellSettingsPanel({
     initialStatuses.length > 0 ? initialStatuses : null,
   );
 
+  // Resolved announcements are rebuilt from i18n; drop them on a language
+  // switch so stale-language copy neither lingers nor replays.
+  useEffect(() => {
+    setPreviewAnnouncement(null);
+    setResultAnnouncement(null);
+  }, [language]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -124,6 +131,8 @@ export function ShellSettingsPanel({
     setEditing(null);
     setPlan(null);
     setOutcome(null);
+    setPreviewAnnouncement(null);
+    setResultAnnouncement(null);
     setLoaderPlan(null);
     setLoaderError(null);
     setLoaderOutcome(null);
@@ -158,6 +167,7 @@ export function ShellSettingsPanel({
     setOutcome(null);
     setLoaderOutcome(null);
     setPreviewAnnouncement(null);
+    setResultAnnouncement(null);
     try {
       setPlan(normalizeShellSetupPlan(
         await tauriInvoke("shell_setup_plan", shellSetupArgs(shell, override)),
@@ -302,16 +312,16 @@ export function ShellSettingsPanel({
       {error && <p className="form-error" role="alert">{error}</p>}
       {loading && statuses.length === 0 && <p role="status">{t("shellSetup.scanning")}</p>}
       <p className="visually-hidden" role="status" data-testid="shell-preview-status">
-        {previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
+        {plan && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
       </p>
       <p className="visually-hidden" role="status" data-testid="shell-preview-status-alt">
-        {previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}
+        {plan && previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}
       </p>
       <p className="visually-hidden" role="status" data-testid="shell-result-status">
-        {resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}
+        {outcome && resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}
       </p>
       <p className="visually-hidden" role="status" data-testid="shell-result-status-alt">
-        {resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}
+        {outcome && resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}
       </p>
 
       <ul className="shell-list">
@@ -443,7 +453,7 @@ export function ShellSettingsPanel({
                             clearExecutable: false,
                           },
                         }))}
-                        onBlur={() => setPlan(null)}
+                        onBlur={() => { setPlan(null); setPreviewAnnouncement(null); }}
                         autoComplete="off"
                         spellCheck={false}
                       />
@@ -461,7 +471,7 @@ export function ShellSettingsPanel({
                             clearProfile: false,
                           },
                         }))}
-                        onBlur={() => setPlan(null)}
+                        onBlur={() => { setPlan(null); setPreviewAnnouncement(null); }}
                         autoComplete="off"
                         spellCheck={false}
                       />

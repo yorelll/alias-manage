@@ -66,6 +66,13 @@ export function ShellSetupWizard({
     if (!active || active === document.body) titleRef.current?.focus();
   }, [firstRun]);
 
+  // Resolved announcements are rebuilt from i18n; drop them on a language
+  // switch so stale-language copy neither lingers nor replays.
+  useEffect(() => {
+    setPreviewAnnouncement(null);
+    setResultAnnouncement(null);
+  }, [language]);
+
   // Default checks come from persisted intent/valid loaders, never from mere
   // detection alone. A rescan keeps the user's selection for surviving rows.
   useEffect(() => {
@@ -211,16 +218,16 @@ export function ShellSetupWizard({
       <p className="hint">{t("shellSetup.selectHint")}</p>
 
       <p className="visually-hidden" role="status" data-testid="shell-setup-preview-status">
-        {previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
+        {plans.length > 0 && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
       </p>
       <p className="visually-hidden" role="status" data-testid="shell-setup-preview-status-alt">
-        {previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}
+        {plans.length > 0 && previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}
       </p>
       <p className="visually-hidden" role="status" data-testid="shell-setup-result-status">
-        {resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}
+        {outcomes.length > 0 && resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}
       </p>
       <p className="visually-hidden" role="status" data-testid="shell-setup-result-status-alt">
-        {resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}
+        {outcomes.length > 0 && resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}
       </p>
 
       {error && <p className="form-error" role="alert">{t("shellSetup.wizardFailed", { error })}</p>}
