@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import type { ShellSetupOutcome, ShellStartupState } from "../lib";
+import type { LocalizedMessage, ShellSetupOutcome, ShellStartupState } from "../lib";
 import {
+  localized,
   normalizeShellSetupOutcome,
   resolveBusyTrigger,
   shellDismissDetectedArgs,
@@ -13,7 +14,7 @@ import {
   setupOutcomeFailed,
   tauriInvoke,
 } from "../lib";
-import { useI18n, useLatestI18n } from "../language";
+import { useI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 
@@ -40,9 +41,8 @@ export function ShellStartupBanner({
   onOpenSetup,
 }: ShellStartupBannerProps) {
   const { language, t } = useI18n();
-  const latest = useLatestI18n();
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedMessage | null>(null);
   const [outcomes, setOutcomes] = useState<ShellSetupOutcome[]>([]);
   const focusRef = useRef<BusyFocusRequest | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
@@ -53,10 +53,6 @@ export function ShellStartupBanner({
   // Buttons disabled while a banner action runs must hand focus back once the
   // action settles; a stale banner is replaced by the current page heading.
   useBusyFocus(busy !== null, focusRef);
-
-  // Banner errors are localized copy; clear them on a language switch so the
-  // previous language cannot linger in the banner.
-  useEffect(() => { setError(null); }, [language]);
 
   // After a successful action the refreshed startup state can unmount the
   // whole banner row; move focus to the page heading if that dropped it.
@@ -88,7 +84,7 @@ export function ShellStartupBanner({
     try {
       if (await action()) onChanged();
     } catch (reason) {
-      setError(latest.t("shellSetup.bannerError", { error: setupErrorMessage(reason, latest.language()) }));
+      setError(localized((lang, translate) => translate("shellSetup.bannerError", { error: setupErrorMessage(reason, lang) })));
     } finally {
       setBusy(null);
     }
@@ -164,7 +160,7 @@ export function ShellStartupBanner({
       role="region"
       aria-label={t("shellSetup.bannerRegion")}
     >
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p className="form-error" role="alert">{error.render(language, t)}</p>}
 
       {outcomes.length > 0 && (
         <div
@@ -175,7 +171,7 @@ export function ShellStartupBanner({
             <strong>{t("shellSetup.resultTitle")}</strong>
             {outcomes.map((outcome) => (
               <div className="shell-result-item" key={outcome.shell}>
-                <h3>{shellLabel(outcome.shell, language)}</h3>
+                <p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>
                 <ul>
                   {shellSetupOutcomeLines(outcome, language).map((line) => (
                     <li key={line}>{line}</li>

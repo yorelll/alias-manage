@@ -12,6 +12,23 @@ export interface StartupStatus {
 
 export type Page = "aliases" | "sync" | "doctor" | "settings";
 
+export type MessageTranslator = (
+  key: TranslationKey,
+  params?: Record<string, string | number>,
+) => string;
+
+/**
+ * Localized message stored in state and rendered with the current language:
+ * a language switch re-translates errors/notices instead of dropping them.
+ */
+export interface LocalizedMessage {
+  render: (language: Language, t: MessageTranslator) => string;
+}
+
+export function localized(render: LocalizedMessage["render"]): LocalizedMessage {
+  return { render };
+}
+
 export const NAV_ITEMS = [
   { id: "aliases", labelKey: "nav.aliases" },
   { id: "sync", labelKey: "nav.sync" },
@@ -176,6 +193,23 @@ export function focusIsLost(
  * its top edge. Never scrollIntoView the document shell; fall back to it only
  * when the element is outside the main scroller.
  */
+/** Clearance below the sticky Settings section nav, measured into CSS by App. */
+export function stickySectionOffset(element: HTMLElement | null): number {
+  if (!element) return 64;
+  const scroller = element.closest<HTMLElement>(".main-scroll");
+  if (!scroller) return 64;
+  const nav = scroller.querySelector<HTMLElement>(".page-section-nav");
+  if (nav && nav.getClientRects().length > 0) {
+    const rect = nav.getBoundingClientRect();
+    if (rect.height > 0) {
+      const top = parseFloat(getComputedStyle(nav).top) || 0;
+      return Math.round(rect.height + top + 14);
+    }
+  }
+  const value = parseFloat(getComputedStyle(scroller).getPropertyValue("--section-nav-offset").trim());
+  return Number.isFinite(value) && value > 0 ? value : 64;
+}
+
 export function revealInMainScroll(element: HTMLElement | null, inset = 0): void {
   if (!element) return;
   const scroller = element.closest<HTMLElement>(".main-scroll");

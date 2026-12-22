@@ -739,7 +739,7 @@ test("DoctorPanel scans overrides and copies desensitized metadata only", async 
   }
   assert.equal(doctor.includes("overridden_definitions"), false);
   assert.equal(/original_definition|recovery_text|entry\.definition\b/.test(doctor), false);
-  assert.match(doctor, /setCopyError\(latest\.t\("doctor\.copyFailed"/);
+  assert.match(doctor, /setCopyError\(localized\(\(_lang, translate\) => translate\("doctor\.copyFailed"/);
   assert.equal(/setError\(t\("doctor\.copyFailed"/.test(doctor), false, "copy errors must not be treated as load errors");
   assert.equal(/eval\(|new Function|child_process/.test(doctor), false);
 });
@@ -827,18 +827,81 @@ test("TagInput has a real label, id, and accessible remove controls", async () =
   }
 });
 
-test("localized transient messages are cleared when the language changes", async () => {
-  const cases: Array<[string, string]> = [
-    ["AliasWizard", "setPreviewError(null);"],
-    ["DoctorPanel", "setActionNotice(null);"],
-    ["GeneratedFilePanel", "setSyncMessage(null);"],
-    ["ImportPanel", "setError(null);"],
-  ];
-  for (const [name, effect] of cases) {
+test("localized errors survive language changes through LocalizedMessage", async () => {
+  for (const [name, fragments] of [
+    ["ShellSettingsPanel", [
+      "const [error, setError] = useState<LocalizedMessage | null>(null);",
+      "const [notice, setNotice] = useState<LocalizedMessage | null>(null);",
+      "const [loaderError, setLoaderError] = useState<LocalizedMessage | null>(null);",
+      "{notice.render(language, t)}",
+      "{error.render(language, t)}",
+      "error={loaderError ? loaderError.render(language, t) : null}",
+    ]],
+    ["ShellSetupWizard", [
+      "const [actionError, setActionError] = useState<LocalizedMessage | null>(null);",
+      "{actionError.render(language, t)}",
+    ]],
+    ["ShellStartupBanner", [
+      "const [error, setError] = useState<LocalizedMessage | null>(null);",
+      "{error.render(language, t)}",
+    ]],
+    ["UninstallPanel", [
+      "const [error, setError] = useState<LocalizedMessage | null>(null);",
+      "{error.render(language, t)}",
+    ]],
+    ["DoctorPanel", [
+      "const [actionError, setActionError] = useState<LocalizedMessage | null>(null);",
+      "const [actionNotice, setActionNotice] = useState<LocalizedMessage | null>(null);",
+      "const [copyNotice, setCopyNotice] = useState<LocalizedMessage | null>(null);",
+      "const [copyError, setCopyError] = useState<LocalizedMessage | null>(null);",
+      "{actionNotice.render(language, t)}",
+      "{actionError.render(language, t)}",
+      "{copyError.render(language, t)}",
+      "{copyNotice.render(language, t)}",
+    ]],
+    ["GeneratedFilePanel", [
+      "const [error, setError] = useState<LocalizedMessage | null>(null);",
+      "const [syncMessage, setSyncMessage] = useState<LocalizedMessage | null>(null);",
+      "const [syncError, setSyncError] = useState<LocalizedMessage | null>(null);",
+      "{syncMessage.render(language, t)}",
+      "{syncError.render(language, t)}",
+      "{error.render(language, t)}",
+    ]],
+    ["ImportPanel", [
+      "const [error, setError] = useState<LocalizedMessage | null>(null);",
+      "{error.render(language, t)}",
+    ]],
+  ] as const) {
     const component = await source(name);
-    assert.ok(component.includes(effect), `${name} does not clear transient copy on language change`);
-    assert.ok(component.includes("[language]"), `${name} does not react to language changes`);
+    for (const fragment of fragments) {
+      assert.ok(component.includes(fragment), `${name} is missing ${fragment}`);
+    }
   }
+  // Language effects only clear hidden announcements; message state survives.
+  const panel = await source("ShellSettingsPanel");
+  const panelLangEnd = panel.indexOf("}, [language]);");
+  const panelLang = panel.slice(panel.lastIndexOf("useEffect", panelLangEnd), panelLangEnd);
+  assert.ok(panelLang.includes("setPreviewAnnouncement(null);") && panelLang.includes("setResultAnnouncement(null);"));
+  assert.equal(panelLang.includes("setError(null);") || panelLang.includes("setNotice(null);") || panelLang.includes("setLoaderError(null);"), false,
+    "ShellSettingsPanel must keep notices/errors to re-render them");
+  const wizard = await source("ShellSetupWizard");
+  const wizardLangEnd = wizard.indexOf("}, [language]);");
+  const wizardLang = wizard.slice(wizard.lastIndexOf("useEffect", wizardLangEnd), wizardLangEnd);
+  assert.equal(wizardLang.includes("setActionError(null);"), false, "wizard action errors are preserved");
+  const banner = await source("ShellStartupBanner");
+  assert.equal(banner.includes("useEffect(() => { setError(null); }, [language]);"), false,
+    "banner errors are preserved across language changes");
+  const uninstall = await source("UninstallPanel");
+  assert.equal(uninstall.includes("useEffect(() => { setError(null); }, [language]);"), false,
+    "uninstall errors are preserved across language changes");
+  const generated = await source("GeneratedFilePanel");
+  const generatedLangEnd = generated.indexOf("}, [language]);");
+  const generatedLang = generated.slice(generated.lastIndexOf("useEffect", generatedLangEnd), generatedLangEnd);
+  assert.ok(generatedLang.includes("setPreviewAnnouncement(null);"));
+  assert.equal(generatedLang.includes("setError(null);") || generatedLang.includes("setSyncMessage(null);") || generatedLang.includes("setSyncError(null);"), false,
+    "generated panel errors/messages are preserved");
+  const importPanel = await source("ImportPanel");
+  assert.equal(importPanel.includes("[language]"), false, "ImportPanel keeps its error to re-render; no clear effect is needed");
 });
 
 test("accessibility styles provide focus-visible, horizontal table scroll, and responsive layout", async () => {
@@ -1401,7 +1464,7 @@ test("A1: startup banner and retry actions use the shared button variants", asyn
   assert.match(banner, /className="btn-secondary"\s+onClick=\{\(event\) => void ignoreDetected\(event\.currentTarget\)\}/);
   assert.match(banner, /className="btn-secondary"\s+onClick=\{acknowledge\}/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.match(app, /className="btn-secondary" onClick=\{\(\) => void loadShellState\(\)\}/);
+  assert.match(app, /ref=\{startupRetryButtonRef\}[\s\S]*?className="btn-secondary"[\s\S]*?aria-label=\{i18n\.t\("shellSetup\.retryAria"\)\}[\s\S]*?onClick=\{\(\) => void retryShellState\(\)\}/);
 });
 
 test("A2: every previously ghost class now has a CSS rule", async () => {
@@ -1541,9 +1604,9 @@ test("A8: pages share one title scale, start position and header spacing", async
   assert.match(doctor, /<h1 className="page-title" tabIndex=\{-1\}>/);
   assert.ok(settings.includes('aria-labelledby="settings-title"'));
   assert.equal(settings.includes("<h1"), false, "the Settings panel must not render a duplicate page h1");
-  assert.match(shellWizard, /<h2 id="shell-setup-title" className="page-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
+  assert.match(shellWizard, /<div id="shell-setup-title" className="page-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.match(app, /<main id="main-content" className="page-area" ref=\{pageAreaRef\} tabIndex=\{-1\}>/);
+  assert.match(app, /<main\s+id="main-content"\s+className=\{hasStartupNotices \? "page-area has-startup-notices" : "page-area"\}\s+ref=\{pageAreaRef\}\s+tabIndex=\{-1\}\s*>/);
   assert.match(app, /<h1 className="page-title" tabIndex=\{-1\}>\{i18n\.t\("sync\.title"\)\}<\/h1>/);
   assert.ok(app.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>{i18n.t("settings.title")}</h1>'));
   assert.ok(app.includes('data-testid="shell-setup-banner"'));
@@ -1559,7 +1622,7 @@ test("A9: each page has a focusable heading and navigation moves focus to it", a
     "focusPageHeading.current = id !== page",
     "focusPageHeading.current = false",
     "pageAreaRef.current?.querySelector",
-    "<main id=\"main-content\" className=\"page-area\"",
+    "id=\"main-content\"",
   ]) {
     assert.ok(app.includes(fragment), `App is missing ${fragment}`);
   }
@@ -1673,7 +1736,8 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
   const doctor = await source("DoctorPanel");
   const reloadStart = doctor.indexOf("}, [reloadToken]);");
   assert.ok(reloadStart > 0);
-  const reloadEffect = doctor.slice(doctor.indexOf("useEffect(() => {", doctor.indexOf("setActionError(null);")), reloadStart);
+  const reloadEffectStart = doctor.lastIndexOf("useEffect(() => {", reloadStart);
+  const reloadEffect = doctor.slice(reloadEffectStart, reloadStart);
   for (const fragment of ["setCopyNotice(null);", "setCopyError(null);", "setCopiedKey(null);"]) {
     assert.ok(reloadEffect.includes(fragment), `Doctor reload effect must clear ${fragment}`);
   }
@@ -1713,7 +1777,7 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
 
 test("A9: alias page errors use the shared error style and the tag input commits on blur", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.match(app, /<p\s+ref=\{errorRef\}\s+className="form-error"\s+role="alert"\s+tabIndex=\{-1\}\s+data-testid="aliases-error"\s*>\s*\{error\}/);
+  assert.match(app, /<p\s+ref=\{errorRef\}\s+className="form-error"\s+role="alert"\s+tabIndex=\{-1\}\s+data-testid="aliases-error"\s*>\s*\{error\.render\(language, t\)\}/);
   assert.ok(app.includes('className="form-error"'), "alias errors keep the shared error style");
   assert.equal(app.includes('{error && <p role="alert">{error}</p>}'), false);
   const tagInput = await source("TagInput");
@@ -1969,7 +2033,7 @@ test("B5: rows disable actions, show busy copy and focus the shared error", asyn
     "alert.focus({ preventScroll: true })",
     'alert.scrollIntoView?.({ block: "nearest" })',
     "if (errorFocusToken === 0) return;",
-    "showRowError(String(reason));",
+    "showRowError(localized(() => String(reason)));",
   ]) {
     assert.ok(app.includes(fragment), `App is missing ${fragment}`);
   }
@@ -2238,7 +2302,7 @@ test("C11: Settings page exposes sticky in-page section links without remounting
     "const SETTINGS_SECTIONS = [",
     "revealSettingsSection",
     'const heading = document.getElementById(id) ?? document.getElementById("settings-title");',
-    "revealInMainScroll(heading, 64)",
+    "revealInMainScroll(heading, stickySectionOffset(heading))",
     "focus({ preventScroll: true })",
     'className="page-section-nav"',
     'aria-label={i18n.t("settings.navAria")}',
@@ -2251,7 +2315,7 @@ test("C11: Settings page exposes sticky in-page section links without remounting
   }
   assert.ok(
     app.indexOf('document.getElementById(id) ?? document.getElementById("settings-title")')
-      < app.indexOf("revealInMainScroll(heading, 64)"),
+      < app.indexOf("revealInMainScroll(heading, stickySectionOffset(heading))"),
     "a missing section heading falls back to the Settings heading before scrolling",
   );
   assert.equal(app.includes("heading.scrollIntoView"), false,
@@ -2275,7 +2339,7 @@ test("C11: Settings page exposes sticky in-page section links without remounting
   assert.match(nav, /position:\s*sticky;/);
   assert.match(nav, /margin-top:\s*var\(--space-3\);/);
   assert.match(nav, /background:\s*var\(--surface-raised\);/);
-  assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: 64px; \}/);
+  assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: var\(--section-nav-offset, 64px\); \}/);
   assert.match(ruleBody(css, ".page-section-nav a {"), /text-decoration:\s*none;/);
 });
 test("C10: Enter submits from plain wizard inputs only", () => {
@@ -2430,10 +2494,10 @@ test("refresh and search announce distinct status copy", async () => {
 test("GeneratedFilePanel keeps copy failures next to the trigger", async () => {
   const generated = await source("GeneratedFilePanel");
   for (const fragment of [
-    "const [copyError, setCopyError] = useState<string | null>(null);",
-    'setCopyError(latest.t("generated.copyFailed", { label: label(), error: String(reason) }));',
+    "const [copyError, setCopyError] = useState<LocalizedMessage | null>(null);",
+    'setCopyError(localized((_lang, translate) => translate("generated.copyFailed", { label: label(), error: String(reason) })));',
     "copiedKey === key && copyError",
-    'className="form-error" role="alert">{copyError}',
+    'className="form-error" role="alert">{copyError.render(language, t)}',
     "copiedKey === key && copied",
   ]) {
     assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
@@ -2442,7 +2506,7 @@ test("GeneratedFilePanel keeps copy failures next to the trigger", async () => {
   const copyEnd = generated.indexOf("const copyFeedback", copyStart);
   assert.ok(copyStart > 0 && copyEnd > copyStart);
   const copyBody = generated.slice(copyStart, copyEnd);
-  assert.ok(copyBody.includes('setCopyError(latest.t("generated.copyFailed", { label: label()'));
+  assert.ok(copyBody.includes('setCopyError(localized((_lang, translate) => translate("generated.copyFailed", { label: label()'));
   assert.equal(copyBody.includes("setError(String(reason))"), false,
     "copy errors must not travel to the panel-top error region");
   assert.ok(generated.indexOf("const copyFeedback = (key: string)") >= copyEnd && copyEnd > 0);
@@ -2561,16 +2625,32 @@ test("R3: uninstall review guidance only uses an alert when the plan is blocked"
     "the shared guidance paragraph must not be alert-styled when apply is allowed");
 });
 
-test("R5: settings load failure is announced and offers a retry", async () => {
+test("R5: settings load failure is announced and offers a focused retry", async () => {
   const settings = await source("SettingsPanel");
-  assert.ok(settings.includes('<p className="form-error" role="alert">{t("settings.loadError", { error })}</p>'));
+  assert.match(settings, /<p ref=\{loadErrorRef\} className="form-error" role="alert">\{t\("settings\.loadError", \{ error \}\)\}<\/p>/);
   assert.ok(settings.includes('<p role="status">{t("common.loading")}</p>'));
-  assert.ok(settings.includes('onClick={() => void load()}>{t("settings.retry")}'));
+  assert.ok(settings.includes('aria-label={t("settings.retryAria")}'));
+  assert.ok(settings.includes('aria-busy={retryingLoad || undefined}'));
+  assert.ok(settings.includes('onClick={() => void retryLoad()}'));
+  assert.match(settings, />\s*\{t\("settings\.retry"\)\}\s*<\/button>/);
   assert.equal(settings.includes('<p>{error ? t("settings.loadError", { error }) : t("common.loading")}</p>'), false,
     "the loading/error states must carry live region roles");
   const retryStart = settings.indexOf('t("settings.retry")');
   assert.ok(settings.lastIndexOf("<button", retryStart) > settings.indexOf("if (!draft)"),
     "the retry control only lives in the failed-load branch");
+  for (const fragment of [
+    "const retryButtonRef = useRef<HTMLButtonElement | null>(null);",
+    "const loadErrorRef = useRef<HTMLParagraphElement | null>(null);",
+    "const retryFocusTargetRef = useRef<\"title\" | \"retry\" | null>(null);",
+    "const retryLoad = async () => {",
+    "if (retryFocusToken === 0) return;",
+    'document.getElementById("settings-title")?.focus();',
+    "(retryButtonRef.current ?? loadErrorRef.current)?.focus();",
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel retry focus is missing ${fragment}`);
+  }
+  assert.ok(settings.indexOf('if (retryingLoadRef.current) return;') < settings.indexOf('tauriInvoke("config_get")', settings.indexOf("const retryLoad")),
+    "retry guards against re-entry before issuing the request");
 });
 
 test("R6: alias names are row headers without changing the visual cell style", async () => {
@@ -2636,7 +2716,7 @@ test("R9: async previews, results and rescans announce completion", async () => 
     "sync results keep their list structure");
   assert.equal(generated.includes('className="sync-results" aria-live="polite"'), false,
     "the result list is not a live region wrapping its buttons and alerts");
-  assert.ok(generated.includes('{syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage}</p>}'),
+  assert.ok(generated.includes('{syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage.render(language, t)}</p>}'),
     "the pure sync summary remains the status announcement");
   assert.ok(generated.includes('<details className="sync-error-detail">'),
     "sync error details keep their plain disclosure structure");
@@ -2781,11 +2861,11 @@ test("R10: uninstall steps and the first-run wizard hand focus to the next conte
 
   const wizard = await source("ShellSetupWizard");
   for (const fragment of [
-    "const titleRef = useRef<HTMLHeadingElement | null>(null);",
+    "const titleRef = useRef<HTMLDivElement | null>(null);",
     "if (!firstRun) return;",
     "const active = document.activeElement;",
     "if (!active || active === document.body) titleRef.current?.focus();",
-    "<h2 id=\"shell-setup-title\" className=\"page-title\" ref={titleRef} tabIndex={-1}>",
+    "<div id=\"shell-setup-title\" className=\"page-title\" ref={titleRef} tabIndex={-1}>",
   ]) {
     assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
   }
@@ -3111,31 +3191,51 @@ test("B2: shell settings, generated copy and doctor actions name their target", 
 
 // ── tier C: accessibility polish (C1–C10) ────────────────────────
 
-test("C1: localized notices, errors and action errors clear on a language switch", async () => {
+test("C1: localized errors and notices re-render on language switch instead of being dropped", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   const aliasesStart = app.indexOf("export function AliasesPage");
   const aliasesEnd = app.indexOf("export function PlaceholderPage", aliasesStart);
   assert.ok(aliasesStart > 0 && aliasesEnd > aliasesStart);
   const aliases = app.slice(aliasesStart, aliasesEnd);
-  const aliasesLangEnd = aliases.indexOf("}, [language]);");
-  assert.ok(aliasesLangEnd > 0, "AliasesPage must clear localized messages on language change");
-  const aliasesLang = aliases.slice(aliases.lastIndexOf("useEffect", aliasesLangEnd), aliasesLangEnd);
-  assert.ok(aliasesLang.includes("setSyncNotice(null);") && aliasesLang.includes("setError(null);"),
-    "AliasesPage must drop localized sync/error copy when the language changes");
-  assert.equal(aliasesLang.includes("setAliases("), false,
-    "clearing messages must not discard loaded alias data");
+  for (const fragment of [
+    "const [loadSucceeded, setLoadSucceeded] = useState(false);",
+    "const [error, setError] = useState<LocalizedMessage | null>(null);",
+    "const [syncAutoSync, setSyncAutoSync] = useState<AutoSync | null>(null);",
+    "setLoadSucceeded(true);",
+    "setLoadSucceeded(false);",
+    't("aliases.loadError", { error: String(reason) })',
+    "const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language) : null;",
+    "{error.render(language, t)}",
+    "error || !loadSucceeded ? null : filtered ? (",
+    "showRowError(localized((lang) => preflightMessage(result.preflight, lang)))",
+    "showAutoSync(result.autoSync);",
+  ]) {
+    assert.ok(aliases.includes(fragment), `AliasesPage is missing ${fragment}`);
+  }
+  assert.equal(/useEffect\(\(\) => \{[^}]*\}, \[language\]\)/.test(aliases), false,
+    "AliasesPage must not clear load/row errors or sync notices on a language switch");
 
   const panel = await source("ShellSettingsPanel");
-  const panelLangStart = panel.lastIndexOf("useEffect(() => {", panel.indexOf("}, [language]);"));
-  const panelLang = panel.slice(panelLangStart, panel.indexOf("}, [language]);", panelLangStart));
+  const panelLangEnd = panel.indexOf("}, [language]);");
+  const panelLang = panel.slice(panel.lastIndexOf("useEffect", panelLangEnd), panelLangEnd);
+  assert.ok(panelLang.includes("setPreviewAnnouncement(null);") && panelLang.includes("setResultAnnouncement(null);"));
+  for (const fragment of ["setNotice(null);", "setError(null);", "setLoaderError(null);"]) {
+    assert.equal(panelLang.includes(fragment), false, `ShellSettingsPanel language effect must not drop ${fragment}`);
+  }
   for (const fragment of [
-    "setPreviewAnnouncement(null);",
-    "setResultAnnouncement(null);",
-    "setNotice(null);",
-    "setError(null);",
-    "setLoaderError(null);",
+    "const [error, setError] = useState<LocalizedMessage | null>(null);",
+    "const [notice, setNotice] = useState<LocalizedMessage | null>(null);",
+    "const [loaderError, setLoaderError] = useState<LocalizedMessage | null>(null);",
+    'setNotice(localized((_lang, t) => t("shellSetup.status.disabled")))',
+    'setError(localized((_lang, t) => t("shellSetup.rescanFailed", { error: String(reason) })))',
+    'setError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })))',
+    'setNotice(localized((lang, t) => t("shellSetup.resultConfigSaved", { shell: shellLabel(shell, lang) })))',
+    'setLoaderError(localized((lang, t) => t("shellSetup.loaderAction.applyFailed", {',
+    "{notice.render(language, t)}",
+    "{error.render(language, t)}",
+    "error={loaderError ? loaderError.render(language, t) : null}",
   ]) {
-    assert.ok(panelLang.includes(fragment), `ShellSettingsPanel language effect is missing ${fragment}`);
+    assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
   }
   for (const kept of ["setPlan(", "setOutcome(", "setLoaderPlan(", "setLoaderOutcome("]) {
     assert.equal(panelLang.includes(kept), false,
@@ -3143,65 +3243,101 @@ test("C1: localized notices, errors and action errors clear on a language switch
   }
 
   const wizard = await source("ShellSetupWizard");
-  const wizardLangStart = wizard.indexOf("useEffect(() => {", wizard.indexOf("Resolved announcements"));
-  const wizardLang = wizard.slice(wizardLangStart, wizard.indexOf("}, [language]);", wizardLangStart));
-  assert.ok(wizardLang.includes("setActionError(null);"),
-    "ShellSetupWizard must clear localized action errors on a language switch");
-  assert.equal(wizardLang.includes("setPlans(") || wizardLang.includes("setOutcomes("), false,
-    "structured plans/outcomes survive a language switch");
+  const wizardLangEnd = wizard.indexOf("}, [language]);");
+  const wizardLang = wizard.slice(wizard.lastIndexOf("useEffect", wizardLangEnd), wizardLangEnd);
+  assert.ok(wizardLang.includes("setPreviewAnnouncement(null);") && wizardLang.includes("setResultAnnouncement(null);"));
+  assert.equal(wizardLang.includes("setActionError(null);"), false,
+    "ShellSetupWizard keeps action errors across language switches");
+  for (const fragment of [
+    "const [actionError, setActionError] = useState<LocalizedMessage | null>(null);",
+    "const readinessMessage = (): LocalizedMessage => localized(",
+    'setActionError(localized((lang, translate) => translate("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })))',
+    "{actionError.render(language, t)}",
+  ]) {
+    assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
+  }
 
   const banner = await source("ShellStartupBanner");
-  assert.ok(banner.includes("useEffect(() => { setError(null); }, [language]);"),
-    "ShellStartupBanner must clear localized action errors on a language switch");
+  assert.equal(/useEffect\(\(\) => \{[^}]*setError/.test(banner), false,
+    "ShellStartupBanner keeps its error across language switches");
   assert.equal(/useEffect\(\(\) => \{[^}]*setOutcomes/.test(banner), false,
     "structured outcomes survive a language switch");
+  assert.ok(banner.includes("const [error, setError] = useState<LocalizedMessage | null>(null);"));
+  assert.ok(banner.includes("{error.render(language, t)}"));
 
-  // Slow async continuations read the latest translator/language at completion
-  // so a request that settles after a language switch cannot write stale copy.
-  const language = await readFile(new URL("./language.tsx", import.meta.url), "utf8");
-  assert.ok(language.includes("export function useLatestI18n(): LatestI18n"));
-  assert.ok(language.includes("language: () => current.current.language"));
-  assert.ok(language.includes("t: (key, params) => current.current.t(key, params)"));
-  assert.ok(panel.includes("const latest = useLatestI18n();"));
-  assert.ok(panel.includes('latest.t("shellSetup.status.disabled")'));
-  assert.ok(panel.includes("setupErrorMessage(reason, latest.language())"));
-  assert.ok(panel.includes('latest.t("shellSetup.shellPreviewReady", { shell: shellLabel(shell, latest.language()) })'));
-  assert.ok(panel.includes('latest.t("shellSetup.shellResultReady", { shell: shellLabel(shell, latest.language()) })'));
-  assert.ok(panel.includes('latest.t("shellSetup.rescanFailed"'));
-  assert.ok(wizard.includes("const latest = useLatestI18n();"));
-  assert.ok(wizard.includes('latest.t("shellSetup.applyFailed"'));
-  assert.ok(wizard.includes('latest.t("shellSetup.wizardPreviewReady"'));
-  assert.ok(wizard.includes('latest.t("shellSetup.wizardResultReady"'));
-  assert.ok(banner.includes("const latest = useLatestI18n();"));
-  assert.ok(banner.includes('latest.t("shellSetup.bannerError", { error: setupErrorMessage(reason, latest.language()) })'));
-  assert.ok(aliases.includes("const latest = useLatestI18n();"));
-  assert.ok(aliases.includes("showAutoSync(autoSyncNotice(result.autoSync, latest.language()))"));
-  assert.ok(aliases.includes("showRowError(preflightMessage(result.preflight, latest.language()))"));
+  const uninstall = await source("UninstallPanel");
+  assert.equal(/useEffect\(\(\) => \{ setError\(null\); \}, \[language\]\)/.test(uninstall), false,
+    "UninstallPanel keeps its localized error across language switches");
+  assert.ok(uninstall.includes("const [error, setError] = useState<LocalizedMessage | null>(null);"));
+  assert.ok(uninstall.includes("{error.render(language, t)}"));
+
+  const importPanel = await source("ImportPanel");
+  assert.equal(importPanel.includes("[language]"), false, "ImportPanel keeps its error; no language clear effect");
+  assert.ok(importPanel.includes("const [error, setError] = useState<LocalizedMessage | null>(null);"));
+  assert.ok(importPanel.includes("{error.render(language, t)}"));
 
   const generated = await source("GeneratedFilePanel");
-  assert.ok(generated.includes("const latest = useLatestI18n();"));
-  assert.ok(generated.includes('latest.t("generated.previewReady")'));
-  assert.ok(generated.includes('latest.t("generated.reloadReady", { shell: shellLabel(shell, latest.language()) })'));
-  assert.ok(generated.includes('latest.t("generated.syncComplete"'));
-  assert.ok(generated.includes('latest.t("generated.syncError"'));
-  assert.ok(generated.includes('latest.t("generated.copied"'));
-  assert.ok(generated.includes("const copy = async (text: string, label: () => string, key: string)"));
-  assert.ok(generated.includes('() => latest.t("generated.previewTitle")'));
-  assert.ok(generated.includes('() => reloadCommandLabel(result.shell, latest.language())'));
-  assert.ok(generated.includes('() => reloadCommandLabel(shell, latest.language())'));
+  const generatedLangEnd = generated.indexOf("}, [language]);");
+  const generatedLang = generated.slice(generated.lastIndexOf("useEffect", generatedLangEnd), generatedLangEnd);
+  assert.ok(generatedLang.includes("setPreviewAnnouncement(null);") && generatedLang.includes("setReloadAnnouncement(null);"));
+  for (const fragment of ["setError(null);", "setSyncMessage(null);", "setSyncError(null);"]) {
+    assert.equal(generatedLang.includes(fragment), false, `GeneratedFilePanel language effect must not drop ${fragment}`);
+  }
+  for (const fragment of [
+    "const [error, setError] = useState<LocalizedMessage | null>(null);",
+    "const [syncMessage, setSyncMessage] = useState<LocalizedMessage | null>(null);",
+    "const [syncError, setSyncError] = useState<LocalizedMessage | null>(null);",
+    'translate("generated.syncComplete", { revision })',
+    "{syncMessage.render(language, t)}",
+    "{syncError.render(language, t)}",
+    "{error.render(language, t)}",
+    "const copy = async (text: string, label: () => string, key: string)",
+    '() => latest.t("generated.previewTitle")',
+    '() => reloadCommandLabel(result.shell, latest.language())',
+    '() => reloadCommandLabel(shell, latest.language())',
+    'setCopyError(localized((_lang, translate) => translate("generated.copyFailed", { label: label(), error: String(reason) })))',
+  ]) {
+    assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
+  }
   assert.ok((generated.match(/setCopiedKey\(key\);/g) ?? []).length >= 3,
     "copy feedback re-arms copiedKey after a language switch cleared it mid-copy");
+
   const doctor = await source("DoctorPanel");
-  assert.ok(doctor.includes("const latest = useLatestI18n();"));
-  assert.ok(doctor.includes("const copy = useCallback(async (text: string, label: () => string, key: string)"));
-  assert.ok(doctor.includes('latest.t("doctor.labelSuggestion")'));
-  assert.ok(doctor.includes('latest.t("doctor.labelOverrideMetadata")'));
-  assert.ok(doctor.includes('latest.t("doctor.rescanComplete"'));
-  assert.ok(doctor.includes('latest.t("doctor.copyFailed"'));
-  assert.ok(doctor.includes('latest.t("doctor.actionFailed"'));
-  const uninstall = await source("UninstallPanel");
-  assert.ok(uninstall.includes("const latest = useLatestI18n();"));
-  assert.ok(uninstall.includes("uninstallErrorMessage(reason, latest.language())"));
+  const doctorLangEnd = doctor.indexOf("}, [language]);");
+  const doctorLang = doctor.slice(doctor.lastIndexOf("useEffect", doctorLangEnd), doctorLangEnd);
+  assert.ok(doctorLang.includes("setRescanAnnouncement(null);"));
+  for (const fragment of ["setActionError(null);", "setActionNotice(null);", "setCopyError(null);", "setCopyNotice(null);"]) {
+    assert.equal(doctorLang.includes(fragment), false, `DoctorPanel language effect must not drop ${fragment}`);
+  }
+  for (const fragment of [
+    "const [actionError, setActionError] = useState<LocalizedMessage | null>(null);",
+    "const [actionNotice, setActionNotice] = useState<LocalizedMessage | null>(null);",
+    "const [copyError, setCopyError] = useState<LocalizedMessage | null>(null);",
+    "const [copyNotice, setCopyNotice] = useState<LocalizedMessage | null>(null);",
+    "const copy = useCallback(async (text: string, label: () => string, key: string)",
+    '() => latest.t("doctor.labelSuggestion")',
+    '() => latest.t("doctor.labelOverrideMetadata")',
+    'latest.t("doctor.rescanComplete"',
+    "{actionError.render(language, t)}",
+    "{actionNotice.render(language, t)}",
+    "{copyError.render(language, t)}",
+    "{copyNotice.render(language, t)}",
+  ]) {
+    assert.ok(doctor.includes(fragment), `DoctorPanel is missing ${fragment}`);
+  }
+
+  // Slow async continuations still read the latest translator/language for
+  // announcements and labels (copy/completion), while message state re-renders.
+  const languageFile = await readFile(new URL("./language.tsx", import.meta.url), "utf8");
+  assert.ok(languageFile.includes("export function useLatestI18n(): LatestI18n"));
+  assert.ok(languageFile.includes("language: () => current.current.language"));
+  assert.ok(languageFile.includes("t: (key, params) => current.current.t(key, params)"));
+  assert.ok(panel.includes("const latest = useLatestI18n();"));
+  assert.ok(panel.includes('latest.t("shellSetup.shellPreviewReady", { shell: shellLabel(shell, latest.language()) })'));
+  assert.ok(panel.includes('latest.t("shellSetup.shellResultReady", { shell: shellLabel(shell, latest.language()) })'));
+  assert.ok(wizard.includes("const latest = useLatestI18n();"));
+  assert.ok(wizard.includes('latest.t("shellSetup.wizardPreviewReady"'));
+  assert.ok(wizard.includes('latest.t("shellSetup.wizardResultReady"'));
   const settingsPanel = await source("SettingsPanel");
   assert.ok(settingsPanel.includes("const latest = useLatestI18n();"));
   assert.ok(settingsPanel.includes('setSaved(translate(stored.language, "settings.saved"'));
@@ -3236,8 +3372,11 @@ test("C2: sticky Settings nav uses scoped scroll margins and scroller-only revea
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   for (const fragment of [
     "revealInMainScroll",
-    "revealInMainScroll(heading, 64)",
+    "revealInMainScroll(heading, stickySectionOffset(heading))",
     "revealInMainScroll(main)",
+    "sectionNavRef",
+    "ResizeObserver",
+    'scroller.style.setProperty("--section-nav-offset"',
   ]) {
     assert.ok(app.includes(fragment), `App is missing ${fragment}`);
   }
@@ -3249,23 +3388,28 @@ test("C2: sticky Settings nav uses scoped scroll margins and scroller-only revea
   const css = await stylesText();
   const mainScroll = ruleBody(css, ".main-scroll {");
   assert.match(mainScroll, /position:\s*relative;/);
+  assert.match(mainScroll, /--section-nav-offset:\s*64px;/);
   assert.equal(mainScroll.includes("scroll-padding-top"), false,
     "scroll-padding-top must not stack with Settings scroll-margin-top");
-  assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: 64px; \}/);
-  const settingsMargin = css.match(/\[data-page="settings"\] :where\(button, input, select, textarea, summary, a, \[tabindex\]\) \{ scroll-margin-top: 64px; \}/);
-  assert.ok(settingsMargin, "Settings focusable controls keep their 64px scroll margin");
+  assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: var\(--section-nav-offset, 64px\); \}/);
+  const settingsMargin = css.match(/\[data-page="settings"\] :where\(button, input, select, textarea, summary, a, \[tabindex\]\) \{ scroll-margin-top: var\(--section-nav-offset, 64px\); \}/);
+  assert.ok(settingsMargin, "Settings focusable controls keep their measured scroll margin");
+  assert.match(css, /\.page-section-nav a \{ scroll-margin-top: 0; \}/,
+    "sticky nav links must not scroll the page when Tab reaches them");
+  const libText = await readFile(new URL("./lib.ts", import.meta.url), "utf8");
+  assert.ok(libText.includes("export function stickySectionOffset(element: HTMLElement | null): number"));
 
   const shellPanel = await source("ShellSettingsPanel");
-  assert.ok(shellPanel.includes("revealInMainScroll(headingRef.current, 64)"));
+  assert.ok(shellPanel.includes("revealInMainScroll(headingRef.current, stickySectionOffset(headingRef.current))"));
   assert.equal(shellPanel.includes("scrollIntoView"), false,
     "Shell settings focusToken scrolls only the main scroller");
 });
 
 test("C3: heading hierarchy stays contiguous and first-run/banner containers are regions", async () => {
   const wizard = await source("ShellSetupWizard");
-  assert.ok(wizard.includes('<h2 id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>'));
-  assert.ok(wizard.includes("</h2>"));
+  assert.ok(wizard.includes('<div id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>'));
   assert.equal(wizard.includes("<h1"), false, "the first-run wizard must not add a second page h1");
+  assert.equal(/<h2/.test(wizard) || /<h3/.test(wizard), false, "startup wizard labels are non-heading inside the main flow");
   const uninstall = await source("UninstallPanel");
   assert.ok(uninstall.includes('<h3>{t("uninstall.kept")}</h3>'));
   assert.ok(uninstall.includes('<h3>{t("uninstall.removed")}</h3>'));
@@ -3275,8 +3419,8 @@ test("C3: heading hierarchy stays contiguous and first-run/banner containers are
   const riskBlock = uninstall.slice(riskStart, riskEnd);
   assert.equal(/<h4/.test(riskBlock), false, "Kept/Removed must not skip from h2 to h4");
   const banner = await source("ShellStartupBanner");
-  assert.ok(banner.includes('<h3>{shellLabel(outcome.shell, language)}</h3>'));
-  assert.equal(banner.includes("<h4"), false, "banner outcome rows must not use h4 under no h2/h3");
+  assert.ok(banner.includes('<p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>'));
+  assert.equal(/<h[1-6]/.test(banner), false, "startup banner rows must not precede the page h1 with headings");
   assert.ok(wizard.includes('className="panel shell-setup-wizard"'));
   assert.ok(wizard.includes('aria-labelledby="shell-setup-title"'),
     "the inner named section is the single wizard region");
@@ -3289,10 +3433,12 @@ test("C3: heading hierarchy stays contiguous and first-run/banner containers are
   assert.match(ruleBody(css, ".risk-column h3 {"), /margin: 0 0 var\(--space-2\);/);
   assert.match(ruleBody(css, ".risk-column h3 {"), /font-size: var\(--font-md\);/,
     "the h3 Kept/Removed titles keep the former h4 size");
-  assert.match(css, /\.shell-preview-item h3, \.shell-result-item h3 \{ margin: var\(--space-2\) 0 var\(--space-1\); font-size: var\(--font-md\); \}/);
+  assert.match(css, /\.shell-result-shell \{ margin: var\(--space-2\) 0 var\(--space-1\); font-size: var\(--font-md\); font-weight: 700; \}/);
+  assert.match(css, /\.shell-preview \.section-title, \.shell-result \.section-title \{ margin: 0 0 var\(--space-2\); font-size: var\(--font-xl\); font-weight: 700; line-height: 1\.25; \}/);
   assert.equal(css.includes(".shell-result-item h4"), false, "the dead h4 outcome rule must be removed");
   assert.match(css, /h1, \.page-title \{ font-size: var\(--font-2xl\); font-weight: 700; \}/,
-    "the wizard h2 keeps the page-title visual scale");
+    "the wizard title keeps the page-title visual scale");
+  assert.match(css, /\.page-title\[tabindex="-1"\]:focus-visible \{ outline: none; \}/);
   assert.match(css, /:where\(button, input, select, textarea, summary, a, \[tabindex\]\):focus-visible/);
 });
 
@@ -3314,7 +3460,7 @@ test("C4: status and alert roles wrap only text, never buttons or nested live re
   assert.equal(generated.includes('aria-live="polite"'), false,
     "the results list must not be a live region");
   assert.ok(generated.includes('<div className="sync-results">'));
-  assert.ok(generated.includes('{syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage}</p>}'));
+  assert.ok(generated.includes('{syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage.render(language, t)}</p>}'));
   assert.ok(generated.includes('<details className="sync-error-detail">'));
   const resultsStart = generated.indexOf('<div className="sync-results">');
   const resultsEnd = generated.indexOf("{preview && (", resultsStart);
@@ -3493,7 +3639,8 @@ test("C10: a keyboard skip link precedes the sidebar and targets the main region
     "main.focus({ preventScroll: true });",
     "revealInMainScroll(main);",
     '{i18n.t("nav.skipToMain")}',
-    '<main id="main-content" className="page-area" ref={pageAreaRef} tabIndex={-1}>',
+    'id="main-content"',
+    'ref={pageAreaRef}',
   ]) {
     assert.ok(app.includes(fragment), `App is missing ${fragment}`);
   }
@@ -3548,7 +3695,7 @@ test("C2 follow-up: ShellSettingsPanel focusToken reacts only to token changes",
     "const statusesRef = useRef(statuses);",
     "statusesRef.current = statuses;",
     "if (focusToken <= 0) return;",
-    "revealInMainScroll(headingRef.current, 64);",
+    "revealInMainScroll(headingRef.current, stickySectionOffset(headingRef.current));",
     "headingRef.current?.focus?.();",
     "if (statusesRef.current.length === 0) void loadRef.current();",
   ]) {
@@ -3562,5 +3709,115 @@ test("C2 follow-up: ShellSettingsPanel focusToken reacts only to token changes",
   const language = await readFile(new URL("./language.tsx", import.meta.url), "utf8");
   assert.ok(language.includes("const latest = useRef<LatestI18n>({"));
   assert.ok(language.includes("return latest.current;"), "the latest-i18n accessor object must be referentially stable");
+});
+
+test("review final: alias load errors stay visible across language switches and never become the empty state", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const start = app.indexOf("export function AliasesPage");
+  const end = app.indexOf("export function PlaceholderPage", start);
+  const aliases = app.slice(start, end);
+  const length = aliases.length;
+  assert.ok(start > 0 && end > start && length > 100);
+  for (const fragment of [
+    "const [loadSucceeded, setLoadSucceeded] = useState(false);",
+    "const [error, setError] = useState<LocalizedMessage | null>(null);",
+    't("aliases.loadError", { error: String(reason) })',
+    "{error.render(language, t)}",
+    "error || !loadSucceeded ? null : filtered ? (",
+    "const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language) : null;",
+    "showAutoSync(result.autoSync);",
+  ]) {
+    assert.ok(aliases.includes(fragment), `AliasesPage is missing ${fragment}`);
+  }
+  assert.equal(/useEffect\(\(\) => \{[^}]*\}, \[language\]\)/.test(aliases), false,
+    "the language switch must not clear the load error or auto-sync notice");
+  for (const key of ["aliases.loadError", "settings.retryAria", "shellSetup.retryAria"] as const) {
+    assert.ok(app.includes(key) || (await readFile(new URL("./components/SettingsPanel.tsx", import.meta.url), "utf8")).includes(key)
+      || (await readFile(new URL("./i18n.ts", import.meta.url), "utf8")).includes(`"${key}"`), `missing ${key}`);
+  }
+});
+
+test("review final: retry buttons use distinct accessible names and restore focus", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    'aria-label={i18n.t("shellSetup.retryAria")}',
+    "aria-busy={shellRetrying || undefined}",
+    "onClick={() => void retryShellState()}",
+    "startupRetryButtonRef",
+    "startupRetryFocusTargetRef",
+    'pageAreaRef.current?.querySelector<HTMLElement>(`[data-page="${page}"] h1`)?.focus()',
+  ]) {
+    assert.ok(app.includes(fragment), `App startup retry is missing ${fragment}`);
+  }
+  assert.ok(app.includes("aria-label={i18n.t(\"shellSetup.retryAria\")}") && app.includes("aria-busy={shellRetrying || undefined}"));
+  const settings = await source("SettingsPanel");
+  for (const fragment of [
+    'aria-label={t("settings.retryAria")}',
+    "const retryButtonRef = useRef<HTMLButtonElement | null>(null);",
+    "const loadErrorRef = useRef<HTMLParagraphElement | null>(null);",
+    "const retryLoad = async () => {",
+    'document.getElementById("settings-title")?.focus();',
+    "(retryButtonRef.current ?? loadErrorRef.current)?.focus();",
+  ]) {
+    assert.ok(settings.includes(fragment), `Settings retry is missing ${fragment}`);
+  }
+  assert.notEqual("settings.retryAria", "shellSetup.retryAria");
+});
+
+test("review final: startup notices render inside main before page headings", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const mainMatch = app.match(/<main\s+id="main-content"/);
+  const mainOpen = mainMatch?.index ?? -1;
+  assert.ok(mainOpen > 0, "main landmark markup must be present");
+  for (const marker of [
+    'data-testid="language-deferred-notice"',
+    'data-testid="shell-setup-banner"',
+    "<ShellStartupBanner",
+    'data-testid="shell-startup-error"',
+    'data-page="aliases"',
+  ]) {
+    assert.ok(app.indexOf(marker) > mainOpen, `${marker} must render inside <main>`);
+  }
+  assert.ok(app.indexOf("</main>") > app.indexOf('data-page="settings"'),
+    "the main landmark must stay open around the startup notices and pages");
+  assert.equal(app.includes('<main id="main-content" className="page-area"'), false,
+    "the old main-opening tag before the notices must be removed");
+  const css = await stylesText();
+  assert.match(css, /\.page-area\.has-startup-notices \{ padding-top: 0; \}/);
+  assert.match(css, /\.page-area\.has-startup-notices > div\[data-page\] \{ padding-top: var\(--space-8\); \}/);
+  assert.match(css, /\.page-area > \.shell-startup-banners \{ padding: var\(--space-4\) 0 0; width: 100%; max-width: var\(--content-max\); margin-inline: auto; flex: 0 0 auto; \}/);
+  const wizard = await source("ShellSetupWizard");
+  assert.equal(/<h[1-6]\b/.test(wizard), false,
+    "startup wizard uses a non-heading title so the page h1 comes first in DOM order");
+  const banner = await source("ShellStartupBanner");
+  assert.equal(/<h[1-6]\b/.test(banner), false,
+    "startup banner uses non-heading shell labels so the page h1 comes first in DOM order");
+});
+
+test("review final: GeneratedFilePanel runSync is request-token guarded", async () => {
+  const generated = await source("GeneratedFilePanel");
+  const start = generated.indexOf("const runSync = async");
+  const end = generated.indexOf("const copy = async", start);
+  assert.ok(start > 0 && end > start);
+  const body = generated.slice(start, end);
+  for (const fragment of [
+    "const token = ++requestToken.current;",
+    'const result = normalizeSyncRun(await tauriInvoke("sync_aliases", syncAliasesArgs()));',
+    "if (requestToken.current !== token) return;",
+    "setSyncRun(result);",
+    "if (requestToken.current !== token) return;",
+    "if (requestToken.current === token) {",
+    "setBusy((current) => (current === \"sync_aliases\" ? null : current));",
+  ]) {
+    assert.ok(body.includes(fragment), `runSync is missing ${fragment}`);
+  }
+  assert.ok(body.indexOf("if (requestToken.current !== token) return;") < body.indexOf("setSyncRun(result);"),
+    "a stale sync response must not overwrite state");
+  assert.ok(body.lastIndexOf("if (requestToken.current !== token) return;") < body.indexOf("setSyncRun(null);"),
+    "a stale sync rejection must not write the error");
+  const changeStart = generated.indexOf("const changeShell = ");
+  const change = generated.slice(changeStart, generated.indexOf("const run = async", changeStart));
+  assert.ok(change.includes("requestToken.current += 1;") && change.includes("setBusy(null);"),
+    "switching shells cancels an in-flight sync");
 });
 

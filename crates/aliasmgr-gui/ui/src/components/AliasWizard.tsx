@@ -116,8 +116,19 @@ export function AliasWizard({
     summary.scrollIntoView?.({ block: "center" });
   }, [errorFocusToken, errorFocusTarget]);
 
-  // Localized validation/save/preview messages must not survive a language switch.
-  useEffect(() => { setError(null); setFieldErrors({}); setPreviewError(null); setPreflight(null); }, [language]);
+  // Preview errors are transient; active validation messages and the
+  // structured preflight block are kept and re-translated on a language switch
+  // instead of silently disappearing.
+  useEffect(() => {
+    setPreviewError(null);
+    if (Object.keys(fieldErrors).length === 0) return;
+    const issues = aliasDraftIssues(finalizeAliasDraft(currentDraft()), language);
+    if (issues.length === 0) return;
+    const next: Partial<Record<AliasDraftField, string>> = {};
+    for (const issue of issues) next[issue.field] = issue.message;
+    setFieldErrors(next);
+    setError(issues.map((issue) => issue.message).join(" "));
+  }, [language]);
 
   // Disabling "Render preview" while it runs drops focus to <body>; return it
   // to the button when the preview settles unless focus moved elsewhere.
@@ -575,6 +586,7 @@ export function AliasWizard({
               {draft.fixed_args.map((argument, index) => (
                 <div className="row-editor-row" key={index}>
                   <input
+                    name={`alias-fixed-arg-${index + 1}`}
                     aria-label={t("wizard.fixedArgumentAria", { index: index + 1 })}
                     value={argument}
                     onChange={(event) => {
@@ -608,6 +620,7 @@ export function AliasWizard({
               {envRows.map((row, index) => (
                 <div className="row-editor-row" key={index}>
                   <input
+                    name={`alias-env-key-${index + 1}`}
                     aria-label={t("wizard.envKeyAria", { index: index + 1 })}
                     value={row.key}
                     onChange={(event) => {
@@ -620,6 +633,7 @@ export function AliasWizard({
                     spellCheck={false}
                   />
                   <input
+                    name={`alias-env-value-${index + 1}`}
                     aria-label={t("wizard.envValueAria", { index: index + 1 })}
                     value={row.value}
                     onChange={(event) => {

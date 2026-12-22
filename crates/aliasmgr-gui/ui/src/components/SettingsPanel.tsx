@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Settings, ShellStatus } from "../lib";
+import type { LocalizedMessage, Settings, ShellStatus } from "../lib";
 import {
   SHELLS,
   configDirExampleCommand,
@@ -8,6 +8,7 @@ import {
   copyToClipboard,
   detectPathPlatform,
   isImeComposing,
+  localized,
   normalizeSettings,
   parseKeepCountInput,
   resolveBusyTrigger,
@@ -54,9 +55,15 @@ export function SettingsPanel({
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [retryingLoad, setRetryingLoad] = useState(false);
+  const retryingLoadRef = useRef(false);
+  const retryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const loadErrorRef = useRef<HTMLParagraphElement | null>(null);
+  const retryFocusTargetRef = useRef<"title" | "retry" | null>(null);
+  const [retryFocusToken, setRetryFocusToken] = useState(0);
   const [platform] = useState(() => detectPathPlatform());
-  const [exampleCopied, setExampleCopied] = useState<string | null>(null);
-  const [exampleError, setExampleError] = useState<string | null>(null);
+  const [exampleCopied, setExampleCopied] = useState<LocalizedMessage | null>(null);
+  const [exampleError, setExampleError] = useState<LocalizedMessage | null>(null);
   const [pendingDiscard, setPendingDiscard] = useState<"cancel" | "reload" | null>(null);
   const discardConfirmRef = useRef<HTMLButtonElement | null>(null);
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
@@ -85,12 +92,6 @@ export function SettingsPanel({
     else if (target === "reload") reloadButtonRef.current?.focus();
   }, [pendingDiscard]);
 
-  // Localized copy notices must not survive a language switch.
-  useEffect(() => {
-    setExampleCopied(null);
-    setExampleError(null);
-  }, [language]);
-
   const load = async () => {
     setError(null);
     setSaved(null);
@@ -106,6 +107,43 @@ export function SettingsPanel({
   };
 
   useEffect(() => { void load(); }, []);
+
+  // Retry keeps the error + button mounted (focus stays on the button, never
+  // <body>); success lands on the Settings title, failure returns to Retry.
+  const retryLoad = async () => {
+    if (retryingLoadRef.current) return;
+    retryingLoadRef.current = true;
+    setRetryingLoad(true);
+    let ok = false;
+    setSaved(null);
+    setPendingDiscard(null);
+    try {
+      const value = normalizeSettings(await tauriInvoke("config_get"));
+      setLoaded(value);
+      setDraft({ ...value });
+      setLanguage(value.language);
+      setError(null);
+      ok = true;
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      retryingLoadRef.current = false;
+      setRetryingLoad(false);
+    }
+    retryFocusTargetRef.current = ok ? "title" : "retry";
+    setRetryFocusToken((value) => value + 1);
+  };
+
+  useEffect(() => {
+    if (retryFocusToken === 0) return;
+    const target = retryFocusTargetRef.current;
+    retryFocusTargetRef.current = null;
+    if (target === "title") {
+      document.getElementById("settings-title")?.focus();
+    } else if (target === "retry") {
+      (retryButtonRef.current ?? loadErrorRef.current)?.focus();
+    }
+  }, [retryFocusToken]);
 
   const draftDirty = Boolean(loaded && draft && settingsDirty(loaded, draft));
   useEffect(() => {
@@ -203,9 +241,9 @@ export function SettingsPanel({
     setExampleCopied(null);
     try {
       await copyToClipboard(exampleCommand, latest.language());
-      setExampleCopied(latest.t("settings.exampleCopied"));
+      setExampleCopied(localized((_lang, translate) => translate("settings.exampleCopied")));
     } catch (reason) {
-      setExampleError(latest.t("settings.exampleCopyFailed", { error: String(reason) }));
+      setExampleError(localized((_lang, translate) => translate("settings.exampleCopyFailed", { error: String(reason) })));
     }
   };
 
@@ -242,10 +280,19 @@ export function SettingsPanel({
       <section className="panel" aria-labelledby="settings-title">
         {error ? (
           <>
-            <p className="form-error" role="alert">{t("settings.loadError", { error })}</p>
+            <p ref={loadErrorRef} className="form-error" role="alert">{t("settings.loadError", { error })}</p>
             <div className="form-actions">
-              <button type="button" onClick={() => void load()}>{t("settings.retry")}</button>
+              <button
+                type="button"
+                ref={retryButtonRef}
+                aria-label={t("settings.retryAria")}
+                aria-busy={retryingLoad || undefined}
+                onClick={() => void retryLoad()}
+              >
+                {t("settings.retry")}
+              </button>
             </div>
+            {retryingLoad && <p role="status">{t("common.loading")}</p>}
           </>
         ) : (
           <p role="status">{t("common.loading")}</p>
@@ -301,8 +348,8 @@ export function SettingsPanel({
               {t("settings.copyExample")}
             </button>
           </span>
-          {exampleCopied && <span className="hint" role="status">{exampleCopied}</span>}
-          {exampleError && <span className="form-error" role="alert">{exampleError}</span>}
+          {exampleCopied && <span className="hint" role="status">{exampleCopied.render(language, t)}</span>}
+          {exampleError && <span className="form-error" role="alert">{exampleError.render(language, t)}</span>}
         </div>
 
         <label className="field">

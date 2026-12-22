@@ -488,3 +488,24 @@ test("tier C: landmark and skip-link copy exists in both languages", () => {
   assert.equal(t("en", "nav.skipToMain"), "Skip to main content");
   assert.equal(t("zh", "nav.skipToMain"), "跳到主内容");
 });
+
+test("review final: retry and alias load copy exists in both languages", () => {
+  for (const key of [
+    "aliases.loadError",
+    "settings.retryAria",
+    "shellSetup.retryAria",
+  ] as const) {
+    const enValue = t("en", key);
+    const zhValue = t("zh", key);
+    assert.ok(enValue.trim().length > 0, `en:${key} is empty`);
+    assert.ok(zhValue.trim().length > 0, `zh:${key} is empty`);
+    assert.notEqual(enValue, zhValue, `${key} must be translated`);
+  }
+  assert.equal(t("en", "settings.retryAria"), "Retry loading settings");
+  assert.equal(t("zh", "settings.retryAria"), "重试加载设置");
+  assert.equal(t("en", "shellSetup.retryAria"), "Retry shell status");
+  assert.equal(t("zh", "shellSetup.retryAria"), "重试检测 Shell 状态");
+  assert.equal(t("en", "aliases.loadError", { error: "boom" }), "Unable to load aliases: boom");
+  assert.equal(t("zh", "aliases.loadError", { error: "boom" }), "无法加载别名：boom");
+});
+

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  LocalizedMessage,
   ShellPathOverride,
   ShellSetupOutcome,
   ShellSetupPlan,
@@ -8,6 +9,7 @@ import type {
 } from "../lib";
 import {
   defaultWizardSelection,
+  localized,
   nextStatusAnnouncement,
   normalizeShellSetupOutcome,
   normalizeShellSetupPlan,
@@ -52,7 +54,7 @@ export function ShellSetupWizard({
   const [overrides, setOverrides] = useState<Record<string, ShellPathOverride>>({});
   const [plans, setPlans] = useState<ShellSetupPlan[]>([]);
   const [outcomes, setOutcomes] = useState<ShellSetupOutcome[]>([]);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState<"preview" | "apply" | "skip" | null>(null);
   const [applied, setApplied] = useState(false);
   const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);
@@ -60,7 +62,7 @@ export function ShellSetupWizard({
   const initialized = useRef(false);
   const previewSlot = useRef<0 | 1>(0);
   const resultSlot = useRef<0 | 1>(0);
-  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const titleRef = useRef<HTMLDivElement | null>(null);
   const busyFocusRef = useRef<BusyFocusRequest | null>(null);
   const rescanFocusRef = useRef<BusyFocusRequest | null>(null);
 
@@ -77,13 +79,12 @@ export function ShellSetupWizard({
     if (!active || active === document.body) titleRef.current?.focus();
   }, [firstRun]);
 
-  // Resolved announcements and localized action errors are rebuilt from
-  // i18n; drop them on a language switch so stale-language copy neither
-  // lingers nor replays.
+  // Resolved hidden announcements are dropped on a language switch so they
+  // neither linger nor replay; action errors are stored as LocalizedMessage
+  // and re-render in the new language instead of disappearing.
   useEffect(() => {
     setPreviewAnnouncement(null);
     setResultAnnouncement(null);
-    setActionError(null);
   }, [language]);
 
   // Default checks come from persisted intent/valid loaders, never from mere
@@ -121,11 +122,11 @@ export function ShellSetupWizard({
     invalidatePreview();
   };
 
-  const readinessMessage = (): string => {
-    if (selected.length === 0) return t("shellSetup.noneSelected");
-    if (readiness.blocked.length > 0) return t("shellSetup.wslHint");
-    return t("shellSetup.notDetectedHint");
-  };
+  const readinessMessage = (): LocalizedMessage => localized((_lang, translate) => {
+    if (selected.length === 0) return translate("shellSetup.noneSelected");
+    if (readiness.blocked.length > 0) return translate("shellSetup.wslHint");
+    return translate("shellSetup.notDetectedHint");
+  });
 
   const preview = async () => {
     setActionError(null);
@@ -155,7 +156,7 @@ export function ShellSetupWizard({
       previewSlot.current = announcement.slot;
       setPreviewAnnouncement(announcement.announcement);
     } catch (reason) {
-      setActionError(latest.t("shellSetup.applyFailed", { error: setupErrorMessage(reason, latest.language()) }));
+      setActionError(localized((lang, translate) => translate("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })));
     } finally {
       setBusy(null);
     }
@@ -168,7 +169,7 @@ export function ShellSetupWizard({
       return;
     }
     if (plans.length !== selected.length) {
-      setActionError(t("shellSetup.previewNeeded"));
+      setActionError(localized((_lang, translate) => translate("shellSetup.previewNeeded")));
       return;
     }
     setBusy("apply");
@@ -182,7 +183,7 @@ export function ShellSetupWizard({
           );
           results.push(outcome);
         } catch (reason) {
-          setActionError(latest.t("shellSetup.applyFailed", { error: setupErrorMessage(reason, latest.language()) }));
+          setActionError(localized((lang, translate) => translate("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })));
         }
       }
       setOutcomes(results);
@@ -208,7 +209,7 @@ export function ShellSetupWizard({
       await tauriInvoke("shell_setup_skip");
       onClose();
     } catch (reason) {
-      setActionError(latest.t("shellSetup.applyFailed", { error: String(reason) }));
+      setActionError(localized((_lang, translate) => translate("shellSetup.applyFailed", { error: String(reason) })));
       setBusy(null);
     }
   };
@@ -220,9 +221,9 @@ export function ShellSetupWizard({
       data-testid="shell-setup-wizard"
     >
       <div className="panel-header">
-        <h2 id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>
+        <div id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>
           {firstRun ? t("shellSetup.firstRunTitle") : t("shellSetup.title")}
-        </h2>
+        </div>
         <button
           type="button"
           onClick={(event) => {
@@ -255,7 +256,7 @@ export function ShellSetupWizard({
       </p>
 
       {error && <p className="form-error" role="alert">{t("shellSetup.wizardFailed", { error })}</p>}
-      {actionError && <p className="form-error" role="alert">{actionError}</p>}
+      {actionError && <p className="form-error" role="alert">{actionError.render(language, t)}</p>}
       {loading && statuses.length === 0 && <p role="status">{t("shellSetup.scanning")}</p>}
 
       <ul className="shell-list">
@@ -297,6 +298,7 @@ export function ShellSetupWizard({
                   <label className="field">
                     <span>{t("shellSetup.executable")}</span>
                     <input
+                      name={`shell-setup-${status.shell}-executable`}
                       value={override.executable ?? ""}
                       placeholder={status.executable ?? ""}
                       onChange={(event) => setOverride(status.shell, { executable: event.target.value })}
@@ -307,6 +309,7 @@ export function ShellSetupWizard({
                   <label className="field">
                     <span>{t("shellSetup.profile")}</span>
                     <input
+                      name={`shell-setup-${status.shell}-profile`}
                       value={override.profile ?? ""}
                       placeholder={status.loader_target ?? ""}
                       onChange={(event) => setOverride(status.shell, { profile: event.target.value })}
@@ -326,10 +329,10 @@ export function ShellSetupWizard({
 
       {plans.length > 0 && (
         <section className="shell-preview" aria-labelledby="shell-preview-title">
-          <h2 id="shell-preview-title">{t("shellSetup.previewTitle")}</h2>
+          <p id="shell-preview-title" className="section-title">{t("shellSetup.previewTitle")}</p>
           {plans.map((plan) => (
             <div className="shell-preview-item" key={plan.shell}>
-              <h3>{shellLabel(plan.shell, language)}</h3>
+              <p className="shell-result-shell">{shellLabel(plan.shell, language)}</p>
               {plan.previewTarget ? (
                 <>
                   <p>
@@ -347,10 +350,10 @@ export function ShellSetupWizard({
 
       {outcomes.length > 0 && (
         <section className="shell-result" aria-labelledby="shell-result-title">
-          <h2 id="shell-result-title">{t("shellSetup.resultTitle")}</h2>
+          <p id="shell-result-title" className="section-title">{t("shellSetup.resultTitle")}</p>
           {outcomes.map((outcome) => (
             <div className="shell-result-item" key={outcome.shell}>
-              <h3>{shellLabel(outcome.shell, language)}</h3>
+              <p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>
               <ul>
                 {shellSetupOutcomeLines(outcome, language).map((line) => (
                   <li key={line}>{line}</li>

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DoctorFinding, OverriddenDefinition, StatusAnnouncement } from "../lib";
+import type { DoctorFinding, LocalizedMessage, OverriddenDefinition, StatusAnnouncement } from "../lib";
 import {
   definitionKindLabel,
   doctorActionFor,
   doctorActionLabel,
   doctorFindingText,
   findingCodeLabel,
+  localized,
   formatCapturedAt,
   loaderErrorMessage,
   manualOnlyBoundary,
@@ -43,12 +44,12 @@ export function DoctorPanel() {
   const [overrideError, setOverrideError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [overridesLoading, setOverridesLoading] = useState(false);
-  const [copyNotice, setCopyNotice] = useState<string | null>(null);
-  const [copyError, setCopyError] = useState<string | null>(null);
+  const [copyNotice, setCopyNotice] = useState<LocalizedMessage | null>(null);
+  const [copyError, setCopyError] = useState<LocalizedMessage | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<LocalizedMessage | null>(null);
+  const [actionError, setActionError] = useState<LocalizedMessage | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [rescanAnnouncement, setRescanAnnouncement] = useState<StatusAnnouncement | null>(null);
   const rescanSlot = useRef<0 | 1>(0);
@@ -68,14 +69,9 @@ export function DoctorPanel() {
 
   const headingElement = (): HTMLElement | null => panelRef.current?.querySelector<HTMLElement>("h1") ?? null;
 
-  // Copy/action notices and localized errors are rebuilt from i18n; drop them
-  // when the language changes so no stale message survives the switch.
+  // Hidden rescan announcements are dropped on a language switch; notices and
+  // errors render from LocalizedMessage with the current language instead.
   useEffect(() => {
-    setCopyNotice(null);
-    setCopyError(null);
-    setCopiedKey(null);
-    setActionNotice(null);
-    setActionError(null);
     setRescanAnnouncement(null);
   }, [language]);
 
@@ -132,11 +128,11 @@ export function DoctorPanel() {
       await navigator.clipboard.writeText(text);
       // Re-arm the feedback key after a language switch cleared it mid-copy.
       setCopiedKey(key);
-      setCopyNotice(latest.t("doctor.copied", { label: label() }));
+      setCopyNotice(localized((_lang, translate) => translate("doctor.copied", { label: label() })));
     } catch (reason) {
       setCopiedKey(key);
       setCopyNotice(null);
-      setCopyError(latest.t("doctor.copyFailed", { label: label(), error: String(reason) }));
+      setCopyError(localized((_lang, translate) => translate("doctor.copyFailed", { label: label(), error: String(reason) })));
     }
   }, [latest]);
 
@@ -178,18 +174,18 @@ export function DoctorPanel() {
       if (action === "sync") {
         const run = normalizeSyncRun(await tauriInvoke("sync_aliases", syncAliasesArgs()));
         if (run.failed) {
-          const failures = run.results
-            .filter((result) => result.status === "failed")
-            .map((result) => `${shellLabel(result.shell, latest.language())}: ${syncFailureMessage(result.error_code, latest.language())}`)
-            .join("; ");
-          setActionError(latest.t("doctor.syncFailedResult", { error: failures }));
+          const failed = run.results.filter((result) => result.status === "failed");
+          setActionError(localized((lang, translate) => translate("doctor.syncFailedResult", {
+            error: failed
+              .map((result) => `${shellLabel(result.shell, lang)}: ${syncFailureMessage(result.error_code, lang)}`)
+              .join("; "),
+          })));
         } else {
-          setActionNotice(
-            `${latest.t("doctor.syncResult", {
-              count: run.results.length,
-              revision: run.revision,
-            })} ${latest.t("doctor.reloadAfterSync")}`,
-          );
+          const count = run.results.length;
+          const revision = run.revision;
+          setActionNotice(localized((_lang, translate) => (
+            `${translate("doctor.syncResult", { count, revision })} ${translate("doctor.reloadAfterSync")}`
+          )));
         }
       } else {
         const shell = finding.shell ?? "";
@@ -200,32 +196,29 @@ export function DoctorPanel() {
         };
         const path = typeof outcome?.target === "string" ? outcome.target : "";
         if (outcome?.installed !== true) {
-          setActionError(latest.t("doctor.installIncomplete", {
-            shell: shellLabel(shell, latest.language()),
+          setActionError(localized((lang, translate) => translate("doctor.installIncomplete", {
+            shell: shellLabel(shell, lang),
             path,
-          }));
+          })));
         } else if (outcome?.changed === false) {
-          setActionNotice(latest.t("doctor.installAlreadyPresent", {
-            shell: shellLabel(shell, latest.language()),
+          setActionNotice(localized((lang, translate) => translate("doctor.installAlreadyPresent", {
+            shell: shellLabel(shell, lang),
             path,
-          }));
+          })));
         } else {
-          setActionNotice(
-            `${latest.t("doctor.installResult", {
-              shell: shellLabel(shell, latest.language()),
-              path,
-            })} ${latest.t("doctor.reloadAfterInstall")}`,
-          );
+          setActionNotice(localized((lang, translate) => (
+            `${translate("doctor.installResult", { shell: shellLabel(shell, lang), path })} ${translate("doctor.reloadAfterInstall")}`
+          )));
         }
       }
       // Re-scan so the finding reflects the new state without a manual click.
       setReloadToken((value) => value + 1);
     } catch (reason) {
-      setActionError(latest.t("doctor.actionFailed", {
+      setActionError(localized((lang, translate) => translate("doctor.actionFailed", {
         error: action === "sync"
-          ? syncErrorMessage(reason, latest.language())
-          : loaderErrorMessage(reason, latest.language()),
-      }));
+          ? syncErrorMessage(reason, lang)
+          : loaderErrorMessage(reason, lang),
+      })));
     } finally {
       setActionBusy(null);
     }
@@ -236,8 +229,8 @@ export function DoctorPanel() {
   // Copy feedback renders next to the button that produced it.
   const copyFeedback = (key: string) => (
     <>
-      {copiedKey === key && copyError && <span className="form-error" role="alert">{copyError}</span>}
-      {copiedKey === key && copyNotice && <span className="hint" role="status">{copyNotice}</span>}
+      {copiedKey === key && copyError && <span className="form-error" role="alert">{copyError.render(language, t)}</span>}
+      {copiedKey === key && copyNotice && <span className="hint" role="status">{copyNotice.render(language, t)}</span>}
     </>
   );
 
@@ -273,8 +266,8 @@ export function DoctorPanel() {
         {rescanAnnouncement?.slot === 1 ? rescanAnnouncement.text : ""}
       </p>
 
-      {actionNotice && <p ref={actionNoticeRef} role="status" tabIndex={-1}>{actionNotice}</p>}
-      {actionError && <p ref={actionErrorRef} className="form-error" role="alert" tabIndex={-1}>{actionError}</p>}
+      {actionNotice && <p ref={actionNoticeRef} role="status" tabIndex={-1}>{actionNotice.render(language, t)}</p>}
+      {actionError && <p ref={actionErrorRef} className="form-error" role="alert" tabIndex={-1}>{actionError.render(language, t)}</p>}
       {error && <p className="form-error" role="alert">{t("doctor.loadError", { error })}</p>}
 
       {severities.length > 0 && (

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import type { LocalizedMessage } from "../lib";
 import {
+  localized,
   normalizeUninstallPreview,
   resolveBusyTrigger,
   tauriInvoke,
@@ -12,7 +14,7 @@ import {
   uninstallRiskSummary,
   type UninstallPreview,
 } from "../lib";
-import { useI18n, useLatestI18n } from "../language";
+import { useI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 
@@ -20,10 +22,9 @@ type Stage = "idle" | "reviewed" | "done";
 
 export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }) {
   const { language, t } = useI18n();
-  const latest = useLatestI18n();
   const [purge, setPurge] = useState(false);
   const [stage, setStage] = useState<Stage>("idle");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<UninstallPreview | null>(null);
   const requestToken = useRef(0);
@@ -35,9 +36,6 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const actionFocusRef = useRef<BusyFocusRequest | null>(null);
   const previousStage = useRef<Stage>("idle");
   const risk = uninstallRiskSummary(purge, language);
-
-  // Localized loader errors must not survive a language switch.
-  useEffect(() => { setError(null); }, [language]);
 
   // Step changes swap the focused button out of the tree: land focus on the
   // new step's heading, or back on Review when returning to the start.
@@ -92,7 +90,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
       setImpact(plan);
       setStage("reviewed");
     } catch (reason) {
-      if (requestToken.current === token) setError(uninstallErrorMessage(reason, latest.language()));
+      if (requestToken.current === token) setError(localized((lang) => uninstallErrorMessage(reason, lang)));
     } finally {
       if (requestToken.current === token) setBusy(false);
     }
@@ -114,7 +112,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
       setStage("done");
       onUninstalled?.();
     } catch (reason) {
-      if (requestToken.current === token) setError(uninstallErrorMessage(reason, latest.language()));
+      if (requestToken.current === token) setError(localized((lang) => uninstallErrorMessage(reason, lang)));
     } finally {
       if (requestToken.current === token) setBusy(false);
     }
@@ -252,7 +250,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
         </div>
       )}
 
-      {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error}</p>}
+      {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error.render(language, t)}</p>}
 
       <div className="form-actions">
         {stage === "reviewed" && (

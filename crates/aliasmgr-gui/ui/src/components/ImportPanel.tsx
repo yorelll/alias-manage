@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { ChangeEvent } from "react";
-import type { ImportReport, ImportSkipEntry } from "../lib";
+import type { ImportReport, ImportSkipEntry, LocalizedMessage } from "../lib";
 import {
   autoSyncNotice,
   importContentArgs,
   importReportCounts,
   importSkipEntries,
   isImportableFilename,
+  localized,
   normalizeImportReport,
   resolveBusyTrigger,
   tauriInvoke,
@@ -59,7 +60,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
   const [file, setFile] = useState<SelectedFile | null>(null);
   const [report, setReport] = useState<ImportReport | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState<"preview" | "confirm" | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -71,9 +72,6 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
   // Preview/import disable their controls while running; once finished,
   // return focus to the trigger or land on the summary/error result.
   useBusyFocus(busy !== null, focusRef);
-
-  // Invalid-file/import errors are localized at render time; clear stale copy.
-  useEffect(() => { setError(null); }, [language]);
 
   const reset = () => {
     requestToken.current += 1;
@@ -95,7 +93,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     if (!isImportableFilename(selected.name)) {
       setFile(null);
       setBusy(null);
-      setError(t("import.invalidFile"));
+      setError(localized((_lang, translate) => translate("import.invalidFile")));
       event.target.value = "";
       return;
     }
@@ -114,7 +112,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     } catch (reason) {
       if (requestToken.current === token) {
         setReport(null);
-        setError(String(reason));
+        setError(localized(() => String(reason)));
       }
     } finally {
       if (requestToken.current === token) setBusy(null);
@@ -137,7 +135,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
       setConfirmed(true);
       onImported?.();
     } catch (reason) {
-      if (requestToken.current === token) setError(String(reason));
+      if (requestToken.current === token) setError(localized(() => String(reason)));
     } finally {
       if (requestToken.current === token) setBusy(null);
     }
@@ -191,7 +189,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
           {busy === "confirm" ? t("import.importing") : t("import.reading")}
         </p>
       )}
-      {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error}</p>}
+      {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error.render(language, t)}</p>}
 
       {report && counts && (
         <div className="import-report">

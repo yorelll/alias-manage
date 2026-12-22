@@ -139,7 +139,7 @@ h4 { font-size: var(--font-md); }
 .sidebar-nav-item.active { color: var(--text-on-accent); background: var(--surface-sidebar-active); font-weight: 600; box-shadow: inset 3px 0 0 var(--focus-ring-on-dark); }
 .sidebar :focus-visible { outline-color: var(--focus-ring-on-dark); }
 .main-content { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; }
-.main-scroll { position: relative; display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
+.main-scroll { --section-nav-offset: 64px; position: relative; display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
 .page-area { flex: 1; padding: var(--space-8); min-width: 0; }
 /* Keyboard-only skip link: off-screen until focused, outside the flex flow. */
 .skip-link {
@@ -171,6 +171,7 @@ h4 { font-size: var(--font-md); }
   border: 1px solid var(--focus-ring-on-dark);
 }
 main[tabindex="-1"]:focus-visible { outline: none; }
+.page-title[tabindex="-1"]:focus-visible { outline: none; }
 .page-area > div { max-width: var(--content-max); margin-inline: auto; }
 .page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-5); }
 .page-title { margin: 0; }
@@ -463,9 +464,11 @@ input[readonly] { color: var(--text-subtle); background: var(--surface-chip); cu
 .page-section-nav { position: sticky; top: var(--space-2); z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1-5); width: fit-content; max-width: 100%; margin-top: var(--space-3); margin-bottom: var(--space-2); padding: var(--space-1-5); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); }
 .page-section-nav a { padding: var(--space-1) var(--space-2-5); border-radius: var(--radius-xs); color: var(--text-subtle); font-size: var(--font-sm); font-weight: 600; text-decoration: none; }
 .page-section-nav a:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
-#settings-title, #shell-settings-title, #uninstall-title { scroll-margin-top: 64px; }
-/* Focused Settings controls keep clear of the sticky section nav. */
-[data-page="settings"] :where(button, input, select, textarea, summary, a, [tabindex]) { scroll-margin-top: 64px; }
+#settings-title, #shell-settings-title, #uninstall-title { scroll-margin-top: var(--section-nav-offset, 64px); }
+/* Focused Settings controls keep clear of the measured sticky section nav; the
+   nav links themselves must never scroll the page when Tab reaches them. */
+[data-page="settings"] :where(button, input, select, textarea, summary, a, [tabindex]) { scroll-margin-top: var(--section-nav-offset, 64px); }
+.page-section-nav a { scroll-margin-top: 0; }
 
 /* Uninstall */
 .danger-zone { border: 1px solid var(--danger-border-soft); background: var(--surface-danger-subtle); }
@@ -488,6 +491,11 @@ input[readonly] { color: var(--text-subtle); background: var(--surface-chip); cu
 .shell-startup-banners { display: grid; gap: var(--space-2-5); padding: var(--space-4) var(--space-8) 0; }
 .shell-startup-banners { width: 100%; max-width: calc(var(--content-max) + 2 * var(--space-8)); margin-inline: auto; flex: 0 0 auto; }
 .shell-startup-banners .shell-setup-wizard { margin-top: 0; }
+/* Startup notices live inside <main> so skip-to-content reaches them while
+   keeping the original padding, width and alignment. */
+.page-area.has-startup-notices { padding-top: 0; }
+.page-area.has-startup-notices > div[data-page] { padding-top: var(--space-8); }
+.page-area > .shell-startup-banners { padding: var(--space-4) 0 0; width: 100%; max-width: var(--content-max); margin-inline: auto; flex: 0 0 auto; }
 .shell-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-3-5); border-radius: var(--radius-md); }
 .shell-banner-info { border: 1px solid var(--border-info); background: var(--surface-info-banner); }
 .shell-banner-warning { border: 1px solid var(--warning-border); background: var(--warning-bg); }
@@ -498,8 +506,8 @@ input[readonly] { color: var(--text-subtle); background: var(--surface-chip); cu
 .shell-row p { margin: var(--space-1) 0; overflow-wrap: anywhere; }
 .shell-path-editor { margin-top: var(--space-2-5); padding: var(--space-3); border: 1px dashed var(--border-info); border-radius: var(--radius-md); }
 .shell-preview, .shell-result { margin-top: var(--space-3); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); overflow-wrap: anywhere; }
-.shell-preview h2, .shell-result h2 { margin-bottom: var(--space-2); }
-.shell-preview-item h3, .shell-result-item h3 { margin: var(--space-2) 0 var(--space-1); font-size: var(--font-md); }
+.shell-preview .section-title, .shell-result .section-title { margin: 0 0 var(--space-2); font-size: var(--font-xl); font-weight: 700; line-height: 1.25; }
+.shell-result-shell { margin: var(--space-2) 0 var(--space-1); font-size: var(--font-md); font-weight: 700; }
 .shell-result ul { margin: var(--space-1) 0; padding-left: var(--space-4-5); overflow-wrap: anywhere; }
 .shell-settings { margin-top: var(--space-6); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-alt); }
 .sync-results { margin-top: var(--space-3-5); }
@@ -541,4 +549,7 @@ input[readonly] { color: var(--text-subtle); background: var(--surface-chip); cu
   .alias-wizard { padding: var(--space-4); }
   .detail-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-0-5); }
   .shell-startup-banners { padding: var(--space-3) var(--space-4) 0; }
+  .page-area.has-startup-notices { padding-top: 0; }
+  .page-area.has-startup-notices > div[data-page] { padding-top: var(--space-4); }
+  .page-area > .shell-startup-banners { padding: var(--space-3) 0 0; }
 }

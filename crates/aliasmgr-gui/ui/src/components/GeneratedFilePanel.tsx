@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { StatusAnnouncement, SyncRun } from "../lib";
+import type { LocalizedMessage, StatusAnnouncement, SyncRun } from "../lib";
 import {
   SHELLS,
   copyToClipboard,
   generatedPreviewErrorMessage,
   loaderErrorMessage,
+  localized,
   nextStatusAnnouncement,
   normalizeSyncRun,
   reloadCommandExplanation,
@@ -29,14 +30,14 @@ export function GeneratedFilePanel() {
   const [shell, setShell] = useState<string>("bash");
   const [preview, setPreview] = useState("");
   const [reload, setReload] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedMessage | null>(null);
+  const [copied, setCopied] = useState<LocalizedMessage | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [copyError, setCopyError] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState<RunKind | null>(null);
   const [syncRun, setSyncRun] = useState<SyncRun | null>(null);
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
-  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncMessage, setSyncMessage] = useState<LocalizedMessage | null>(null);
+  const [syncError, setSyncError] = useState<LocalizedMessage | null>(null);
   const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);
   const [reloadAnnouncement, setReloadAnnouncement] = useState<StatusAnnouncement | null>(null);
   const requestToken = useRef(0);
@@ -48,16 +49,9 @@ export function GeneratedFilePanel() {
   // return focus to that button unless the user moved on.
   useBusyFocus(busy !== null, focusRef);
 
-  // Copy/sync notices and localized errors are cleared on language change so a
-  // stale message cannot survive a switch.
+  // Hidden announcements are not replayed after a language switch; notices
+  // and errors are LocalizedMessage state and re-render in the new language.
   useEffect(() => {
-    setCopied(null);
-    setCopiedKey(null);
-    setCopyError(null);
-    setError(null);
-    setSyncMessage(null);
-    setSyncError(null);
-    // Resolved announcements are not replayed in the new language.
     setPreviewAnnouncement(null);
     setReloadAnnouncement(null);
   }, [language]);
@@ -105,11 +99,11 @@ export function GeneratedFilePanel() {
       }
     } catch (reason) {
       if (requestToken.current === token) {
-        setError(
+        setError(localized((lang) => (
           command === "generated_preview"
-            ? generatedPreviewErrorMessage(reason, latest.language())
-            : String(reason),
-        );
+            ? generatedPreviewErrorMessage(reason, lang)
+            : String(reason)
+        )));
       }
     } finally {
       if (requestToken.current === token) setBusy(null);
@@ -118,6 +112,7 @@ export function GeneratedFilePanel() {
 
   const runSync = async (trigger?: Element | null) => {
     focusRef.current = { target: resolveBusyTrigger(trigger) };
+    const token = ++requestToken.current;
     setBusy("sync_aliases");
     setSyncError(null);
     setSyncMessage(null);
@@ -126,23 +121,28 @@ export function GeneratedFilePanel() {
     setCopyError(null);
     try {
       const result = normalizeSyncRun(await tauriInvoke("sync_aliases", syncAliasesArgs()));
+      if (requestToken.current !== token) return;
       setSyncRun(result);
       if (result.results.length === 0) {
-        setSyncMessage(latest.t("generated.syncNoShells"));
+        setSyncMessage(localized((_lang, translate) => translate("generated.syncNoShells")));
       } else if (result.failed) {
-        setSyncMessage(latest.t("generated.syncFailed"));
+        setSyncMessage(localized((_lang, translate) => translate("generated.syncFailed")));
       } else {
-        setSyncMessage(latest.t("generated.syncComplete", { revision: result.revision }));
+        const revision = result.revision;
+        setSyncMessage(localized((_lang, translate) => translate("generated.syncComplete", { revision })));
       }
       // The selected shell's preview is stale after a sync.
       setPreview("");
       setPreviewAnnouncement(null);
       setError(null);
     } catch (reason) {
+      if (requestToken.current !== token) return;
       setSyncRun(null);
-      setSyncError(latest.t("generated.syncError", { error: syncErrorMessage(reason, latest.language()) }));
+      setSyncError(localized((lang, translate) => translate("generated.syncError", { error: syncErrorMessage(reason, lang) })));
     } finally {
-      setBusy((current) => (current === "sync_aliases" ? null : current));
+      if (requestToken.current === token) {
+        setBusy((current) => (current === "sync_aliases" ? null : current));
+      }
     }
   };
 
@@ -153,19 +153,18 @@ export function GeneratedFilePanel() {
     setCopiedKey(key);
     try {
       await copyToClipboard(text, latest.language());
-      // Re-arm the feedback key after a language switch cleared it mid-copy.
       setCopiedKey(key);
-      setCopied(latest.t("generated.copied", { label: label() }));
+      setCopied(localized((_lang, translate) => translate("generated.copied", { label: label() })));
     } catch (reason) {
       setCopiedKey(key);
       setCopied(null);
-      setCopyError(latest.t("generated.copyFailed", { label: label(), error: String(reason) }));
+      setCopyError(localized((_lang, translate) => translate("generated.copyFailed", { label: label(), error: String(reason) })));
     }
   };
   const copyFeedback = (key: string) => (
     <>
-      {copiedKey === key && copyError && <span className="form-error" role="alert">{copyError}</span>}
-      {copiedKey === key && copied && <span className="hint" role="status">{copied}</span>}
+      {copiedKey === key && copyError && <span className="form-error" role="alert">{copyError.render(language, t)}</span>}
+      {copiedKey === key && copied && <span className="hint" role="status">{copied.render(language, t)}</span>}
     </>
   );
 
@@ -214,9 +213,9 @@ export function GeneratedFilePanel() {
         {reloadAnnouncement?.slot === 1 ? reloadAnnouncement.text : ""}
       </p>
 
-      {syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage}</p>}
-      {syncError && <p className="form-error" role="alert">{syncError}</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage.render(language, t)}</p>}
+      {syncError && <p className="form-error" role="alert">{syncError.render(language, t)}</p>}
+      {error && <p className="form-error" role="alert">{error.render(language, t)}</p>}
 
       {syncRun && syncRun.results.length > 0 && (
         <div className="sync-results">

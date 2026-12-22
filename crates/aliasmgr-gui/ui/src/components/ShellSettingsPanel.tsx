@@ -3,6 +3,7 @@ import type {
   LoaderAction,
   LoaderActionOutcome,
   LoaderActionPlan,
+  LocalizedMessage,
   ShellPathOverride,
   ShellSetupOutcome,
   ShellSetupPlan,
@@ -13,6 +14,7 @@ import {
   focusIsLost,
   loaderActionErrorMessage,
   loaderActionOutcomeLines,
+  localized,
   normalizeLoaderActionOutcome,
   normalizeLoaderActionPlan,
   normalizeShellSetupOutcome,
@@ -31,6 +33,7 @@ import {
   shellSetupOutcomeLines,
   shellSourceLabel,
   setupErrorMessage,
+  stickySectionOffset,
   tauriInvoke,
 } from "../lib";
 import { useI18n, useLatestI18n } from "../language";
@@ -62,8 +65,8 @@ export function ShellSettingsPanel({
   // A non-empty initial snapshot is adopted in place below, so no scan runs
   // for it; only an empty snapshot needs to show loading until shell_status.
   const [loading, setLoading] = useState(initialStatuses.length === 0);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedMessage | null>(null);
+  const [notice, setNotice] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [overrides, setOverrides] = useState<Record<string, ShellPathOverride>>({});
@@ -71,7 +74,7 @@ export function ShellSettingsPanel({
   const [outcome, setOutcome] = useState<ShellSetupOutcome | null>(null);
   const [loaderPlan, setLoaderPlan] = useState<LoaderActionPlan | null>(null);
   const [loaderOutcome, setLoaderOutcome] = useState<LoaderActionOutcome | null>(null);
-  const [loaderError, setLoaderError] = useState<string | null>(null);
+  const [loaderError, setLoaderError] = useState<LocalizedMessage | null>(null);
   const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);
   const [resultAnnouncement, setResultAnnouncement] = useState<StatusAnnouncement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -94,15 +97,12 @@ export function ShellSettingsPanel({
     initialStatuses.length > 0 ? initialStatuses : null,
   );
 
-  // Resolved announcements and localized notices/errors are rebuilt from
-  // i18n; drop them on a language switch so stale-language copy neither
-  // lingers nor replays. Structured plans/outcomes stay until the next action.
+  // Resolved hidden announcements are dropped on a language switch so they
+  // neither linger nor replay; notices/errors are stored as LocalizedMessage
+  // and re-render in the new language instead of being silently discarded.
   useEffect(() => {
     setPreviewAnnouncement(null);
     setResultAnnouncement(null);
-    setNotice(null);
-    setError(null);
-    setLoaderError(null);
   }, [language]);
 
   // Row actions disable their own trigger; once the action settles, return
@@ -152,7 +152,7 @@ export function ShellSettingsPanel({
     try {
       setStatuses(normalizeShellStatuses(await tauriInvoke("shell_status")));
     } catch (reason) {
-      setError(latest.t("shellSetup.rescanFailed", { error: String(reason) }));
+      setError(localized((_lang, t) => t("shellSetup.rescanFailed", { error: String(reason) })));
     } finally {
       setLoading(false);
     }
@@ -187,7 +187,7 @@ export function ShellSettingsPanel({
   // scroll Settings back to Shell integration.
   useEffect(() => {
     if (focusToken <= 0) return;
-    revealInMainScroll(headingRef.current, 64);
+    revealInMainScroll(headingRef.current, stickySectionOffset(headingRef.current));
     headingRef.current?.focus?.();
     if (statusesRef.current.length === 0) void loadRef.current();
   }, [focusToken]);
@@ -217,10 +217,10 @@ export function ShellSettingsPanel({
         shellSetShellEnabledArgs(shell, false),
       );
       replaceStatuses(next as ShellStatus[]);
-      setNotice(latest.t("shellSetup.status.disabled"));
+      setNotice(localized((_lang, t) => t("shellSetup.status.disabled")));
       onChanged?.();
     } catch (reason) {
-      setError(setupErrorMessage(reason, latest.language()));
+      setError(localized((lang) => setupErrorMessage(reason, lang)));
     } finally {
       setBusy(null);
     }
@@ -247,7 +247,7 @@ export function ShellSettingsPanel({
       previewSlot.current = announcement.slot;
       setPreviewAnnouncement(announcement.announcement);
     } catch (reason) {
-      setError(latest.t("shellSetup.applyFailed", { error: setupErrorMessage(reason, latest.language()) }));
+      setError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })));
     } finally {
       setBusy(null);
     }
@@ -296,10 +296,10 @@ export function ShellSettingsPanel({
       resultSlot.current = announcement.slot;
       setResultAnnouncement(announcement.announcement);
       await load();
-      setNotice(latest.t("shellSetup.resultConfigSaved", { shell: shellLabel(shell, latest.language()) }));
+      setNotice(localized((lang, t) => t("shellSetup.resultConfigSaved", { shell: shellLabel(shell, lang) })));
       onChanged?.();
     } catch (reason) {
-      setError(latest.t("shellSetup.applyFailed", { error: setupErrorMessage(reason, latest.language()) }));
+      setError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })));
     } finally {
       setBusy(null);
     }
@@ -324,9 +324,9 @@ export function ShellSettingsPanel({
       );
       setLoaderPlan(next);
     } catch (reason) {
-      setError(latest.t("shellSetup.loaderAction.planFailed", {
-        error: loaderActionErrorMessage(reason, latest.language()),
-      }));
+      setError(localized((lang, t) => t("shellSetup.loaderAction.planFailed", {
+        error: loaderActionErrorMessage(reason, lang),
+      })));
     } finally {
       setBusy(null);
     }
@@ -357,9 +357,9 @@ export function ShellSettingsPanel({
       setLoaderPlan(null);
       onChanged?.();
     } catch (reason) {
-      setLoaderError(latest.t("shellSetup.loaderAction.applyFailed", {
-        error: loaderActionErrorMessage(reason, latest.language()),
-      }));
+      setLoaderError(localized((lang, t) => t("shellSetup.loaderAction.applyFailed", {
+        error: loaderActionErrorMessage(reason, lang),
+      })));
       // The loader block may already have been written/removed before saving
       // shells.enabled failed; refresh statuses while keeping the dialog error.
       await load();
@@ -393,8 +393,8 @@ export function ShellSettingsPanel({
       </div>
       <p className="hint">{t("shellSetup.settingsHint")}</p>
 
-      {notice && <p role="status">{notice}</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {notice && <p role="status">{notice.render(language, t)}</p>}
+      {error && <p className="form-error" role="alert">{error.render(language, t)}</p>}
       {loading && statuses.length === 0 && <p role="status">{t("shellSetup.scanning")}</p>}
       <p className="visually-hidden" role="status" data-testid="shell-preview-status">
         {plan && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
@@ -537,6 +537,7 @@ export function ShellSettingsPanel({
                       <span>{t("shellSetup.executable")}</span>
                       <input
                         ref={isEditing ? firstEditorInputRef : undefined}
+                        name={`shell-${status.shell}-executable`}
                         value={override.executable ?? ""}
                         placeholder={status.executable ?? ""}
                         onChange={(event) => setOverrides((current) => ({
@@ -555,6 +556,7 @@ export function ShellSettingsPanel({
                     <label className="field">
                       <span>{t("shellSetup.profile")}</span>
                       <input
+                        name={`shell-${status.shell}-profile`}
                         value={override.profile ?? ""}
                         placeholder={status.loader_target ?? plan?.defaultProfile ?? ""}
                         onChange={(event) => setOverrides((current) => ({
@@ -672,7 +674,7 @@ export function ShellSettingsPanel({
         <ShellLoaderDialog
           plan={loaderPlan}
           busy={busy !== null}
-          error={loaderError}
+          error={loaderError ? loaderError.render(language, t) : null}
           onConfirm={() => void confirmLoaderAction()}
           onCancel={cancelLoaderAction}
           opener={loaderOpenerRef.current}

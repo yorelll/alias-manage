@@ -12,7 +12,7 @@ import { ShellSetupWizard } from "./components/ShellSetupWizard";
 import { ShellStartupBanner } from "./components/ShellStartupBanner";
 import { UninstallPanel } from "./components/UninstallPanel";
 import { Icon } from "./components/Icon";
-import type { AliasDto, AliasRowAction, AutoSyncNotice, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
+import type { AliasDto, AliasRowAction, AutoSync, LocalizedMessage, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
 import {
   type StartupStatus,
   type Page,
@@ -23,6 +23,7 @@ import {
   claimAliasBusy,
   clearAliasFilters,
   isImeComposing,
+  localized,
   releaseAliasBusy,
   decideExternalLanguage,
   mergeEditedAlias,
@@ -35,13 +36,14 @@ import {
   searchAliasesArgs,
   revealInMainScroll,
   statusShellText,
+  stickySectionOffset,
   statusSummaryText,
   tauriInvoke,
   toggleAliasEnabled,
   usesFilteredSearch,
 } from "./lib";
 import { DEFAULT_LANGUAGE, type Language, htmlLang } from "./i18n";
-import { I18nContext, useI18n, useLatestI18n } from "./language";
+import { I18nContext, useI18n } from "./language";
 import type { I18nContextValue } from "./language";
 import { t as translate } from "./i18n";
 
@@ -123,7 +125,7 @@ function revealSettingsSection(id: string) {
   // not mounted yet; land on the Settings heading instead of ignoring the link.
   const heading = document.getElementById(id) ?? document.getElementById("settings-title");
   if (!heading) return;
-  revealInMainScroll(heading, 64);
+  revealInMainScroll(heading, stickySectionOffset(heading));
   heading.focus({ preventScroll: true });
 }
 
@@ -131,7 +133,6 @@ type WizardState = { mode: "create" } | { mode: "edit"; alias: AliasDto };
 
 export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, shellStatuses = [] }: { refreshToken?: number; onOpenImport?: () => void; onOpenShellSetup?: () => void; shellStatuses?: ShellStatus[] }) {
   const { language, t } = useI18n();
-  const latest = useLatestI18n();
   const [aliases, setAliases] = useState<AliasDto[]>([]);
   const [tagCounts, setTagCounts] = useState<Record<string, number>>({});
   const [query, setQuery] = useState("");
@@ -142,8 +143,9 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [deletedAliasId, setDeletedAliasId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [syncNotice, setSyncNotice] = useState<AutoSyncNotice | null>(null);
+  const [loadSucceeded, setLoadSucceeded] = useState(false);
+  const [error, setError] = useState<LocalizedMessage | null>(null);
+  const [syncAutoSync, setSyncAutoSync] = useState<AutoSync | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [busyAliases, setBusyAliases] = useState<Record<string, AliasRowAction>>({});
   const [searching, setSearching] = useState(false);
@@ -198,10 +200,14 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
           : await tauriInvoke("list_aliases");
         if (!cancelled) {
           setAliases(result as AliasDto[]);
+          setLoadSucceeded(true);
           setError(null);
         }
       } catch (reason) {
-        if (!cancelled) setError(String(reason));
+        if (!cancelled) {
+          setLoadSucceeded(false);
+          setError(localized((_lang, t) => t("aliases.loadError", { error: String(reason) })));
+        }
       } finally {
         if (!cancelled) {
           hasLoaded.current = true;
@@ -219,16 +225,11 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
     let cancelled = false;
     tauriInvoke("tag_counts")
       .then((value) => { if (!cancelled) setTagCounts(value as Record<string, number>); })
-      .catch((reason) => { if (!cancelled) setError(String(reason)); });
+      .catch((reason) => {
+        if (!cancelled) setError(localized((_lang, t) => t("aliases.loadError", { error: String(reason) })));
+      });
     return () => { cancelled = true; };
   }, [reloadToken, refreshToken]);
-
-  // Auto-sync notices and row errors hold localized copy; drop them on a
-  // language switch so the previous language cannot linger in the UI.
-  useEffect(() => {
-    setSyncNotice(null);
-    setError(null);
-  }, [language]);
 
   const refresh = () => setReloadToken((value) => value + 1);
 
@@ -247,7 +248,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
     setBusyAliases(next);
   };
 
-  const showRowError = (message: string) => {
+  const showRowError = (message: LocalizedMessage) => {
     setError(message);
     setErrorFocusToken((value) => value + 1);
   };
@@ -261,8 +262,8 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
     setDeleteArmed(false);
   };
 
-  const showAutoSync = (notice: AutoSyncNotice) => {
-    setSyncNotice(notice.tone === "none" ? null : notice);
+  const showAutoSync = (autoSync: AutoSync) => {
+    setSyncAutoSync(autoSync);
   };
 
   const executeDelete = async (alias: AliasDto) => {
@@ -271,13 +272,13 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
       const result = normalizeDeleteAliasResult(
         await tauriInvoke("delete_alias", { id: alias.id }),
       );
-      showAutoSync(autoSyncNotice(result.autoSync, latest.language()));
+      showAutoSync(result.autoSync);
       setDeletedAliasId(alias.id);
       cancelDelete();
       setError(null);
       refresh();
     } catch (reason) {
-      showRowError(String(reason));
+      showRowError(localized(() => String(reason)));
     } finally {
       releaseRowBusy(alias.id);
     }
@@ -312,7 +313,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
         setError(null);
         return { error: null, preflight: result.preflight };
       }
-      showAutoSync(autoSyncNotice(result.autoSync, latest.language()));
+      showAutoSync(result.autoSync);
       cancelDelete();
       setWizard(null);
       setError(null);
@@ -320,7 +321,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
       return { error: null, preflight: null };
     } catch (reason) {
       const message = String(reason);
-      setError(message);
+      setError(localized(() => message));
       return { error: message, preflight: null };
     }
   };
@@ -332,21 +333,22 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
         await tauriInvoke("update_alias", { alias: toggleAliasEnabled(alias) }),
       );
       if (!result.saved) {
-        showRowError(preflightMessage(result.preflight, latest.language()));
+        showRowError(localized((lang) => preflightMessage(result.preflight, lang)));
         return;
       }
-      showAutoSync(autoSyncNotice(result.autoSync, latest.language()));
+      showAutoSync(result.autoSync);
       cancelDelete();
       setError(null);
       refresh();
     } catch (reason) {
-      showRowError(String(reason));
+      showRowError(localized(() => String(reason)));
     } finally {
       releaseRowBusy(alias.id);
     }
   };
 
   const filtered = usesFilteredSearch(query, selectedTags);
+  const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language) : null;
 
   return (
     <div data-testid="aliases-page" tabIndex={-1}>
@@ -367,7 +369,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
           tabIndex={-1}
           data-testid="aliases-error"
         >
-          {error}
+          {error.render(language, t)}
         </p>
       )}
       {syncNotice && syncNotice.tone !== "none" && (
@@ -428,7 +430,7 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
       {loading ? (
         <p className="alias-loading" role="status">{t("aliases.loading")}</p>
       ) : aliases.length === 0 ? (
-        error ? null : filtered ? (
+        error || !loadSucceeded ? null : filtered ? (
           <ul className="alias-list" aria-busy={searching || undefined}><li className="alias-list-empty"><span>{t("aliases.noMatches")}</span></li></ul>
         ) : (
           <ul className="alias-list" aria-busy={searching || undefined}><li className="alias-list-empty"><Icon name="terminal" size={24} /><span>{t("aliases.empty")}</span></li></ul>
@@ -481,8 +483,14 @@ export function App() {
   const [showShellWizard, setShowShellWizard] = useState(false);
   const [ignoredShellWarnings, setIgnoredShellWarnings] = useState<string[]>([]);
   const [shellPanelToken, setShellPanelToken] = useState(0);
+  const [shellRetrying, setShellRetrying] = useState(false);
+  const shellRetryingRef = useRef(false);
+  const startupRetryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const startupRetryFocusTargetRef = useRef<"page" | "retry" | null>(null);
+  const [startupRetryFocusToken, setStartupRetryFocusToken] = useState(0);
   const syncPageRef = useRef<HTMLDivElement | null>(null);
   const pageAreaRef = useRef<HTMLElement | null>(null);
+  const sectionNavRef = useRef<HTMLElement | null>(null);
   const focusSyncAfterNavigation = useRef(false);
   const focusPageHeading = useRef(false);
   const focusAfterWizardClose = useRef(false);
@@ -502,6 +510,17 @@ export function App() {
     } finally {
       setShellStateLoading(false);
     }
+  };
+
+  const retryShellState = async () => {
+    if (shellRetryingRef.current) return;
+    shellRetryingRef.current = true;
+    setShellRetrying(true);
+    const state = await loadShellState();
+    shellRetryingRef.current = false;
+    setShellRetrying(false);
+    startupRetryFocusTargetRef.current = state ? "page" : "retry";
+    setStartupRetryFocusToken((value) => value + 1);
   };
 
   const openShellSetup = () => {
@@ -609,6 +628,46 @@ export function App() {
     baselineLanguageRef.current = baseline;
   }, []);
 
+  // Retry on the startup error banner keeps focus on the button while the
+  // request runs; on success it lands on the current page heading, and on
+  // failure back on the still-visible Retry button.
+  useEffect(() => {
+    if (startupRetryFocusToken === 0) return;
+    const target = startupRetryFocusTargetRef.current;
+    startupRetryFocusTargetRef.current = null;
+    if (target === "page") {
+      pageAreaRef.current?.querySelector<HTMLElement>(`[data-page="${page}"] h1`)?.focus();
+    } else if (target === "retry") {
+      startupRetryButtonRef.current?.focus();
+    }
+  }, [startupRetryFocusToken, page]);
+
+  // Measure the sticky Settings section nav (it wraps at 320px/400% zoom);
+  // CSS scroll-margin and revealInMainScroll share the same clearance.
+  useEffect(() => {
+    const nav = sectionNavRef.current;
+    if (!nav) return;
+    const measure = () => {
+      const rect = nav.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const scroller = nav.closest<HTMLElement>(".main-scroll");
+      if (!scroller) return;
+      const top = parseFloat(getComputedStyle(nav).top) || 0;
+      scroller.style.setProperty("--section-nav-offset", `${Math.round(rect.height + top + 14)}px`);
+    };
+    measure();
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(nav);
+    }
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [page, language]);
+
   useEffect(() => {
     if (page === "sync" && focusSyncAfterNavigation.current) {
       focusSyncAfterNavigation.current = false;
@@ -668,6 +727,7 @@ export function App() {
   };
 
   const refreshShellState = () => { void loadShellState(); };
+  const hasStartupNotices = Boolean(pendingExternalLanguage || showShellWizard || shellState || shellStateError);
 
   return (
     <I18nContext.Provider value={i18n}>
@@ -693,6 +753,12 @@ export function App() {
         </nav>
         <div className="main-content">
           <div className="main-scroll">
+          <main
+            id="main-content"
+            className={hasStartupNotices ? "page-area has-startup-notices" : "page-area"}
+            ref={pageAreaRef}
+            tabIndex={-1}
+          >
           {pendingExternalLanguage && (
             <div className="shell-startup-banners" data-testid="language-deferred-notice">
               <div className="shell-banner shell-banner-warning" role="status">
@@ -729,13 +795,19 @@ export function App() {
                   <strong>{i18n.t("shellSetup.startupErrorTitle")}</strong>
                   <p className="hint">{i18n.t("shellSetup.wizardFailed", { error: shellStateError })}</p>
                 </div>
-                <button type="button" className="btn-secondary" onClick={() => void loadShellState()}>
+                <button
+                  type="button"
+                  ref={startupRetryButtonRef}
+                  className="btn-secondary"
+                  aria-label={i18n.t("shellSetup.retryAria")}
+                  aria-busy={shellRetrying || undefined}
+                  onClick={() => void retryShellState()}
+                >
                   {i18n.t("shellSetup.retry")}
                 </button>
               </div>
             </div>
           )}
-          <main id="main-content" className="page-area" ref={pageAreaRef} tabIndex={-1}>
             {/* Pages stay mounted so drafts survive navigation; inactive pages
                 are hidden from layout, the accessibility tree, and tab order. */}
             <div hidden={page !== "aliases"} data-page="aliases"><AliasesPage refreshToken={dataVersion} onOpenImport={openImportPage} onOpenShellSetup={openShellSetup} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} /></div>
@@ -750,7 +822,7 @@ export function App() {
               <div className="page-header">
                 <h1 id="settings-title" className="page-title" tabIndex={-1}>{i18n.t("settings.title")}</h1>
               </div>
-              <nav className="page-section-nav" aria-label={i18n.t("settings.navAria")}>
+              <nav className="page-section-nav" aria-label={i18n.t("settings.navAria")} ref={sectionNavRef}>
                 {SETTINGS_SECTIONS.map((section) => (
                   <a
                     key={section.id}
