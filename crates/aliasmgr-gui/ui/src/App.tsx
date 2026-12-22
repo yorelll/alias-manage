@@ -716,7 +716,7 @@ export function App() {
             </div>
           )}
           {showShellWizard && (
-            <div className="shell-startup-banners" data-testid="shell-setup-banner">
+            <div className="shell-startup-banners" data-testid="shell-setup-banner" role="region" aria-label={i18n.t("shellSetup.wizardRegion")}>
               <ShellSetupWizard
                 statuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
                 loading={shellStateLoading}

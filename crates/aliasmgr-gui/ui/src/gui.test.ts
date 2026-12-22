@@ -1541,7 +1541,7 @@ test("A8: pages share one title scale, start position and header spacing", async
   assert.match(doctor, /<h1 className="page-title" tabIndex=\{-1\}>/);
   assert.ok(settings.includes('aria-labelledby="settings-title"'));
   assert.equal(settings.includes("<h1"), false, "the Settings panel must not render a duplicate page h1");
-  assert.match(shellWizard, /<h1 id="shell-setup-title" className="page-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
+  assert.match(shellWizard, /<h2 id="shell-setup-title" className="page-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   assert.match(app, /<main className="page-area" ref=\{pageAreaRef\}>/);
   assert.match(app, /<h1 className="page-title" tabIndex=\{-1\}>\{i18n\.t\("sync\.title"\)\}<\/h1>/);
@@ -2630,8 +2630,14 @@ test("R9: async previews, results and rescans announce completion", async () => 
   }
   assert.equal(generated.includes('{preview ? t("generated.previewReady") : ""}'), false,
     "announcements must not derive from the preview body, so repeats stay silent");
-  assert.ok(generated.includes('className="sync-results" aria-live="polite"'),
-    "the existing sync result live region stays in place");
+  assert.ok(generated.includes('<div className="sync-results">'),
+    "sync results keep their list structure");
+  assert.equal(generated.includes('className="sync-results" aria-live="polite"'), false,
+    "the result list is not a live region wrapping its buttons and alerts");
+  assert.ok(generated.includes('{syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage}</p>}'),
+    "the pure sync summary remains the status announcement");
+  assert.ok(generated.includes('<details className="sync-error-detail">'),
+    "sync error details keep their plain disclosure structure");
   const generatedStart = generated.indexOf("useEffect(() => {");
   const generatedLanguage = generated.slice(generatedStart, generated.indexOf("[language]", generatedStart));
   assert.ok(generatedLanguage.includes("setPreviewAnnouncement(null);")
@@ -2777,7 +2783,7 @@ test("R10: uninstall steps and the first-run wizard hand focus to the next conte
     "if (!firstRun) return;",
     "const active = document.activeElement;",
     "if (!active || active === document.body) titleRef.current?.focus();",
-    "<h1 id=\"shell-setup-title\" className=\"page-title\" ref={titleRef} tabIndex={-1}>",
+    "<h2 id=\"shell-setup-title\" className=\"page-title\" ref={titleRef} tabIndex={-1}>",
   ]) {
     assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
   }
@@ -3193,5 +3199,76 @@ test("C2: sticky Settings nav reveal math and focusin correction", async () => {
   assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: 64px; \}/);
   const settingsMargin = css.match(/\[data-page="settings"\] :where\(button, input, select, textarea, summary, a, \[tabindex\]\) \{ scroll-margin-top: 64px; \}/);
   assert.ok(settingsMargin, "Settings focusable controls must reserve space for the sticky nav");
+});
+
+test("C3: heading hierarchy stays contiguous and first-run/banner containers are regions", async () => {
+  const wizard = await source("ShellSetupWizard");
+  assert.ok(wizard.includes('<h2 id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>'));
+  assert.ok(wizard.includes("</h2>"));
+  assert.equal(wizard.includes("<h1"), false, "the first-run wizard must not add a second page h1");
+  const uninstall = await source("UninstallPanel");
+  assert.ok(uninstall.includes('<h3>{t("uninstall.kept")}</h3>'));
+  assert.ok(uninstall.includes('<h3>{t("uninstall.removed")}</h3>'));
+  const riskStart = uninstall.indexOf('<div className="risk-summary"');
+  const riskEnd = uninstall.indexOf('<p className="boundary-note"', riskStart);
+  assert.ok(riskStart > 0 && riskEnd > riskStart);
+  const riskBlock = uninstall.slice(riskStart, riskEnd);
+  assert.equal(/<h4/.test(riskBlock), false, "Kept/Removed must not skip from h2 to h4");
+  const banner = await source("ShellStartupBanner");
+  assert.ok(banner.includes('<h3>{shellLabel(outcome.shell, language)}</h3>'));
+  assert.equal(banner.includes("<h4"), false, "banner outcome rows must not use h4 under no h2/h3");
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.ok(app.includes('data-testid="shell-setup-banner" role="region" aria-label={i18n.t("shellSetup.wizardRegion")}'));
+  assert.match(banner, /className="shell-startup-banners"\s+data-testid="shell-startup-banner"\s+role="region"\s+aria-label=\{t\("shellSetup\.bannerRegion"\)\}/);
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".risk-column h3 {"), /margin: 0 0 var\(--space-2\);/);
+  assert.match(ruleBody(css, ".risk-column h3 {"), /font-size: var\(--font-md\);/,
+    "the h3 Kept/Removed titles keep the former h4 size");
+  assert.match(css, /\.shell-preview-item h3, \.shell-result-item h3 \{ margin: var\(--space-2\) 0 var\(--space-1\); font-size: var\(--font-md\); \}/);
+  assert.equal(css.includes(".shell-result-item h4"), false, "the dead h4 outcome rule must be removed");
+  assert.match(css, /h1, \.page-title \{ font-size: var\(--font-2xl\); font-weight: 700; \}/,
+    "the wizard h2 keeps the page-title visual scale");
+  assert.match(css, /:where\(button, input, select, textarea, summary, a, \[tabindex\]\):focus-visible/);
+});
+
+test("C4: status and alert roles wrap only text, never buttons or nested live regions", async () => {
+  const banner = await source("ShellStartupBanner");
+  assert.match(banner, /className=\{`shell-banner \$\{outcomeFailed \? "shell-banner-warning" : "shell-banner-info"\}`\}\s+data-testid="shell-setup-outcomes"\s+>/);
+  assert.ok(banner.includes('<div role={outcomeFailed ? "alert" : "status"}>'));
+  assert.equal((banner.match(/className="shell-banner shell-banner-info">\s+<div role="status">/g) ?? []).length, 2,
+    "not-configured and detected banners place the status role on the text block");
+  assert.match(banner, /className="shell-banner shell-banner-warning" key=\{`invalid-\$\{shell\}`\}>\s+<div role="alert">/);
+  assert.equal(/className="shell-banner shell-banner-info" role="status"/.test(banner), false,
+    "banner status roles must not sit on the row that contains buttons");
+  assert.equal(/className="shell-banner shell-banner-warning" role="alert"/.test(banner), false,
+    "invalid banner alert roles must not sit on the row that contains buttons");
+  assert.equal(/data-testid="shell-setup-outcomes"\s+role=/.test(banner), false,
+    "the outcomes row keeps its test id but moves the live role inward");
+
+  const generated = await source("GeneratedFilePanel");
+  assert.equal(generated.includes('aria-live="polite"'), false,
+    "the results list must not be a live region");
+  assert.ok(generated.includes('<div className="sync-results">'));
+  assert.ok(generated.includes('{syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage}</p>}'));
+  assert.ok(generated.includes('<details className="sync-error-detail">'));
+  const resultsStart = generated.indexOf('<div className="sync-results">');
+  const resultsEnd = generated.indexOf("{preview && (", resultsStart);
+  const results = generated.slice(resultsStart, resultsEnd);
+  assert.equal(results.includes("aria-live"), false, "no nested live attribute survives on the result list");
+
+  const uninstall = await source("UninstallPanel");
+  assert.ok(uninstall.includes('<p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>'));
+  assert.match(uninstall, /<p className="hint">\s+\{t\(purge \? "uninstall\.confirmPurgeHint" : "uninstall\.confirmUninstallHint"\)\}\s+<\/p>/);
+});
+
+test("C5: the flush status drawer header draws its focus ring inside the viewport", async () => {
+  const css = await stylesText();
+  assert.match(css, /\.status-drawer-header:focus-visible \{ outline-offset: -3px; \}/);
+  assert.match(ruleBody(css, ".status-drawer-header {"), /display:\s*flex;/);
+  assert.match(ruleBody(css, ".status-drawer-header {"), /padding:\s*var\(--space-2-5\) var\(--space-5\);/);
+  assert.equal(ruleBody(css, ".status-drawer-header {").includes("outline"), false,
+    "the inset rule lives on :focus-visible rather than changing the base header");
+  assert.match(css, /:where\(button, input, select, textarea, summary, a, \[tabindex\]\):focus-visible \{\s*outline: 3px solid var\(--focus-ring\);\s*outline-offset: 2px;\s*\}/,
+    "the shared focus ring remains 3px for all other controls");
 });
 

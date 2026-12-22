@@ -219,9 +219,9 @@ export function ShellSetupWizard({
       data-testid="shell-setup-wizard"
     >
       <div className="panel-header">
-        <h1 id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>
+        <h2 id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>
           {firstRun ? t("shellSetup.firstRunTitle") : t("shellSetup.title")}
-        </h1>
+        </h2>
         <button
           type="button"
           onClick={(event) => {

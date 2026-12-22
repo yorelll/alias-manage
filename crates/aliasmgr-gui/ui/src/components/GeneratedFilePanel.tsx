@@ -215,7 +215,7 @@ export function GeneratedFilePanel() {
       {error && <p className="form-error" role="alert">{error}</p>}
 
       {syncRun && syncRun.results.length > 0 && (
-        <div className="sync-results" aria-live="polite">
+        <div className="sync-results">
           <p className="hint" title={reloadHover(language)}>{t("generated.reloadRequired")}</p>
           <ul className="sync-result-list">
             {syncRun.results.map((result) => (

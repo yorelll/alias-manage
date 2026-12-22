@@ -157,20 +157,24 @@ export function ShellStartupBanner({
   const outcomeFailed = outcomes.some(setupOutcomeFailed);
 
   return (
-    <div className="shell-startup-banners" data-testid="shell-startup-banner">
+    <div
+      className="shell-startup-banners"
+      data-testid="shell-startup-banner"
+      role="region"
+      aria-label={t("shellSetup.bannerRegion")}
+    >
       {error && <p className="form-error" role="alert">{error}</p>}
 
       {outcomes.length > 0 && (
         <div
           className={`shell-banner ${outcomeFailed ? "shell-banner-warning" : "shell-banner-info"}`}
-          role={outcomeFailed ? "alert" : "status"}
           data-testid="shell-setup-outcomes"
         >
-          <div>
+          <div role={outcomeFailed ? "alert" : "status"}>
             <strong>{t("shellSetup.resultTitle")}</strong>
             {outcomes.map((outcome) => (
               <div className="shell-result-item" key={outcome.shell}>
-                <h4>{shellLabel(outcome.shell, language)}</h4>
+                <h3>{shellLabel(outcome.shell, language)}</h3>
                 <ul>
                   {shellSetupOutcomeLines(outcome, language).map((line) => (
                     <li key={line}>{line}</li>
@@ -196,8 +200,8 @@ export function ShellStartupBanner({
       )}
 
       {notConfigured && (
-        <div className="shell-banner shell-banner-info" role="status">
-          <div>
+        <div className="shell-banner shell-banner-info">
+          <div role="status">
             <strong>{t("shellSetup.notConfiguredTitle")}</strong>
             <p className="hint">{t("shellSetup.notConfiguredBody")}</p>
           </div>
@@ -206,8 +210,8 @@ export function ShellStartupBanner({
       )}
 
       {invalid.map((shell) => (
-        <div className="shell-banner shell-banner-warning" role="alert" key={`invalid-${shell}`}>
-          <div>
+        <div className="shell-banner shell-banner-warning" key={`invalid-${shell}`}>
+          <div role="alert">
             <strong>{t("shellSetup.invalidTitle")}</strong>
             <p className="hint">{t("shellSetup.invalidBody", { shell: shellLabel(shell, language) })}</p>
           </div>
@@ -255,8 +259,8 @@ export function ShellStartupBanner({
       ))}
 
       {!notConfigured && detected.length > 0 && (
-        <div className="shell-banner shell-banner-info" role="status">
-          <div>
+        <div className="shell-banner shell-banner-info">
+          <div role="status">
             <strong>{t("shellSetup.newDetectedTitle")}</strong>
             <p className="hint">
               {t("shellSetup.newDetectedBody", { shells: detectedShellText })}
