@@ -190,11 +190,13 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
             </div>
           )}
 
-          <p className="form-error" role="alert">
-            {impact && !impact.canApply
-              ? t("uninstall.blockedConfirm")
-              : t(purge ? "uninstall.confirmPurgeHint" : "uninstall.confirmUninstallHint")}
-          </p>
+          {impact && !impact.canApply ? (
+            <p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>
+          ) : (
+            <p className="hint">
+              {t(purge ? "uninstall.confirmPurgeHint" : "uninstall.confirmUninstallHint")}
+            </p>
+          )}
         </div>
       )}
 

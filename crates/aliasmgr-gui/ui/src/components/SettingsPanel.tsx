@@ -7,6 +7,7 @@ import {
   configDirPlatformLabel,
   copyToClipboard,
   detectPathPlatform,
+  isImeComposing,
   normalizeSettings,
   parseKeepCountInput,
   settingsDirty,
@@ -228,13 +229,33 @@ export function SettingsPanel({
   if (!draft) {
     return (
       <section className="panel" aria-labelledby="settings-title">
-        <p>{error ? t("settings.loadError", { error }) : t("common.loading")}</p>
+        {error ? (
+          <>
+            <p className="form-error" role="alert">{t("settings.loadError", { error })}</p>
+            <div className="form-actions">
+              <button type="button" onClick={() => void load()}>{t("settings.retry")}</button>
+            </div>
+          </>
+        ) : (
+          <p role="status">{t("common.loading")}</p>
+        )}
       </section>
     );
   }
 
   return (
-    <section className="panel" aria-labelledby="settings-title">
+    <section
+      className="panel"
+      aria-labelledby="settings-title"
+      onKeyDown={(event) => {
+        if (!pendingDiscard || busy) return;
+        if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
+        event.preventDefault();
+        // Close the safe confirmation and return focus to its trigger.
+        returnFocusRef.current = pendingDiscard;
+        setPendingDiscard(null);
+      }}
+    >
       <p className="hint">{t("settings.hint")}</p>
 
       <div className="settings-grid">

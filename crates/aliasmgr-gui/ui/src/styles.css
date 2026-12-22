@@ -39,6 +39,8 @@
   --border-subtle: #edf0f5;
   --border-strong: #d5dce8;
   --border-control: #c3cddd;
+  /* Editable control boundary: >= 3:1 against panel and page surfaces. */
+  --border-field: #7a8699;
   --border-soft: #e3e8f2;
   --border-dashed: #b9c4d6;
   --border-info: #c9d8ef;
@@ -216,7 +218,7 @@ h3[tabindex="-1"]:focus-visible {
 .sidebar-nav-item:active:not(:disabled) { transform: none; }
 
 .btn-primary { padding: var(--space-1-5) var(--space-3); border: 1px solid var(--accent-strong); border-radius: var(--radius-sm); color: var(--text-on-accent); background: var(--accent); cursor: pointer; }
-.btn-secondary { padding: var(--space-1-5) var(--space-2-5); border: 1px solid var(--border-control); border-radius: var(--radius-sm); color: var(--text); background: var(--surface-control); cursor: pointer; }
+.btn-secondary { padding: var(--space-1-5) var(--space-2-5); border: 1px solid var(--border-field); border-radius: var(--radius-sm); color: var(--text); background: var(--surface-control); cursor: pointer; }
 .btn-danger { border-color: var(--danger-border); color: var(--danger); }
 
 button:disabled,
@@ -238,7 +240,7 @@ button:disabled,
   :where(button:hover:not(:disabled):not([aria-disabled="true"])) { background: var(--accent-soft); }
   .sidebar-nav-item:hover { color: var(--text-on-accent); background: var(--surface-sidebar-hover); }
   .sidebar-nav-item.active:hover { color: var(--text-on-accent); background: var(--surface-sidebar-active); }
-  .status-drawer-header:hover .status-drawer-toggle { background: var(--surface-chip); }
+  .status-drawer-header:hover .status-drawer-toggle { color: var(--text-hint); background: var(--surface-chip); }
   .tag-facet button.selected:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-strong); }
   .tag-chip-list button:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-soft-hover); border-color: var(--border-control); }
   .btn-add-alias:hover:not(:disabled):not([aria-disabled="true"]), .btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-strong); }
@@ -261,7 +263,7 @@ button:disabled,
 input, select, textarea {
   max-width: 100%;
   padding: var(--space-2) var(--space-2-5);
-  border: 1px solid var(--border-control);
+  border: 1px solid var(--border-field);
   border-radius: var(--radius-sm);
   color: inherit;
   background: var(--surface-raised);
@@ -278,6 +280,8 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; }
 .alias-table button, .alias-actions button, .btn-details { white-space: nowrap; }
 .alias-actions button { min-width: 56px; padding: var(--space-1) var(--space-1-5); min-height: 28px; font-size: var(--font-md); }
 .cell-name { font-weight: 600; }
+/* Row headers keep the visual style of the former name cell. */
+.alias-table tbody th.cell-name { font-size: inherit; color: var(--text); text-transform: none; letter-spacing: normal; }
 .cell-target, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .alias-table .cell-name, .alias-table .cell-target, .alias-table .cell-description { overflow-wrap: anywhere; }
 .cell-description { max-width: 280px; }

@@ -293,6 +293,20 @@ test("tier B busy and search copy exists in both languages", () => {
   }
 });
 
+test("tier A accessibility copy exists in both languages", () => {
+  for (const key of [
+    "settings.retry",
+  ] as const) {
+    const enValue = t("en", key);
+    const zhValue = t("zh", key);
+    assert.ok(enValue.trim().length > 0, `en:${key} is empty`);
+    assert.ok(zhValue.trim().length > 0, `zh:${key} is empty`);
+    assert.notEqual(enValue, zhValue, `${key} must be translated`);
+  }
+  assert.equal(t("en", "settings.retry"), "Retry");
+  assert.equal(t("zh", "settings.retry"), "重试");
+});
+
 test("tier C copy is translated, action-oriented, and free of icon glyphs", () => {
   for (const key of [
     "aliases.add",

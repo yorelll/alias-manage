@@ -157,7 +157,7 @@ export function AliasTable({
                       {expanded ? t("table.hide") : t("table.details")}
                     </button>
                   </td>
-                  <td className="cell-name">{alias.name}</td>
+                  <th scope="row" className="cell-name">{alias.name}</th>
                   <td className="cell-target">{alias.executable}</td>
                   <td className="cell-description" title={alias.description}>{alias.description || "—"}</td>
                   <td className="cell-tags">{alias.tags.length > 0

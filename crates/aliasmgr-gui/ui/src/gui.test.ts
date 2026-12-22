@@ -2504,3 +2504,98 @@ test("R8: captured_at UTC timestamps are localized for display but stay raw in m
   assert.match(raw, /captured_at: 2026-01-01 05:06:07/,
     "copied metadata keeps the raw backend timestamp");
 });
+
+test("R2: field boundaries and drawer hover copy meet WCAG contrast", async () => {
+  const css = await stylesText();
+  const rootEnd = css.indexOf("}", css.indexOf(":root {")) + 1;
+  const root = css.slice(0, rootEnd);
+  const token = (name: string) => {
+    const match = root.split(`--${name}:`)[1]?.match(/^\s*(#[0-9a-fA-F]{3,8});/);
+    assert.ok(match, `missing token --${name}`);
+    return match[1];
+  };
+  const luminance = (hex: string) => {
+    const value = hex.replace("#", "");
+    const full = value.length === 3 ? value.split("").map((char) => char + char).join("") : value;
+    const channels = [0, 2, 4]
+      .map((offset) => parseInt(full.slice(offset, offset + 2), 16) / 255)
+      .map((channel) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  };
+  const contrast = (one: string, two: string) => {
+    const a = luminance(one);
+    const b = luminance(two);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
+  assert.notEqual(token("border-field"), token("border-control"),
+    "field boundaries need a stronger token than decorative borders");
+  for (const surface of ["surface-raised", "surface-page", "surface-control", "surface-alt"]) {
+    assert.ok(contrast(token("border-field"), token(surface)) >= 3,
+      `--border-field on --${surface} must reach 3:1`);
+  }
+  assert.match(ruleBody(css, "input, select, textarea {"), /border:\s*1px solid var\(--border-field\);/);
+  assert.match(ruleBody(css, ".btn-secondary {"), /border:\s*1px solid var\(--border-field\);/);
+  assert.ok(contrast(token("text-hint"), token("surface-chip")) >= 4.5,
+    "status drawer hover copy must reach 4.5:1");
+  assert.match(css, /\.status-drawer-header:hover \.status-drawer-toggle \{ color: var\(--text-hint\); background: var\(--surface-chip\); \}/);
+});
+
+test("R3: uninstall review guidance only uses an alert when the plan is blocked", async () => {
+  const uninstall = await source("UninstallPanel");
+  assert.ok(uninstall.includes("{impact && !impact.canApply ? ("));
+  assert.ok(uninstall.includes('<p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>'));
+  assert.match(uninstall, /\{t\(purge \? "uninstall\.confirmPurgeHint" : "uninstall\.confirmUninstallHint"\)\}/);
+  const normalHint = uninstall.indexOf('{t(purge ? "uninstall.confirmPurgeHint" : "uninstall.confirmUninstallHint")}');
+  const hintOpen = uninstall.lastIndexOf('<p className="hint">', normalHint);
+  assert.ok(hintOpen > 0, "normal uninstall guidance must render as a non-error hint");
+  assert.ok(uninstall.indexOf("</p>", normalHint) > normalHint);
+  assert.equal(/<p className="form-error" role="alert">\s*\{impact && !impact\.canApply/.test(uninstall), false,
+    "the shared guidance paragraph must not be alert-styled when apply is allowed");
+});
+
+test("R5: settings load failure is announced and offers a retry", async () => {
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes('<p className="form-error" role="alert">{t("settings.loadError", { error })}</p>'));
+  assert.ok(settings.includes('<p role="status">{t("common.loading")}</p>'));
+  assert.ok(settings.includes('onClick={() => void load()}>{t("settings.retry")}'));
+  assert.equal(settings.includes('<p>{error ? t("settings.loadError", { error }) : t("common.loading")}</p>'), false,
+    "the loading/error states must carry live region roles");
+  const retryStart = settings.indexOf('t("settings.retry")');
+  assert.ok(settings.lastIndexOf("<button", retryStart) > settings.indexOf("if (!draft)"),
+    "the retry control only lives in the failed-load branch");
+});
+
+test("R6: alias names are row headers without changing the visual cell style", async () => {
+  const table = await source("AliasTable");
+  assert.ok(table.includes('<th scope="row" className="cell-name">{alias.name}</th>'));
+  assert.equal(table.includes('<td className="cell-name">{alias.name}</td>'), false,
+    "the alias name cell must be a row header");
+  assert.equal((table.match(/scope="col"/g) || []).length, 7, "column headers keep their scope");
+  const css = await stylesText();
+  const override = ruleBody(css, ".alias-table tbody th.cell-name {");
+  assert.match(override, /font-size:\s*inherit;/);
+  assert.match(override, /color:\s*var\(--text\);/);
+  assert.match(override, /text-transform:\s*none;/);
+  assert.match(override, /letter-spacing:\s*normal;/);
+  assert.match(ruleBody(css, ".alias-table th {"), /text-transform:\s*uppercase;/);
+});
+
+test("R7: Escape dismisses the settings discard confirmation and returns focus", async () => {
+  const settings = await source("SettingsPanel");
+  for (const fragment of [
+    "isImeComposing",
+    "onKeyDown={(event) => {",
+    "if (!pendingDiscard || busy) return;",
+    'if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;',
+    "event.preventDefault();",
+    "returnFocusRef.current = pendingDiscard;",
+    "setPendingDiscard(null);",
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
+  }
+  const handler = settings.indexOf("onKeyDown={(event) => {");
+  assert.ok(handler > settings.indexOf("if (!draft)"), "the Escape handler lives on the draft editor, not the load branch");
+  const guard = settings.indexOf('if (event.key !== "Escape"');
+  const close = settings.indexOf("setPendingDiscard(null);", guard);
+  assert.ok(guard > handler && close > guard, "Escape closes the confirmation after the guards");
+});
