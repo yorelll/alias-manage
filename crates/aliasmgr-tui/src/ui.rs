@@ -3874,6 +3874,21 @@ mod tests {
             .unwrap()
     }
 
+    fn wait_for_jobs(app: &mut App) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            app.poll_jobs();
+            if !app.jobs.is_busy() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "background job did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn render_string(app: &mut App, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -4458,6 +4473,7 @@ mod tests {
         }
         AliasService::new(&other).update(external).unwrap();
         app.save_editor();
+        wait_for_jobs(&mut app);
         assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
         let rendered = render_string(&mut app, 100, 36);
         assert!(rendered.contains("Changed fields"), "{rendered}");
@@ -4490,6 +4506,7 @@ mod tests {
         // Same fields, newer revision.
         AliasService::new(&other).update(alias.clone()).unwrap();
         app.save_editor();
+        wait_for_jobs(&mut app);
         let rendered = render_string(&mut app, 100, 36);
         assert!(rendered.contains("fields are identical"), "{rendered}");
         drop(other);
@@ -4506,6 +4523,7 @@ mod tests {
         let other = Database::open(root.join("aliases.db")).unwrap();
         AliasService::new(&other).delete("gs").unwrap();
         app.save_editor();
+        wait_for_jobs(&mut app);
         let rendered = render_string(&mut app, 100, 36);
         assert!(rendered.contains("Record deleted elsewhere"), "{rendered}");
         assert!(rendered.contains("recreate"), "{rendered}");
@@ -8537,6 +8555,7 @@ mod tests {
         }
         type_text(&mut app, "alpha");
         app.handle_key(ctrl(crossterm::event::KeyCode::Char('s')));
+        wait_for_jobs(&mut app);
         // Ctrl+S saved the unchanged draft and returned to Browse.
         assert!(matches!(app.screen, Screen::Browse));
 

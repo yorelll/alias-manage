@@ -702,6 +702,11 @@ text_keys! {
     ShellActionDismissed => ("{} dismissed", "{} 已忽略"),
     ShellNoticeActionFailed => ("shell notice action failed: {}", "Shell 通知操作失败：{}"),
     SaveAlreadyInProgress => ("save already in progress", "保存已在进行中"),
+    StatusSavingAlias => ("saving {}…", "正在保存 {}…"),
+    StatusDeletingAlias => ("deleting {}…", "正在删除 {}…"),
+    StatusRenamingAlias => ("renaming {}…", "正在重命名 {}…"),
+    StatusTogglingAlias => ("updating {}…", "正在更新 {}…"),
+    WriteWorkerStartFailed => ("could not start the background write worker", "无法启动后台写入工作线程"),
     ConfigReadForPreflightFailed => ("not saved: could not read config.toml for shell preflight: {}", "未保存：无法读取用于 Shell 预检的 config.toml：{}"),
     PreflightBlockedStatus => ("not saved: {}. Enable a target shell in the setup screen", "未保存：{}。请在设置界面启用目标 Shell"),
     PreflightFailed => ("not saved: shell preflight failed: {}", "未保存：Shell 预检失败：{}"),
@@ -823,6 +828,11 @@ text_keys! {
     JobLoaderInstallLabel => ("installing {} loader", "正在安装 {} 加载器"),
     JobLoaderUninstallLabel => ("removing {} loader", "正在移除 {} 加载器"),
     JobUninstallLabel => ("uninstall ({})", "卸载（{}）"),
+    JobSaveAliasLabel => ("saving alias", "正在保存别名"),
+    JobDeleteAliasLabel => ("deleting alias", "正在删除别名"),
+    JobRenameAliasLabel => ("renaming alias", "正在重命名别名"),
+    JobToggleAliasLabel => ("updating alias", "正在更新别名"),
+    JobRefreshSnapshotLabel => ("refreshing snapshot", "正在刷新快照"),
 
     // ── Help screen (English preserves the established layout) ───────
     HelpLineTitle => ("Alias Manager TUI", "Alias Manager TUI"),

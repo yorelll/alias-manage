@@ -378,6 +378,8 @@ pub struct App {
     pub should_quit: bool,
     pub dirty: bool,
     pub jobs: Jobs,
+    /// Monotonic id for background write requests (stale results are dropped).
+    write_seq: u64,
     /// Confirmed quit that waits for running write jobs to finish.
     pub quit_after_jobs: bool,
     /// Screen that started the running sync job; completion only replaces the
@@ -559,6 +561,7 @@ impl App {
             should_quit: false,
             dirty: true,
             jobs: Jobs::new(),
+            write_seq: 0,
             quit_after_jobs: false,
             sync_origin: None,
             stashed_sync_report: None,
@@ -1182,6 +1185,30 @@ impl App {
         }
     }
 
+    /// Applies a worker-built snapshot and tag counts on the UI thread. Used
+    /// by background writes and external-change refreshes so the event loop
+    /// never waits on DB/disk reads.
+    fn apply_snapshot_bundle(&mut self, bundle: data::SnapshotBundle) {
+        let selected_id = self.selected_alias().map(|alias| alias.id);
+        self.snapshot = bundle.snapshot;
+        self.tag_counts = bundle.tag_counts;
+        self.external_pending = false;
+        self.last_refresh = Instant::now();
+        let known: BTreeSet<Uuid> = self.snapshot.aliases.iter().map(|alias| alias.id).collect();
+        self.marked.retain(|id| known.contains(id));
+        self.recompute_visible();
+        if let Some(id) = selected_id {
+            if let Some(position) = self
+                .visible
+                .iter()
+                .position(|index| self.snapshot.aliases[*index].id == id)
+            {
+                self.selected = position;
+            }
+        }
+        self.dirty = true;
+    }
+
     /// Re-reads the database on demand and reports whether another front end
     /// changed it since the last snapshot. Also picks up an external
     /// `runtime.language` change from `config.toml`.
@@ -1224,36 +1251,10 @@ impl App {
         if fingerprint == self.snapshot.fingerprint {
             return;
         }
-        let selected_id = self.selected_alias().map(|alias| alias.id);
-        let editor_open = matches!(self.screen, Screen::Editor(_));
-        if let Ok(snapshot) = data::load_snapshot(&self.database, &self.root) {
-            self.snapshot = snapshot;
-            self.refresh_tag_counts_and_prune_marks();
-            self.recompute_visible();
-            if let Some(id) = selected_id {
-                if let Some(position) = self
-                    .visible
-                    .iter()
-                    .position(|index| self.snapshot.aliases[*index].id == id)
-                {
-                    self.selected = position;
-                }
-            }
-            self.external_pending = true;
-            self.last_refresh = Instant::now();
-            self.dirty = true;
-            if editor_open {
-                self.set_status(
-                    StatusKind::Warning,
-                    tr!(self.lang, Key::ChangedExternalSavingAsks),
-                );
-            } else {
-                self.set_status(
-                    StatusKind::Info,
-                    tr!(self.lang, Key::ChangedExternalListRefreshed),
-                );
-            }
-        }
+        // The cheap fingerprint check runs first; the full snapshot/disk read
+        // runs on a worker and is applied in `apply_job_outcome`.
+        self.jobs
+            .start_with_lang(JobKind::ExternalRefresh, self.root.clone(), self.lang);
     }
 
     /// A terminal resize only needs a redraw; layout is recomputed from the
@@ -1388,6 +1389,18 @@ impl App {
         match &mut self.screen {
             Screen::Browse => self.handle_browser_key(key),
             Screen::Editor(_) => {
+                // While a background save owns the draft, ignore edits so the
+                // result is applied at a safe point and no typing is lost.
+                let saving_now = matches!(&self.screen, Screen::Editor(editor) if editor.saving);
+                if saving_now {
+                    if is_ctrl(&key, 's') {
+                        self.set_status(
+                            StatusKind::Warning,
+                            tr!(self.lang, Key::SaveAlreadyInProgress),
+                        );
+                    }
+                    return;
+                }
                 let (outcome, dirty) = if let Screen::Editor(editor) = &mut self.screen {
                     (editor.handle_key(key), editor.is_dirty())
                 } else {
@@ -3268,27 +3281,22 @@ impl App {
         }
         let language = self.lang;
         let prepared = match &mut self.screen {
-            Screen::Editor(editor) => {
-                if editor.saving {
-                    return;
+            Screen::Editor(editor) => match editor.draft.to_record_in(language, &editor.base) {
+                Ok(record) => {
+                    editor.error = None;
+                    editor.saving = true;
+                    Some((
+                        record,
+                        editor.is_new,
+                        editor.base_revision,
+                        editor.base.clone(),
+                    ))
                 }
-                match editor.draft.to_record_in(language, &editor.base) {
-                    Ok(record) => {
-                        editor.error = None;
-                        editor.saving = true;
-                        Some((
-                            record,
-                            editor.is_new,
-                            editor.base_revision,
-                            editor.base.clone(),
-                        ))
-                    }
-                    Err(error) => {
-                        editor.error = Some(error);
-                        None
-                    }
+                Err(error) => {
+                    editor.error = Some(error);
+                    None
                 }
-            }
+            },
             _ => None,
         };
         let Some((record, is_new, base_revision, base)) = prepared else {
@@ -3301,140 +3309,37 @@ impl App {
             }
             return;
         };
-        let record_id = record.id;
-        // Strict preflight: never save an alias that no enabled shell could
-        // load. The draft is kept untouched and the shared setup screen is
-        // offered; CLI-only `--allow-missing-loader` has no TUI equivalent.
-        let paths = AppPaths {
-            root: self.root.clone(),
-        };
-        let config = match paths.load_config() {
-            Ok(config) => config,
-            Err(error) => {
-                if let Screen::Editor(editor) = &mut self.screen {
-                    editor.saving = false;
-                }
-                self.set_status(
-                    StatusKind::Error,
-                    tr!(self.lang, Key::ConfigReadForPreflightFailed, error),
-                );
-                self.dirty = true;
-                return;
-            }
-        };
-        match shell_setup::shell_readiness_problems(&config, &paths, &record.shells) {
-            Ok(problems) if !problems.is_empty() => {
-                let message = problems
-                    .iter()
-                    .map(|problem| i18n::readiness_problem_message(self.lang, problem))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                let shells = problems
-                    .iter()
-                    .map(|problem| problem.kind.clone())
-                    .collect::<Vec<_>>();
-                if let Screen::Editor(editor) = &mut self.screen {
-                    editor.saving = false;
-                    editor.error = Some(DraftError::new(Some(Field::Shells), message.clone()));
-                }
-                self.modal = Some(Modal::ShellPreflight { problems, shells });
-                self.modal_scroll = 0;
-                self.set_status(
-                    StatusKind::Warning,
-                    tr!(self.lang, Key::PreflightBlockedStatus, message),
-                );
-                self.dirty = true;
-                return;
-            }
-            Ok(_) => {}
-            Err(error) => {
-                if let Screen::Editor(editor) = &mut self.screen {
-                    editor.saving = false;
-                }
-                self.set_status(
-                    StatusKind::Error,
-                    tr!(self.lang, Key::PreflightFailed, error),
-                );
-                self.dirty = true;
-                return;
-            }
-        }
-        let previous_shells = if is_new {
-            Vec::new()
-        } else {
-            self.database
-                .get_alias(record_id)
-                .ok()
-                .flatten()
-                .map(|alias| alias.shells)
-                .unwrap_or_default()
-        };
+        let name = record.name.clone();
+        self.write_seq = self.write_seq.wrapping_add(1);
+        let seq = self.write_seq;
         self.saving = true;
-        let service = AliasService::new(&self.database);
-        let result = if is_new {
-            service.create(record)
-        } else {
-            service.update_checked(record, base_revision)
-        };
-        self.saving = false;
-        match result {
-            Ok(saved) => {
-                let name = saved.name.clone();
-                let revision = saved.revision;
-                let affected = union_shells(&previous_shells, &saved.shells);
-                self.reload();
-                self.screen = Screen::Browse;
-                let suffix = self.auto_sync_after_write(&affected, "save");
-                self.set_status(
-                    StatusKind::Success,
-                    tr!(self.lang, Key::SavedStatus, name, revision, suffix),
-                );
+        let started = self.jobs.start_with_lang(
+            JobKind::WriteSave {
+                seq,
+                record: Box::new(record),
+                is_new,
+                base_revision,
+                base: Box::new(base),
+            },
+            self.root.clone(),
+            self.lang,
+        );
+        if !started {
+            self.saving = false;
+            if let Screen::Editor(editor) = &mut self.screen {
+                editor.saving = false;
             }
-            Err(AliasError::AliasConflict(message)) => {
-                let current = self.database.get_alias(record_id).ok().flatten();
-                if let (Screen::Editor(editor), Some(current)) = (&mut self.screen, current) {
-                    editor.saving = false;
-                    editor.conflict_revision = Some(current.revision);
-                    self.modal = Some(Modal::Conflict {
-                        base: Box::new(base),
-                        current: Box::new(current),
-                    });
-                    self.modal_scroll = 0;
-                } else {
-                    if let Screen::Editor(editor) = &mut self.screen {
-                        editor.saving = false;
-                    }
-                }
-                self.set_status(
-                    StatusKind::Warning,
-                    tr!(self.lang, Key::ConflictNotSaved, message),
-                );
-            }
-            Err(AliasError::NotFound(message)) if !is_new => {
-                let name = match &self.screen {
-                    Screen::Editor(editor) => editor.draft.name.clone(),
-                    _ => message,
-                };
-                if let Screen::Editor(editor) = &mut self.screen {
-                    editor.saving = false;
-                    editor.error = None;
-                }
-                self.modal = Some(Modal::Deleted { name: name.clone() });
-                self.modal_scroll = 0;
-                self.set_status(
-                    StatusKind::Warning,
-                    tr!(self.lang, Key::DeletedExternallyRecreate, name),
-                );
-            }
-            Err(error) => {
-                let message = error.to_string();
-                if let Screen::Editor(editor) = &mut self.screen {
-                    editor.saving = false;
-                    editor.error = Some(DraftError::from(error));
-                }
-                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotSaved, message));
-            }
+            self.set_status(
+                StatusKind::Error,
+                tr!(self.lang, Key::WriteWorkerStartFailed),
+            );
+            self.dirty = true;
+            return;
         }
+        self.set_status(
+            StatusKind::Info,
+            tr!(self.lang, Key::StatusSavingAlias, name),
+        );
         self.dirty = true;
     }
 
@@ -3457,33 +3362,26 @@ impl App {
         if self.writes_blocked() {
             return;
         }
-        let service = AliasService::new(&self.database);
-        match service.delete_checked(&alias, alias.revision) {
-            Ok(true) => {
-                self.reload();
-                let suffix = self.auto_sync_after_write(&alias.shells, "delete");
-                self.set_status(
-                    StatusKind::Success,
-                    tr!(self.lang, Key::DeletedStatus, alias.name, suffix),
-                );
-            }
-            Ok(false) => {
-                self.reload();
-                self.set_status(
-                    StatusKind::Warning,
-                    tr!(self.lang, Key::AliasAlreadyDeleted),
-                );
-            }
-            Err(AliasError::AliasConflict(message)) => {
-                self.reload();
-                self.set_status(
-                    StatusKind::Error,
-                    tr!(self.lang, Key::NotDeletedConflict, message),
-                );
-            }
-            Err(error) => {
-                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotDeleted, error));
-            }
+        let name = alias.name.clone();
+        self.write_seq = self.write_seq.wrapping_add(1);
+        let seq = self.write_seq;
+        if self.jobs.start_with_lang(
+            JobKind::WriteDelete {
+                seq,
+                alias: Box::new(alias),
+            },
+            self.root.clone(),
+            self.lang,
+        ) {
+            self.set_status(
+                StatusKind::Info,
+                tr!(self.lang, Key::StatusDeletingAlias, name),
+            );
+        } else {
+            self.set_status(
+                StatusKind::Error,
+                tr!(self.lang, Key::WriteWorkerStartFailed),
+            );
         }
         self.dirty = true;
     }
@@ -3537,36 +3435,27 @@ impl App {
             self.set_status(StatusKind::Info, tr!(self.lang, Key::RenameNoOp, new_name));
             return;
         }
-        let service = AliasService::new(&self.database);
-        match service.rename_checked(&alias, &new_name, alias.revision) {
-            Ok(saved) => {
-                self.reload();
-                let suffix = self.auto_sync_after_write(&alias.shells, "rename");
-                self.set_status(
-                    StatusKind::Success,
-                    tr!(
-                        self.lang,
-                        Key::RenamedStatus,
-                        alias.name,
-                        saved.name,
-                        suffix
-                    ),
-                );
-            }
-            Err(AliasError::AliasConflict(message)) => {
-                self.reload();
-                self.set_status(
-                    StatusKind::Error,
-                    tr!(self.lang, Key::NotRenamedConflict, message),
-                );
-            }
-            Err(AliasError::NotFound(_)) => {
-                self.reload();
-                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotRenamedDeleted));
-            }
-            Err(error) => {
-                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotRenamed, error));
-            }
+        let old_name = alias.name.clone();
+        self.write_seq = self.write_seq.wrapping_add(1);
+        let seq = self.write_seq;
+        if self.jobs.start_with_lang(
+            JobKind::WriteRename {
+                seq,
+                alias: Box::new(alias),
+                new_name,
+            },
+            self.root.clone(),
+            self.lang,
+        ) {
+            self.set_status(
+                StatusKind::Info,
+                tr!(self.lang, Key::StatusRenamingAlias, old_name),
+            );
+        } else {
+            self.set_status(
+                StatusKind::Error,
+                tr!(self.lang, Key::WriteWorkerStartFailed),
+            );
         }
         self.dirty = true;
     }
@@ -3583,28 +3472,27 @@ impl App {
             return;
         };
         let target = !alias.enabled;
-        let service = AliasService::new(&self.database);
-        match service.set_enabled_checked(&alias, target, alias.revision) {
-            Ok(saved) => {
-                self.reload();
-                let suffix = self.auto_sync_after_write(
-                    &alias.shells,
-                    if saved.enabled { "enable" } else { "disable" },
-                );
-                let word = if saved.enabled {
-                    tr!(self.lang, Key::EnableWord)
-                } else {
-                    tr!(self.lang, Key::DisableWord)
-                };
-                self.set_status(
-                    StatusKind::Success,
-                    tr!(self.lang, Key::ToggleStatus, word, saved.name, suffix),
-                );
-            }
-            Err(error) => {
-                self.reload();
-                self.set_status(StatusKind::Error, tr!(self.lang, Key::NotChanged, error));
-            }
+        let name = alias.name.clone();
+        self.write_seq = self.write_seq.wrapping_add(1);
+        let seq = self.write_seq;
+        if self.jobs.start_with_lang(
+            JobKind::WriteToggle {
+                seq,
+                alias: Box::new(alias),
+                enabled: target,
+            },
+            self.root.clone(),
+            self.lang,
+        ) {
+            self.set_status(
+                StatusKind::Info,
+                tr!(self.lang, Key::StatusTogglingAlias, name),
+            );
+        } else {
+            self.set_status(
+                StatusKind::Error,
+                tr!(self.lang, Key::WriteWorkerStartFailed),
+            );
         }
         self.dirty = true;
     }
@@ -3809,6 +3697,7 @@ impl App {
         } else {
             None
         };
+        let failed_write_job = outcome.kind.is_write_job();
         match outcome.result {
             JobResult::Sync(Ok(run)) => {
                 let failed = run.failed();
@@ -4119,7 +4008,233 @@ impl App {
                 }
                 self.set_status(StatusKind::Error, tr!(self.lang, Key::ExportFailed, error));
             }
+            JobResult::Snapshot(Ok(bundle)) => {
+                let editor_open = matches!(self.screen, Screen::Editor(_));
+                self.apply_snapshot_bundle(*bundle);
+                self.external_pending = true;
+                self.last_refresh = Instant::now();
+                if editor_open {
+                    self.set_status(
+                        StatusKind::Warning,
+                        tr!(self.lang, Key::ChangedExternalSavingAsks),
+                    );
+                } else {
+                    self.set_status(
+                        StatusKind::Info,
+                        tr!(self.lang, Key::ChangedExternalListRefreshed),
+                    );
+                }
+            }
+            JobResult::Snapshot(Err(error)) => {
+                self.set_status(StatusKind::Error, tr!(self.lang, Key::RefreshFailed, error));
+            }
+            JobResult::Write(write) => {
+                let data::WriteJobOutcome {
+                    seq,
+                    outcome,
+                    snapshot,
+                } = *write;
+                if seq == self.write_seq {
+                    let refresh_view = !matches!(
+                        &outcome,
+                        data::WriteOutcome::SavePreflight { .. }
+                            | data::WriteOutcome::SaveConfigError(_)
+                            | data::WriteOutcome::SavePreflightError(_)
+                    );
+                    if let Some(bundle) = snapshot {
+                        self.apply_snapshot_bundle(bundle);
+                    } else if refresh_view {
+                        self.reload();
+                    }
+                    match outcome {
+                        data::WriteOutcome::SaveSaved { saved, affected } => {
+                            self.saving = false;
+                            if matches!(self.screen, Screen::Editor(_)) {
+                                self.screen = Screen::Browse;
+                            }
+                            let name = saved.name.clone();
+                            let revision = saved.revision;
+                            let suffix = self.auto_sync_after_write(&affected, "save");
+                            self.set_status(
+                                StatusKind::Success,
+                                tr!(self.lang, Key::SavedStatus, name, revision, suffix),
+                            );
+                        }
+                        data::WriteOutcome::SavePreflight { problems, shells } => {
+                            self.saving = false;
+                            let message = problems
+                                .iter()
+                                .map(|problem| i18n::readiness_problem_message(self.lang, problem))
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            if let Screen::Editor(editor) = &mut self.screen {
+                                editor.saving = false;
+                                editor.error =
+                                    Some(DraftError::new(Some(Field::Shells), message.clone()));
+                            }
+                            self.modal = Some(Modal::ShellPreflight { problems, shells });
+                            self.modal_scroll = 0;
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(self.lang, Key::PreflightBlockedStatus, message),
+                            );
+                        }
+                        data::WriteOutcome::SaveConfigError(error) => {
+                            self.saving = false;
+                            if let Screen::Editor(editor) = &mut self.screen {
+                                editor.saving = false;
+                            }
+                            self.set_status(
+                                StatusKind::Error,
+                                tr!(self.lang, Key::ConfigReadForPreflightFailed, error),
+                            );
+                        }
+                        data::WriteOutcome::SavePreflightError(error) => {
+                            self.saving = false;
+                            if let Screen::Editor(editor) = &mut self.screen {
+                                editor.saving = false;
+                            }
+                            self.set_status(
+                                StatusKind::Error,
+                                tr!(self.lang, Key::PreflightFailed, error),
+                            );
+                        }
+                        data::WriteOutcome::SaveConflict {
+                            message,
+                            current,
+                            base,
+                        } => {
+                            self.saving = false;
+                            match (&mut self.screen, current) {
+                                (Screen::Editor(editor), Some(current)) => {
+                                    editor.saving = false;
+                                    editor.conflict_revision = Some(current.revision);
+                                    self.modal = Some(Modal::Conflict { base, current });
+                                    self.modal_scroll = 0;
+                                }
+                                (Screen::Editor(editor), None) => {
+                                    editor.saving = false;
+                                }
+                                _ => {}
+                            }
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(self.lang, Key::ConflictNotSaved, message),
+                            );
+                        }
+                        data::WriteOutcome::SaveNotFound { message } => {
+                            self.saving = false;
+                            let name = match &mut self.screen {
+                                Screen::Editor(editor) => {
+                                    editor.saving = false;
+                                    editor.error = None;
+                                    editor.draft.name.clone()
+                                }
+                                _ => message,
+                            };
+                            self.modal = Some(Modal::Deleted { name: name.clone() });
+                            self.modal_scroll = 0;
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(self.lang, Key::DeletedExternallyRecreate, name),
+                            );
+                        }
+                        data::WriteOutcome::SaveError { field, message } => {
+                            self.saving = false;
+                            if let Screen::Editor(editor) = &mut self.screen {
+                                editor.saving = false;
+                                editor.error = Some(DraftError::new(field, message.clone()));
+                            }
+                            self.set_status(
+                                StatusKind::Error,
+                                tr!(self.lang, Key::NotSaved, message),
+                            );
+                        }
+                        data::WriteOutcome::DeleteDone { name, affected } => {
+                            let suffix = self.auto_sync_after_write(&affected, "delete");
+                            self.set_status(
+                                StatusKind::Success,
+                                tr!(self.lang, Key::DeletedStatus, name, suffix),
+                            );
+                        }
+                        data::WriteOutcome::DeleteNoOp => {
+                            self.set_status(
+                                StatusKind::Warning,
+                                tr!(self.lang, Key::AliasAlreadyDeleted),
+                            );
+                        }
+                        data::WriteOutcome::DeleteConflict(message) => {
+                            self.set_status(
+                                StatusKind::Error,
+                                tr!(self.lang, Key::NotDeletedConflict, message),
+                            );
+                        }
+                        data::WriteOutcome::DeleteError(error) => {
+                            self.set_status(
+                                StatusKind::Error,
+                                tr!(self.lang, Key::NotDeleted, error),
+                            );
+                        }
+                        data::WriteOutcome::RenameDone {
+                            old_name,
+                            saved,
+                            affected,
+                        } => {
+                            let suffix = self.auto_sync_after_write(&affected, "rename");
+                            self.set_status(
+                                StatusKind::Success,
+                                tr!(self.lang, Key::RenamedStatus, old_name, saved.name, suffix),
+                            );
+                        }
+                        data::WriteOutcome::RenameConflict(message) => {
+                            self.set_status(
+                                StatusKind::Error,
+                                tr!(self.lang, Key::NotRenamedConflict, message),
+                            );
+                        }
+                        data::WriteOutcome::RenameNotFound => {
+                            self.set_status(
+                                StatusKind::Error,
+                                tr!(self.lang, Key::NotRenamedDeleted),
+                            );
+                        }
+                        data::WriteOutcome::RenameError(error) => {
+                            self.set_status(
+                                StatusKind::Error,
+                                tr!(self.lang, Key::NotRenamed, error),
+                            );
+                        }
+                        data::WriteOutcome::ToggleDone { saved, affected } => {
+                            let suffix = self.auto_sync_after_write(
+                                &affected,
+                                if saved.enabled { "enable" } else { "disable" },
+                            );
+                            let word = if saved.enabled {
+                                tr!(self.lang, Key::EnableWord)
+                            } else {
+                                tr!(self.lang, Key::DisableWord)
+                            };
+                            self.set_status(
+                                StatusKind::Success,
+                                tr!(self.lang, Key::ToggleStatus, word, saved.name, suffix),
+                            );
+                        }
+                        data::WriteOutcome::ToggleError(error) => {
+                            self.set_status(
+                                StatusKind::Error,
+                                tr!(self.lang, Key::NotChanged, error),
+                            );
+                        }
+                    }
+                }
+            }
             JobResult::WorkerFailed(message) => {
+                if failed_write_job {
+                    self.saving = false;
+                    if let Screen::Editor(editor) = &mut self.screen {
+                        editor.saving = false;
+                    }
+                }
                 if let Screen::Doctor(state) = &mut self.screen {
                     state.busy = false;
                     state.error = Some(message.clone());
@@ -4626,8 +4741,10 @@ mod tests {
         AliasService::new(&other).delete("gs").unwrap();
         app.last_external_check = Instant::now() - Duration::from_secs(5);
         app.poll_external_changes();
+        wait_for_jobs(&mut app);
         assert_eq!(app.selected_alias().unwrap().name, "ll");
         app.handle_key(key(KeyCode::Enter));
+        wait_for_jobs(&mut app);
         let names = app
             .snapshot
             .aliases
@@ -4676,6 +4793,7 @@ mod tests {
         let other = Database::open(root.join("aliases.db")).unwrap();
         AliasService::new(&other).delete("gs").unwrap();
         app.save_editor();
+        wait_for_jobs(&mut app);
         assert!(matches!(app.modal, Some(Modal::Deleted { .. })));
         app.handle_key(key(KeyCode::Char('d')));
         assert!(matches!(app.screen, Screen::Browse));
@@ -4698,8 +4816,10 @@ mod tests {
         let other = Database::open(root.join("aliases.db")).unwrap();
         AliasService::new(&other).delete("gs").unwrap();
         app.save_editor();
+        wait_for_jobs(&mut app);
         assert!(matches!(app.modal, Some(Modal::Deleted { .. })));
         app.handle_key(key(KeyCode::Char('r')));
+        wait_for_jobs(&mut app);
         assert!(matches!(app.screen, Screen::Browse));
         let restored = AliasService::new(&app.database)
             .get_by_name("gs")
@@ -4731,6 +4851,28 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "background job did not finish");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Polls until the in-flight background write has been applied. If that
+    /// write starts an auto-sync, the helper stops while the auto-sync runs.
+    fn wait_for_write_result(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            app.poll_jobs();
+            if !matches!(
+                app.jobs.running(),
+                Some(
+                    JobKind::WriteSave { .. }
+                        | JobKind::WriteDelete { .. }
+                        | JobKind::WriteRename { .. }
+                        | JobKind::WriteToggle { .. }
+                )
+            ) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "write job did not finish");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -5066,6 +5208,7 @@ mod tests {
         set_rename_input(&mut app, "gs2");
         assert!(rename_error(&app).is_none());
         app.handle_key(key(KeyCode::Enter));
+        wait_for_jobs(&mut app);
         assert!(matches!(app.screen, Screen::Browse));
         assert!(AliasService::new(&app.database)
             .get_by_name("gs2")
@@ -5102,6 +5245,7 @@ mod tests {
         set_rename_input(&mut app, "renamed-ps");
         assert!(rename_error(&app).is_none());
         app.handle_key(key(KeyCode::Enter));
+        wait_for_jobs(&mut app);
         assert!(AliasService::new(&app.database)
             .get_by_name("renamed-ps")
             .unwrap()
@@ -5743,6 +5887,7 @@ mod tests {
         editor.draft.executable = "git".into();
         editor.draft.fixed_args = vec!["status".into()];
         app.save_editor();
+        wait_for_jobs(&mut app);
         assert!(matches!(app.screen, Screen::Browse));
         assert!(app.status.text.contains("press s to sync"));
         let saved = app.selected_alias_cloned().unwrap();
@@ -5799,6 +5944,7 @@ mod tests {
         external.description = "external edit".into();
         AliasService::new(&other).update(external).unwrap();
         app.save_editor();
+        wait_for_jobs(&mut app);
         assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
         let stored = AliasService::new(&other).get(original.id).unwrap().unwrap();
         assert_eq!(stored.description, "external edit");
@@ -5838,8 +5984,10 @@ mod tests {
         external.description = "external edit".into();
         AliasService::new(&other).update(external).unwrap();
         app.save_editor();
+        wait_for_jobs(&mut app);
         assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
         app.handle_key(key(KeyCode::Char('o')));
+        wait_for_jobs(&mut app);
         assert!(matches!(app.screen, Screen::Browse));
         let stored = AliasService::new(&other).get(original.id).unwrap().unwrap();
         assert_eq!(stored.description, "local edit");
@@ -5868,6 +6016,7 @@ mod tests {
         external.description = "external edit".into();
         AliasService::new(&other).update(external).unwrap();
         app.save_editor();
+        wait_for_jobs(&mut app);
         app.handle_key(key(KeyCode::Char('r')));
         let Screen::Editor(editor) = &app.screen else {
             panic!("editor");
@@ -5889,6 +6038,7 @@ mod tests {
         assert_eq!(app.snapshot.aliases.len(), 2);
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Char('y')));
+        wait_for_jobs(&mut app);
         assert_eq!(app.snapshot.aliases.len(), 1);
         assert!(app.status.text.contains("press s to sync"));
         let names = app.database.managed_name_set(&ShellKind::Bash).unwrap();
@@ -5915,8 +6065,10 @@ mod tests {
             error: None,
         });
         app.handle_key(key(KeyCode::Enter));
+        wait_for_jobs(&mut app);
         assert!(app.snapshot.aliases.iter().any(|a| a.name == "git-status"));
         app.handle_key(key(KeyCode::Char(' ')));
+        wait_for_jobs(&mut app);
         let alias = app
             .snapshot
             .aliases
@@ -5925,6 +6077,7 @@ mod tests {
             .unwrap();
         assert!(!alias.enabled);
         app.handle_key(key(KeyCode::Char(' ')));
+        wait_for_jobs(&mut app);
         let alias = app
             .snapshot
             .aliases
@@ -5946,6 +6099,7 @@ mod tests {
             editor.draft.name = "git-status".into();
         }
         app.save_editor();
+        wait_for_jobs(&mut app);
         assert!(app.snapshot.aliases.iter().any(|a| a.name == "git-status"));
         let names = app.database.managed_name_set(&ShellKind::Bash).unwrap();
         assert_eq!(names.retired, vec!["gs".to_string()]);
@@ -6051,6 +6205,11 @@ mod tests {
         AliasService::new(&other).update(external).unwrap();
         app.last_external_check = Instant::now() - Duration::from_secs(5);
         app.poll_external_changes();
+        assert!(
+            matches!(app.jobs.running(), Some(JobKind::ExternalRefresh)),
+            "external refresh must run on a worker"
+        );
+        wait_for_jobs(&mut app);
         assert!(app.external_pending);
         assert!(app.status.text.contains("saving will ask"));
         app.reload();
@@ -6307,6 +6466,7 @@ mod tests {
             editor.draft.executable = "tool".into();
         }
         app.save_editor();
+        wait_for_jobs(&mut app);
         assert!(matches!(app.screen, Screen::Editor(_)));
         let Screen::Editor(editor) = &app.screen else {
             unreachable!()
@@ -6383,11 +6543,13 @@ mod tests {
             editor.draft.shells = vec![ShellKind::Zsh];
         }
         app.save_editor();
+        wait_for_write_result(&mut app);
         assert!(matches!(
             app.jobs.running(),
             Some(JobKind::AutoSync { shells, .. })
                 if shells == &vec![ShellKind::Bash, ShellKind::Zsh]
         ));
+        wait_for_jobs(&mut app);
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -6522,10 +6684,12 @@ mod tests {
         set_runtime(&root, |config| config.runtime.auto_sync = true);
         select_name(&mut app, "gs");
         app.handle_key(key(KeyCode::Char(' ')));
+        wait_for_write_result(&mut app);
         assert!(matches!(
             app.jobs.running(),
             Some(JobKind::AutoSync { reason, .. }) if reason == "disable"
         ));
+        wait_for_jobs(&mut app);
         drop(app);
         let _ = std::fs::remove_dir_all(root);
 
@@ -6535,10 +6699,12 @@ mod tests {
         select_name(&mut app, "gs");
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Char('y')));
+        wait_for_write_result(&mut app);
         assert!(matches!(
             app.jobs.running(),
             Some(JobKind::AutoSync { reason, .. }) if reason == "delete"
         ));
+        wait_for_jobs(&mut app);
         drop(app);
         let _ = std::fs::remove_dir_all(root);
 
@@ -6551,10 +6717,12 @@ mod tests {
             input.set_value("gs2");
         }
         app.handle_key(key(KeyCode::Enter));
+        wait_for_write_result(&mut app);
         assert!(matches!(
             app.jobs.running(),
             Some(JobKind::AutoSync { reason, .. }) if reason == "rename"
         ));
+        wait_for_jobs(&mut app);
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -6571,6 +6739,7 @@ mod tests {
             editor.draft.executable = "tool".into();
         }
         app.save_editor();
+        wait_for_jobs(&mut app);
         let Screen::Editor(editor) = &app.screen else {
             panic!("draft must stay in the editor");
         };
@@ -6643,6 +6812,7 @@ mod tests {
             editor.draft.executable = "tool".into();
         }
         app.save_editor();
+        wait_for_jobs(&mut app);
         assert!(matches!(app.modal, Some(Modal::ShellPreflight { .. })));
         app.handle_key(key(KeyCode::Char('e')));
         assert!(matches!(app.screen, Screen::ShellSetup(_)));
@@ -7391,6 +7561,7 @@ mod tests {
         // Single-item Space still toggles enable/disable outside selection mode.
         select_name(&mut app, "alpha");
         app.handle_key(key(KeyCode::Char(' ')));
+        wait_for_jobs(&mut app);
         assert!(
             !app.database
                 .get_alias_by_name("alpha")
@@ -9136,6 +9307,174 @@ mod tests {
         assert!(matches!(app.screen, Screen::Settings(_)));
         assert!(app.has_stashed_sync_report());
         assert!(app.status.text.contains("F6"), "{}", app.status.text);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn slow_database_lock_does_not_block_the_ui_thread() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "pending edit".into();
+        }
+        // Another connection holds the SQLite write lock.
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        other.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let started = Instant::now();
+        app.save_editor();
+        let spawn_time = started.elapsed();
+        assert!(
+            spawn_time < Duration::from_millis(250),
+            "save_editor blocked the event loop for {spawn_time:?}"
+        );
+        assert!(app.jobs.is_busy());
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        assert!(app.status.text.contains("saving"), "{}", app.status.text);
+        assert!(app.busy_label().is_some());
+
+        // Key handling stays responsive and the draft is frozen while the
+        // background save owns it.
+        let dialog_before = match &app.screen {
+            Screen::Editor(editor) => editor.draft.description.clone(),
+            _ => unreachable!(),
+        };
+        let key_started = Instant::now();
+        app.handle_key(key(KeyCode::Char('z')));
+        assert!(
+            key_started.elapsed() < Duration::from_millis(250),
+            "event handling blocked during save"
+        );
+        match &app.screen {
+            Screen::Editor(editor) => {
+                assert_eq!(editor.draft.description, dialog_before);
+                assert!(editor.saving);
+            }
+            _ => panic!("editor stays open while saving"),
+        }
+        // A duplicate Ctrl+S is refused with feedback, not a second write.
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(
+            app.status.text.contains("save already in progress"),
+            "{}",
+            app.status.text
+        );
+        assert!(matches!(
+            app.jobs.running(),
+            Some(JobKind::WriteSave { .. })
+        ));
+
+        // Release the lock shortly after; the worker retries within SQLite's
+        // busy timeout and the result is applied on the UI thread.
+        std::thread::sleep(Duration::from_millis(150));
+        other.conn.execute_batch("COMMIT").unwrap();
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::Browse));
+        let stored = AliasService::new(&app.database)
+            .get_by_name("gs")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.description, "pending edit");
+        drop(other);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stale_write_results_are_dropped_and_failures_keep_the_editor_recoverable() {
+        let (root, mut app) = app_with_two();
+        let alias = app
+            .snapshot
+            .aliases
+            .iter()
+            .find(|alias| alias.name == "gs")
+            .cloned()
+            .unwrap();
+        // A stale result (seq mismatch) must not mutate the newer UI state.
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::WriteDelete {
+                seq: 99,
+                alias: Box::new(alias.clone()),
+            },
+            result: JobResult::Write(Box::new(crate::data::WriteJobOutcome {
+                seq: 99,
+                outcome: crate::data::WriteOutcome::DeleteDone {
+                    name: "gs".into(),
+                    affected: vec![ShellKind::Bash],
+                },
+                snapshot: None,
+            })),
+        });
+        app.poll_jobs();
+        assert_eq!(app.snapshot.aliases.len(), 2, "stale result dropped");
+        assert!(!app.status.text.contains("deleted"));
+
+        // A generic write failure restores editable state and reports the
+        // field error; the draft is kept.
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "draft kept".into();
+            editor.saving = true;
+        }
+        app.saving = true;
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::WriteSave {
+                seq: app.write_seq,
+                record: Box::new(alias.clone()),
+                is_new: false,
+                base_revision: alias.revision,
+                base: Box::new(alias.clone()),
+            },
+            result: JobResult::Write(Box::new(crate::data::WriteJobOutcome {
+                seq: app.write_seq,
+                outcome: crate::data::WriteOutcome::SaveError {
+                    field: Some(Field::Executable),
+                    message: "disk full".into(),
+                },
+                snapshot: None,
+            })),
+        });
+        app.poll_jobs();
+        assert!(!app.saving);
+        match &app.screen {
+            Screen::Editor(editor) => {
+                assert!(!editor.saving);
+                assert_eq!(editor.draft.description, "draft kept");
+                assert_eq!(
+                    editor.error.as_ref().map(|error| error.field),
+                    Some(Some(Field::Executable))
+                );
+                assert!(editor.error.as_ref().unwrap().message.contains("disk full"));
+            }
+            _ => panic!("editor kept after failure"),
+        }
+        assert!(app.status.text.contains("not saved"), "{}", app.status.text);
+
+        // A worker panic during a write clears the saving indicators.
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.saving = true;
+        }
+        app.saving = true;
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::WriteSave {
+                seq: app.write_seq,
+                record: Box::new(alias.clone()),
+                is_new: false,
+                base_revision: alias.revision,
+                base: Box::new(alias.clone()),
+            },
+            result: JobResult::WorkerFailed("worker panicked".into()),
+        });
+        app.poll_jobs();
+        assert!(!app.saving);
+        match &app.screen {
+            Screen::Editor(editor) => assert!(!editor.saving, "panic must clear saving"),
+            _ => panic!("editor"),
+        }
+        assert!(
+            app.status.text.contains("worker panicked"),
+            "{}",
+            app.status.text
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

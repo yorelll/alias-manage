@@ -7,6 +7,7 @@
 
 use crate::{
     i18n::{Key, Language},
+    model::DraftError,
     tr,
 };
 use aliasmgr_core::{
@@ -15,7 +16,9 @@ use aliasmgr_core::{
     error::AliasError,
     fsutil,
     integration::{self, LoaderOutcome},
-    model::{AliasRecord, ManagedNameSet, ShellKind, ShellState, ShellStatus},
+    model::{AliasRecord, ManagedNameSet, ShellKind, ShellState, ShellStatus, SUPPORTED_SHELLS},
+    service::AliasService,
+    shell_setup::{self, ShellReadinessProblem},
     shells,
     storage::Database,
     sync::{self, ShellContentState, ShellContentStatus, SyncRun},
@@ -130,6 +133,39 @@ pub fn load_snapshot(database: &Database, root: &Path) -> Result<Snapshot, Alias
         revision,
         fingerprint,
         db_modified,
+    })
+}
+
+/// Snapshot plus the display-only tag counts, computed together in a worker
+/// so applying a write result never needs a synchronous UI-thread DB reload.
+#[derive(Debug)]
+pub struct SnapshotBundle {
+    pub snapshot: Snapshot,
+    pub tag_counts: BTreeMap<String, usize>,
+}
+
+fn tag_counts_for(database: &Database) -> BTreeMap<String, usize> {
+    AliasService::new(database).tag_counts().unwrap_or_default()
+}
+
+fn load_snapshot_bundle(database: &Database, root: &Path) -> Option<SnapshotBundle> {
+    let snapshot = load_snapshot(database, root).ok()?;
+    let tag_counts = tag_counts_for(database);
+    Some(SnapshotBundle {
+        snapshot,
+        tag_counts,
+    })
+}
+
+/// Loads a fresh snapshot bundle on a worker thread (used for external-change
+/// refreshes so polling never blocks the UI on disk/DB reads).
+pub fn load_snapshot_bundle_from_root(root: &Path) -> Result<SnapshotBundle, String> {
+    let database = Database::open(root.join("aliases.db")).map_err(|error| error.to_string())?;
+    let snapshot = load_snapshot(&database, root).map_err(|error| error.to_string())?;
+    let tag_counts = tag_counts_for(&database);
+    Ok(SnapshotBundle {
+        snapshot,
+        tag_counts,
     })
 }
 
@@ -840,13 +876,53 @@ pub enum JobKind {
     Uninstall {
         mode: UninstallMode,
     },
+    /// One database write; `seq` identifies the request so stale results are
+    /// discarded instead of mutating newer UI state.
+    WriteSave {
+        seq: u64,
+        record: Box<AliasRecord>,
+        is_new: bool,
+        base_revision: i64,
+        base: Box<AliasRecord>,
+    },
+    WriteDelete {
+        seq: u64,
+        alias: Box<AliasRecord>,
+    },
+    WriteRename {
+        seq: u64,
+        alias: Box<AliasRecord>,
+        new_name: String,
+    },
+    WriteToggle {
+        seq: u64,
+        alias: Box<AliasRecord>,
+        enabled: bool,
+    },
+    /// Re-read the shared snapshot away from the UI thread (external changes).
+    ExternalRefresh,
 }
 
 impl JobKind {
+    /// True for write-job variants (used to reset save indicators on worker
+    /// failure and to stay clear of stale UI answers).
+    pub fn is_write_job(&self) -> bool {
+        matches!(
+            self,
+            JobKind::WriteSave { .. }
+                | JobKind::WriteDelete { .. }
+                | JobKind::WriteRename { .. }
+                | JobKind::WriteToggle { .. }
+        )
+    }
+
     /// Read-only jobs may be abandoned by quitting; write jobs must finish
     /// before the TUI exits so no committed state is interrupted.
     pub fn is_write(&self) -> bool {
-        !matches!(self, JobKind::Doctor | JobKind::ImportPreview { .. })
+        !matches!(
+            self,
+            JobKind::Doctor | JobKind::ImportPreview { .. } | JobKind::ExternalRefresh
+        )
     }
 
     pub fn label(&self) -> String {
@@ -877,8 +953,68 @@ impl JobKind {
             JobKind::Uninstall { mode } => {
                 tr!(language, Key::JobUninstallLabel, mode.as_str())
             }
+            JobKind::WriteSave { .. } => tr!(language, Key::JobSaveAliasLabel).to_string(),
+            JobKind::WriteDelete { .. } => tr!(language, Key::JobDeleteAliasLabel).to_string(),
+            JobKind::WriteRename { .. } => tr!(language, Key::JobRenameAliasLabel).to_string(),
+            JobKind::WriteToggle { .. } => tr!(language, Key::JobToggleAliasLabel).to_string(),
+            JobKind::ExternalRefresh => tr!(language, Key::JobRefreshSnapshotLabel).to_string(),
         }
     }
+}
+
+/// Result of one background write, including the stale-request sequence id,
+/// the operation outcome and (when readable) a fresh snapshot.
+#[derive(Debug)]
+pub struct WriteJobOutcome {
+    pub seq: u64,
+    pub outcome: WriteOutcome,
+    pub snapshot: Option<SnapshotBundle>,
+}
+
+#[derive(Debug)]
+pub enum WriteOutcome {
+    SaveSaved {
+        saved: Box<AliasRecord>,
+        affected: Vec<ShellKind>,
+    },
+    SavePreflight {
+        problems: Vec<ShellReadinessProblem>,
+        shells: Vec<ShellKind>,
+    },
+    SaveConfigError(String),
+    SavePreflightError(String),
+    SaveConflict {
+        message: String,
+        current: Option<Box<AliasRecord>>,
+        base: Box<AliasRecord>,
+    },
+    SaveNotFound {
+        message: String,
+    },
+    SaveError {
+        field: Option<crate::model::Field>,
+        message: String,
+    },
+    DeleteDone {
+        name: String,
+        affected: Vec<ShellKind>,
+    },
+    DeleteNoOp,
+    DeleteConflict(String),
+    DeleteError(String),
+    RenameDone {
+        old_name: String,
+        saved: Box<AliasRecord>,
+        affected: Vec<ShellKind>,
+    },
+    RenameConflict(String),
+    RenameNotFound,
+    RenameError(String),
+    ToggleDone {
+        saved: Box<AliasRecord>,
+        affected: Vec<ShellKind>,
+    },
+    ToggleError(String),
 }
 
 #[derive(Debug)]
@@ -890,6 +1026,8 @@ pub enum JobResult {
     Export(Result<ExportSummary, String>),
     Loader(Result<LoaderOutcome, String>),
     Uninstall(Result<UninstallReport, String>),
+    Write(Box<WriteJobOutcome>),
+    Snapshot(Result<Box<SnapshotBundle>, String>),
     /// The worker panicked or its channel disappeared before it could report.
     WorkerFailed(String),
 }
@@ -1081,7 +1219,223 @@ fn run_job(kind: &JobKind, root: &Path, language: Language) -> JobResult {
             )
             .map_err(|error| error.to_string()),
         ),
+        JobKind::WriteSave {
+            seq,
+            record,
+            is_new,
+            base_revision,
+            base,
+        } => JobResult::Write(Box::new(run_write_save(
+            root,
+            *seq,
+            record.as_ref().clone(),
+            *is_new,
+            *base_revision,
+            base.as_ref().clone(),
+        ))),
+        JobKind::WriteDelete { seq, alias } => JobResult::Write(Box::new(run_write_delete(
+            root,
+            *seq,
+            alias.as_ref().clone(),
+        ))),
+        JobKind::WriteRename {
+            seq,
+            alias,
+            new_name,
+        } => JobResult::Write(Box::new(run_write_rename(
+            root,
+            *seq,
+            alias.as_ref().clone(),
+            new_name.clone(),
+        ))),
+        JobKind::WriteToggle {
+            seq,
+            alias,
+            enabled,
+        } => JobResult::Write(Box::new(run_write_toggle(
+            root,
+            *seq,
+            alias.as_ref().clone(),
+            *enabled,
+        ))),
+        JobKind::ExternalRefresh => {
+            JobResult::Snapshot(load_snapshot_bundle_from_root(root).map(Box::new))
+        }
     }
+}
+
+fn union_shells_for_write(left: &[ShellKind], right: &[ShellKind]) -> Vec<ShellKind> {
+    SUPPORTED_SHELLS
+        .iter()
+        .filter(|kind| left.contains(kind) || right.contains(kind))
+        .cloned()
+        .collect()
+}
+
+fn load_bundle_after(database: &Database, root: &Path) -> Option<SnapshotBundle> {
+    load_snapshot_bundle(database, root)
+}
+
+fn run_write_save(
+    root: &Path,
+    seq: u64,
+    record: AliasRecord,
+    is_new: bool,
+    base_revision: i64,
+    base: AliasRecord,
+) -> WriteJobOutcome {
+    let finish = |outcome: WriteOutcome, snapshot: Option<SnapshotBundle>| WriteJobOutcome {
+        seq,
+        outcome,
+        snapshot,
+    };
+    let paths = AppPaths {
+        root: root.to_path_buf(),
+    };
+    let config = match paths.load_config() {
+        Ok(config) => config,
+        Err(error) => return finish(WriteOutcome::SaveConfigError(error.to_string()), None),
+    };
+    match shell_setup::shell_readiness_problems(&config, &paths, &record.shells) {
+        Ok(problems) if !problems.is_empty() => {
+            let shells = problems
+                .iter()
+                .map(|problem| problem.kind.clone())
+                .collect::<Vec<_>>();
+            return finish(WriteOutcome::SavePreflight { problems, shells }, None);
+        }
+        Ok(_) => {}
+        Err(error) => return finish(WriteOutcome::SavePreflightError(error.to_string()), None),
+    }
+    let database = match Database::open(root.join("aliases.db")) {
+        Ok(database) => database,
+        Err(error) => {
+            return finish(
+                WriteOutcome::SaveError {
+                    field: None,
+                    message: error.to_string(),
+                },
+                None,
+            )
+        }
+    };
+    let record_id = record.id;
+    let previous_shells = if is_new {
+        Vec::new()
+    } else {
+        database
+            .get_alias(record_id)
+            .ok()
+            .flatten()
+            .map(|alias| alias.shells)
+            .unwrap_or_default()
+    };
+    let service = AliasService::new(&database);
+    let result = if is_new {
+        service.create(record)
+    } else {
+        service.update_checked(record, base_revision)
+    };
+    let outcome = match result {
+        Ok(saved) => WriteOutcome::SaveSaved {
+            affected: union_shells_for_write(&previous_shells, &saved.shells),
+            saved: Box::new(saved),
+        },
+        Err(AliasError::AliasConflict(message)) => {
+            let current = database.get_alias(record_id).ok().flatten();
+            WriteOutcome::SaveConflict {
+                message,
+                current: current.map(Box::new),
+                base: Box::new(base),
+            }
+        }
+        Err(AliasError::NotFound(message)) if !is_new => WriteOutcome::SaveNotFound { message },
+        Err(error) => {
+            let draft = DraftError::from(error);
+            WriteOutcome::SaveError {
+                field: draft.field,
+                message: draft.message,
+            }
+        }
+    };
+    let snapshot = load_bundle_after(&database, root);
+    finish(outcome, snapshot)
+}
+
+fn run_write_delete(root: &Path, seq: u64, alias: AliasRecord) -> WriteJobOutcome {
+    let finish = |outcome: WriteOutcome, snapshot: Option<SnapshotBundle>| WriteJobOutcome {
+        seq,
+        outcome,
+        snapshot,
+    };
+    let database = match Database::open(root.join("aliases.db")) {
+        Ok(database) => database,
+        Err(error) => return finish(WriteOutcome::DeleteError(error.to_string()), None),
+    };
+    let service = AliasService::new(&database);
+    let outcome = match service.delete_checked(&alias, alias.revision) {
+        Ok(true) => WriteOutcome::DeleteDone {
+            name: alias.name.clone(),
+            affected: alias.shells.clone(),
+        },
+        Ok(false) => WriteOutcome::DeleteNoOp,
+        Err(AliasError::AliasConflict(message)) => WriteOutcome::DeleteConflict(message),
+        Err(error) => WriteOutcome::DeleteError(error.to_string()),
+    };
+    let snapshot = load_bundle_after(&database, root);
+    finish(outcome, snapshot)
+}
+
+fn run_write_rename(
+    root: &Path,
+    seq: u64,
+    alias: AliasRecord,
+    new_name: String,
+) -> WriteJobOutcome {
+    let finish = |outcome: WriteOutcome, snapshot: Option<SnapshotBundle>| WriteJobOutcome {
+        seq,
+        outcome,
+        snapshot,
+    };
+    let database = match Database::open(root.join("aliases.db")) {
+        Ok(database) => database,
+        Err(error) => return finish(WriteOutcome::RenameError(error.to_string()), None),
+    };
+    let service = AliasService::new(&database);
+    let outcome = match service.rename_checked(&alias, &new_name, alias.revision) {
+        Ok(saved) => WriteOutcome::RenameDone {
+            old_name: alias.name.clone(),
+            saved: Box::new(saved),
+            affected: alias.shells.clone(),
+        },
+        Err(AliasError::AliasConflict(message)) => WriteOutcome::RenameConflict(message),
+        Err(AliasError::NotFound(_)) => WriteOutcome::RenameNotFound,
+        Err(error) => WriteOutcome::RenameError(error.to_string()),
+    };
+    let snapshot = load_bundle_after(&database, root);
+    finish(outcome, snapshot)
+}
+
+fn run_write_toggle(root: &Path, seq: u64, alias: AliasRecord, enabled: bool) -> WriteJobOutcome {
+    let finish = |outcome: WriteOutcome, snapshot: Option<SnapshotBundle>| WriteJobOutcome {
+        seq,
+        outcome,
+        snapshot,
+    };
+    let database = match Database::open(root.join("aliases.db")) {
+        Ok(database) => database,
+        Err(error) => return finish(WriteOutcome::ToggleError(error.to_string()), None),
+    };
+    let service = AliasService::new(&database);
+    let outcome = match service.set_enabled_checked(&alias, enabled, alias.revision) {
+        Ok(saved) => WriteOutcome::ToggleDone {
+            affected: alias.shells.clone(),
+            saved: Box::new(saved),
+        },
+        Err(error) => WriteOutcome::ToggleError(error.to_string()),
+    };
+    let snapshot = load_bundle_after(&database, root);
+    finish(outcome, snapshot)
 }
 
 fn run_doctor(root: &Path) -> Result<Vec<DoctorFinding>, String> {
