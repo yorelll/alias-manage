@@ -305,7 +305,13 @@ mod tests {
             .contains(ratatui::style::Modifier::BOLD));
         let label = &lines[0].spans[2];
         assert_eq!(label.content.as_ref(), "move");
-        assert_eq!(label.style.fg, Some(ratatui::style::Color::DarkGray));
+        // Labels follow the terminal's default foreground with DIM instead of
+        // a fixed DarkGray that vanishes on light themes.
+        assert_eq!(label.style.fg, None);
+        assert!(label
+            .style
+            .add_modifier
+            .contains(ratatui::style::Modifier::DIM));
 
         let mono = Theme::mono();
         let lines = render_groups(mono, &sample_groups(), 120, 2);
