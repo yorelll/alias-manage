@@ -542,6 +542,7 @@ text_keys! {
     ModalKeepEditingOption => ("Esc keep editing without saving", "Esc 继续编辑但不保存"),
     ModalConflictTitle => ("Record changed elsewhere", "记录已在其他地方更改"),
     ConflictChooseKeys => ("Choose r reload, d discard, o overwrite, or Esc keep editing.", "请选择 r 加载最新、d 放弃、o 覆盖，或 Esc 继续编辑。"),
+    ConflictKeptEditing => ("conflict not resolved; draft kept and not saved", "冲突未解决；草稿已保留且未保存"),
     ModalShellNoticeTitle => ("Shell integration", "Shell 集成"),
     ModalShellNoticeHeading => ("Shell integration needs attention (one-time notice).", "Shell 集成需要处理（一次性通知）。"),
     ModalShellNoticeInvalid => ("{} integration is invalid: loader missing/unavailable or executable gone", "{} 集成无效：加载器缺失/不可用，或可执行文件不存在"),

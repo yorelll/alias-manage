@@ -9862,4 +9862,57 @@ mod tests {
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
+    #[test]
+    fn text_modal_input_reveals_the_input_row_after_scrolling_and_paste() {
+        let (root, mut app) = test_app("modal-scroll-input");
+        seed(&app, "gs", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('r'));
+        if let Some(Modal::Rename { input, error, .. }) = &mut app.modal {
+            input.set_value("gs");
+            *error = Some("a long validation error ".repeat(60));
+        }
+        let _ = render_string(&mut app, 80, 24);
+        assert!(app.modal_max_scroll > 0, "long rename error must scroll");
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        assert!(app.modal_scroll > 0);
+
+        // Typing brings the input row back to the top of the modal and keeps
+        // the terminal cursor visible on it.
+        type_text(&mut app, "x");
+        assert_eq!(app.modal_scroll, 0);
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let input_line = rendered
+            .lines()
+            .position(|line| line.contains("New name:"))
+            .expect("input row visible") as u16;
+        assert_eq!(position.y, input_line, "{rendered}");
+
+        // Paste resets the scroll too (re-inject the long error so the modal
+        // is scrollable again after the live validation recalculated).
+        if let Some(Modal::Rename { error, .. }) = &mut app.modal {
+            *error = Some("a long validation error ".repeat(60));
+        }
+        let _ = render_string(&mut app, 80, 24);
+        assert!(app.modal_max_scroll > 0, "{rendered}");
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        let _ = render_string(&mut app, 80, 24);
+        assert!(app.modal_scroll > 0);
+        app.handle_paste("p".into());
+        assert_eq!(app.modal_scroll, 0);
+        match &app.modal {
+            Some(Modal::Rename { input, .. }) => assert_eq!(input.value(), "gsxp"),
+            other => panic!("rename modal: {other:?}"),
+        }
+        let (rendered, position, visible) = render_with_cursor(&mut app, 80, 24);
+        assert!(visible, "{rendered}");
+        let input_line = rendered
+            .lines()
+            .position(|line| line.contains("New name:"))
+            .expect("input row visible") as u16;
+        assert_eq!(position.y, input_line, "{rendered}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

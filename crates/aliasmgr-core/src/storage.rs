@@ -104,6 +104,30 @@ impl Database {
         Ok(Self { conn, root })
     }
 
+    /// Opens an existing database for short-lived background workers without
+    /// creating or rotating `backups/db` snapshots and without taking the
+    /// open-time backup lock. The application has already opened and migrated
+    /// the shared database; this connection still applies the same pragmas
+    /// (foreign keys, `busy_timeout`, synchronous, journal mode) and runs any
+    /// pending migration / newer-schema check.
+    ///
+    /// Use [`Database::open`] at application startup when the open-time backup
+    /// and rotation semantics are wanted.
+    pub fn open_without_backup(path: impl AsRef<Path>) -> Result<Self, AliasError> {
+        let path = path.as_ref();
+        let root = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(sqlite_path(path))?;
+        Self::configure(&conn)?;
+        migrations::migrate(&conn)?;
+        Ok(Self { conn, root })
+    }
+
     pub fn open_in_memory() -> Result<Self, AliasError> {
         let conn = Connection::open_in_memory()?;
         Self::configure(&conn)?;
@@ -1840,6 +1864,72 @@ mod tests {
         let database = Database::open_read_only(&path).unwrap();
         assert_eq!(database.list_aliases().unwrap().len(), 1);
         assert!(!root.join("backups/db").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_without_backup_reads_and_writes_without_creating_or_rotating_backups() {
+        let root = temp_root("no-backup");
+        let path = root.join("aliases.db");
+        {
+            let database = Database::open(&path).unwrap();
+            database
+                .insert_alias(&AliasRecord {
+                    name: "gs".into(),
+                    executable: "git".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        // A second startup open creates the backup history we must not touch.
+        drop(Database::open(&path).unwrap());
+        let dir = root.join("backups/db");
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        assert!(before >= 1, "startup open should have written a backup");
+
+        for index in 0..3 {
+            let database = Database::open_without_backup(&path).unwrap();
+            assert_eq!(database.busy_timeout_ms().unwrap(), 5000);
+            assert!(database.foreign_keys_enabled().unwrap());
+            database
+                .insert_alias(&AliasRecord {
+                    name: format!("worker-{index}"),
+                    executable: "tool".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+
+        let after = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(
+            after, before,
+            "worker opens must neither create nor rotate database backups"
+        );
+        let check = Database::open_without_backup(&path).unwrap();
+        assert_eq!(check.list_aliases().unwrap().len(), 4);
+        drop(check);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_without_backup_still_rejects_a_newer_schema_without_creating_backups() {
+        let root = temp_root("no-backup-schema");
+        let path = root.join("aliases.db");
+        let database = Database::open(&path).unwrap();
+        database
+            .conn
+            .execute("PRAGMA user_version = 999", [])
+            .unwrap();
+        drop(database);
+        let dir = root.join("backups/db");
+        let before = std::fs::read_dir(&dir).map(|it| it.count()).unwrap_or(0);
+        assert!(matches!(
+            Database::open_without_backup(&path),
+            Err(AliasError::SchemaTooNew)
+        ));
+        let after = std::fs::read_dir(&dir).map(|it| it.count()).unwrap_or(0);
+        assert_eq!(after, before);
+        assert!(path.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 

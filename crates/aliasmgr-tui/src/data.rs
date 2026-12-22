@@ -160,7 +160,23 @@ fn load_snapshot_bundle(database: &Database, root: &Path) -> Option<SnapshotBund
 /// Loads a fresh snapshot bundle on a worker thread (used for external-change
 /// refreshes so polling never blocks the UI on disk/DB reads).
 pub fn load_snapshot_bundle_from_root(root: &Path) -> Result<SnapshotBundle, String> {
-    let database = Database::open(root.join("aliases.db")).map_err(|error| error.to_string())?;
+    // Read-only connection: external-change refreshes must not write, create
+    // backups or rotate the backup history.
+    let database =
+        Database::open_read_only(root.join("aliases.db")).map_err(|error| error.to_string())?;
+    let version: i64 = database
+        .conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    if version > aliasmgr_core::migrations::CURRENT_VERSION {
+        return Err(AliasError::SchemaTooNew.to_string());
+    }
+    if version < aliasmgr_core::migrations::CURRENT_VERSION {
+        return Err(format!(
+            "database schema version {version} is older than {}; restart the TUI or run `aliasmgr doctor`",
+            aliasmgr_core::migrations::CURRENT_VERSION
+        ));
+    }
     let snapshot = load_snapshot(&database, root).map_err(|error| error.to_string())?;
     let tag_counts = tag_counts_for(&database);
     Ok(SnapshotBundle {
@@ -1307,7 +1323,7 @@ fn run_write_save(
         Ok(_) => {}
         Err(error) => return finish(WriteOutcome::SavePreflightError(error.to_string()), None),
     }
-    let database = match Database::open(root.join("aliases.db")) {
+    let database = match Database::open_without_backup(root.join("aliases.db")) {
         Ok(database) => database,
         Err(error) => {
             return finish(
@@ -1368,7 +1384,7 @@ fn run_write_delete(root: &Path, seq: u64, alias: AliasRecord) -> WriteJobOutcom
         outcome,
         snapshot,
     };
-    let database = match Database::open(root.join("aliases.db")) {
+    let database = match Database::open_without_backup(root.join("aliases.db")) {
         Ok(database) => database,
         Err(error) => return finish(WriteOutcome::DeleteError(error.to_string()), None),
     };
@@ -1397,7 +1413,7 @@ fn run_write_rename(
         outcome,
         snapshot,
     };
-    let database = match Database::open(root.join("aliases.db")) {
+    let database = match Database::open_without_backup(root.join("aliases.db")) {
         Ok(database) => database,
         Err(error) => return finish(WriteOutcome::RenameError(error.to_string()), None),
     };
@@ -1422,7 +1438,7 @@ fn run_write_toggle(root: &Path, seq: u64, alias: AliasRecord, enabled: bool) ->
         outcome,
         snapshot,
     };
-    let database = match Database::open(root.join("aliases.db")) {
+    let database = match Database::open_without_backup(root.join("aliases.db")) {
         Ok(database) => database,
         Err(error) => return finish(WriteOutcome::ToggleError(error.to_string()), None),
     };

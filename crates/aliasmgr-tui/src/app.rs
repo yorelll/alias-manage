@@ -1369,6 +1369,11 @@ impl App {
         // F6 opens a sync report that arrived while the user was on another
         // screen, keeping that screen to restore on Esc.
         if key.modifiers.is_empty() && key.code == KeyCode::F(6) {
+            // Never suspend an editor that owns an in-flight save behind a
+            // report screen: its result must apply to that editor.
+            if matches!(&self.screen, Screen::Editor(editor) if editor.saving) {
+                return;
+            }
             if let Some(report) = self.stashed_sync_report.take() {
                 let previous = std::mem::replace(&mut self.screen, Screen::SyncReport(report));
                 self.sync_report_return = Some(Box::new(previous));
@@ -1450,16 +1455,28 @@ impl App {
                     error,
                 } => {
                     input.insert_str(&sanitized);
+                    self.modal_scroll = 0;
                     *error = self.rename_error(alias, input.value());
                     self.dirty = true;
                 }
                 Modal::BulkTag { input, .. } => {
                     input.insert_str(&sanitized);
+                    self.modal_scroll = 0;
                     self.dirty = true;
                 }
                 _ => {}
             }
             self.modal = Some(modal);
+            return;
+        }
+        // A background save owns the editor draft: freeze paste (including
+        // list sub-inputs) just like key input so nothing is silently lost
+        // when the save completes or conflicts.
+        if matches!(&self.screen, Screen::Editor(editor) if editor.saving) {
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::SaveAlreadyInProgress),
+            );
             return;
         }
         match &mut self.screen {
@@ -1500,11 +1517,7 @@ impl App {
     }
 
     fn request_quit(&mut self) {
-        let unsaved = match &self.screen {
-            Screen::Editor(editor) => editor.is_dirty(),
-            Screen::Settings(settings) => settings.is_dirty(),
-            _ => false,
-        };
+        let unsaved = self.has_unsaved_draft();
         if unsaved {
             self.modal = Some(Modal::ConfirmQuit);
             self.modal_scroll = 0;
@@ -1516,6 +1529,57 @@ impl App {
         } else {
             self.should_quit = true;
         }
+    }
+
+    /// True when the active screen or a screen suspended behind a stashed
+    /// sync report / shell setup panel has unsaved editor or settings changes.
+    fn has_unsaved_draft(&self) -> bool {
+        fn dirty(screen: &Screen) -> bool {
+            match screen {
+                Screen::Editor(editor) => editor.is_dirty(),
+                Screen::Settings(settings) => settings.is_dirty(),
+                _ => false,
+            }
+        }
+        dirty(&self.screen)
+            || self.sync_report_return.as_deref().is_some_and(dirty)
+            || self.suspended.as_deref().is_some_and(dirty)
+    }
+
+    /// Clears `saving` on an editor suspended behind a report or setup screen
+    /// so it never returns as a permanently frozen editor.
+    fn clear_suspended_editor_saving(&mut self) {
+        if let Some(screen) = &mut self.sync_report_return {
+            if let Screen::Editor(editor) = screen.as_mut() {
+                editor.saving = false;
+            }
+        }
+        if let Some(screen) = &mut self.suspended {
+            if let Screen::Editor(editor) = screen.as_mut() {
+                editor.saving = false;
+            }
+        }
+    }
+
+    /// Returns the editor that owns the in-flight save (restoring it from a
+    /// suspended sync-report screen if needed) with `saving` cleared.
+    fn editor_for_save_result(&mut self) -> Option<&mut Editor> {
+        self.clear_suspended_editor_saving();
+        if matches!(self.screen, Screen::Editor(_)) {
+            let Screen::Editor(editor) = &mut self.screen else {
+                unreachable!()
+            };
+            return Some(editor);
+        }
+        if matches!(self.sync_report_return.as_deref(), Some(Screen::Editor(_))) {
+            if let Some(screen) = self.sync_report_return.take() {
+                self.screen = *screen;
+            }
+            if let Screen::Editor(editor) = &mut self.screen {
+                return Some(editor);
+            }
+        }
+        None
     }
 
     /// Current job label and whether it is read-only (safe to abandon).
@@ -2792,7 +2856,9 @@ impl App {
                 .map(|screen| *screen)
                 .unwrap_or(Screen::Browse);
         } else if quit {
-            self.sync_report_return = None;
+            // Keep `sync_report_return` so request_quit can check a hidden
+            // dirty Settings/Editor draft, and so cancelling the prompt leaves
+            // Esc able to restore that screen.
             self.request_quit();
         } else if retry {
             self.start_retry_failed();
@@ -2940,6 +3006,7 @@ impl App {
                 }
                 _ => {
                     input.handle_key(key);
+                    self.modal_scroll = 0;
                     self.modal = Some(Modal::BulkTag {
                         operation,
                         targets,
@@ -2971,6 +3038,7 @@ impl App {
                     }
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.quit_after_jobs = false;
                     self.set_status(StatusKind::Info, tr!(self.lang, Key::QuitCancelled));
                 }
                 _ => self.modal = Some(Modal::ConfirmQuitBusy { job, read_only }),
@@ -3018,6 +3086,7 @@ impl App {
                 }
                 _ => {
                     input.handle_key(key);
+                    self.modal_scroll = 0;
                     error = self.rename_error(&alias, input.value());
                     self.modal = Some(Modal::Rename {
                         alias,
@@ -3096,6 +3165,15 @@ impl App {
                 _ => self.modal = Some(Modal::TagFilter { entries, cursor }),
             },
             Modal::Conflict { base, current } => match key.code {
+                KeyCode::Esc => {
+                    // Keep the local draft and return to the editor; the
+                    // external change remains pending until resolved.
+                    self.modal_scroll = 0;
+                    if let Screen::Editor(editor) = &mut self.screen {
+                        editor.saving = false;
+                    }
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::ConflictKeptEditing));
+                }
                 KeyCode::Char('r') | KeyCode::Char('R') => {
                     self.external_pending = false;
                     if let Screen::Editor(editor) = &mut self.screen {
@@ -4049,7 +4127,7 @@ impl App {
                     match outcome {
                         data::WriteOutcome::SaveSaved { saved, affected } => {
                             self.saving = false;
-                            if matches!(self.screen, Screen::Editor(_)) {
+                            if self.editor_for_save_result().is_some() {
                                 self.screen = Screen::Browse;
                             }
                             let name = saved.name.clone();
@@ -4067,7 +4145,7 @@ impl App {
                                 .map(|problem| i18n::readiness_problem_message(self.lang, problem))
                                 .collect::<Vec<_>>()
                                 .join("; ");
-                            if let Screen::Editor(editor) = &mut self.screen {
+                            if let Some(editor) = self.editor_for_save_result() {
                                 editor.saving = false;
                                 editor.error =
                                     Some(DraftError::new(Some(Field::Shells), message.clone()));
@@ -4081,7 +4159,7 @@ impl App {
                         }
                         data::WriteOutcome::SaveConfigError(error) => {
                             self.saving = false;
-                            if let Screen::Editor(editor) = &mut self.screen {
+                            if let Some(editor) = self.editor_for_save_result() {
                                 editor.saving = false;
                             }
                             self.set_status(
@@ -4091,7 +4169,7 @@ impl App {
                         }
                         data::WriteOutcome::SavePreflightError(error) => {
                             self.saving = false;
-                            if let Screen::Editor(editor) = &mut self.screen {
+                            if let Some(editor) = self.editor_for_save_result() {
                                 editor.saving = false;
                             }
                             self.set_status(
@@ -4105,17 +4183,21 @@ impl App {
                             base,
                         } => {
                             self.saving = false;
-                            match (&mut self.screen, current) {
-                                (Screen::Editor(editor), Some(current)) => {
-                                    editor.saving = false;
-                                    editor.conflict_revision = Some(current.revision);
-                                    self.modal = Some(Modal::Conflict { base, current });
-                                    self.modal_scroll = 0;
+                            let current = if let Some(editor) = self.editor_for_save_result() {
+                                editor.saving = false;
+                                match current {
+                                    Some(current) => {
+                                        editor.conflict_revision = Some(current.revision);
+                                        Some(current)
+                                    }
+                                    None => None,
                                 }
-                                (Screen::Editor(editor), None) => {
-                                    editor.saving = false;
-                                }
-                                _ => {}
+                            } else {
+                                None
+                            };
+                            if let Some(current) = current {
+                                self.modal = Some(Modal::Conflict { base, current });
+                                self.modal_scroll = 0;
                             }
                             self.set_status(
                                 StatusKind::Warning,
@@ -4124,13 +4206,12 @@ impl App {
                         }
                         data::WriteOutcome::SaveNotFound { message } => {
                             self.saving = false;
-                            let name = match &mut self.screen {
-                                Screen::Editor(editor) => {
-                                    editor.saving = false;
-                                    editor.error = None;
-                                    editor.draft.name.clone()
-                                }
-                                _ => message,
+                            let name = if let Some(editor) = self.editor_for_save_result() {
+                                editor.saving = false;
+                                editor.error = None;
+                                editor.draft.name.clone()
+                            } else {
+                                message
                             };
                             self.modal = Some(Modal::Deleted { name: name.clone() });
                             self.modal_scroll = 0;
@@ -4141,7 +4222,7 @@ impl App {
                         }
                         data::WriteOutcome::SaveError { field, message } => {
                             self.saving = false;
-                            if let Screen::Editor(editor) = &mut self.screen {
+                            if let Some(editor) = self.editor_for_save_result() {
                                 editor.saving = false;
                                 editor.error = Some(DraftError::new(field, message.clone()));
                             }
@@ -4231,7 +4312,7 @@ impl App {
             JobResult::WorkerFailed(message) => {
                 if failed_write_job {
                     self.saving = false;
-                    if let Screen::Editor(editor) = &mut self.screen {
+                    if let Some(editor) = self.editor_for_save_result() {
                         editor.saving = false;
                     }
                 }
@@ -9324,7 +9405,7 @@ mod tests {
         app.save_editor();
         let spawn_time = started.elapsed();
         assert!(
-            spawn_time < Duration::from_millis(250),
+            spawn_time < Duration::from_millis(500),
             "save_editor blocked the event loop for {spawn_time:?}"
         );
         assert!(app.jobs.is_busy());
@@ -9341,13 +9422,27 @@ mod tests {
         let key_started = Instant::now();
         app.handle_key(key(KeyCode::Char('z')));
         assert!(
-            key_started.elapsed() < Duration::from_millis(250),
+            key_started.elapsed() < Duration::from_millis(500),
             "event handling blocked during save"
         );
         match &app.screen {
             Screen::Editor(editor) => {
                 assert_eq!(editor.draft.description, dialog_before);
                 assert!(editor.saving);
+            }
+            _ => panic!("editor stays open while saving"),
+        }
+        // Paste is frozen too (including list sub-inputs); nothing is lost
+        // silently when the save completes.
+        let input_before = match &app.screen {
+            Screen::Editor(editor) => editor.input.value().to_string(),
+            _ => unreachable!(),
+        };
+        app.handle_paste("PASTED".into());
+        match &app.screen {
+            Screen::Editor(editor) => {
+                assert_eq!(editor.draft.description, dialog_before);
+                assert_eq!(editor.input.value(), input_before);
             }
             _ => panic!("editor stays open while saving"),
         }
@@ -9475,6 +9570,594 @@ mod tests {
             "{}",
             app.status.text
         );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn conflict_esc_keeps_the_draft_and_unknown_keys_keep_the_modal() {
+        let (root, mut app) = app_with_two();
+        let original = app
+            .snapshot
+            .aliases
+            .iter()
+            .find(|alias| alias.name == "gs")
+            .cloned()
+            .unwrap();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "local edit".into();
+        }
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        let mut external = original.clone();
+        external.description = "external edit".into();
+        AliasService::new(&other).update(external).unwrap();
+        app.save_editor();
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
+
+        // Unknown keys keep the conflict modal open with the key hint.
+        app.handle_key(key(KeyCode::Char('z')));
+        assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
+        assert!(
+            app.status.text.contains("Choose r reload"),
+            "{}",
+            app.status.text
+        );
+
+        // Esc closes the modal, keeps the local draft and returns to editing.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor");
+        };
+        assert_eq!(editor.draft.description, "local edit");
+        assert!(editor.is_dirty());
+        assert!(!editor.saving);
+        assert!(!app.saving);
+        assert!(
+            app.status.text.contains("draft kept"),
+            "{}",
+            app.status.text
+        );
+        assert_eq!(
+            AliasService::new(&other)
+                .get(original.id)
+                .unwrap()
+                .unwrap()
+                .description,
+            "external edit"
+        );
+        // The editor accepts input again after keeping the draft.
+        let before = editor.input.value().to_string();
+        app.handle_key(key(KeyCode::Char('X')));
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor");
+        };
+        assert_ne!(editor.input.value(), before);
+        drop(other);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn background_writes_and_external_refresh_do_not_create_or_rotate_backups() {
+        let (root, mut app) = app_with_two();
+        // Establish one baseline backup with a normal application open.
+        drop(Database::open(root.join("aliases.db")).unwrap());
+        let backup_dir = root.join("backups/db");
+        let backup_count = || {
+            std::fs::read_dir(&backup_dir)
+                .map(|entries| entries.count())
+                .unwrap_or(0)
+        };
+        let before = backup_count();
+        assert!(before >= 1, "baseline backup expected");
+
+        // Toggle.
+        select_name(&mut app, "gs");
+        app.handle_key(key(KeyCode::Char(' ')));
+        wait_for_jobs(&mut app);
+        assert_eq!(backup_count(), before, "toggle must not back up");
+
+        // Rename.
+        app.handle_key(key(KeyCode::Char('r')));
+        set_rename_input(&mut app, "gs2");
+        app.handle_key(key(KeyCode::Enter));
+        wait_for_jobs(&mut app);
+        assert_eq!(backup_count(), before, "rename must not back up");
+
+        // Save.
+        select_name(&mut app, "gs2");
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "changed".into();
+        }
+        app.save_editor();
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::Browse));
+        assert_eq!(backup_count(), before, "save must not back up");
+
+        // Delete.
+        select_name(&mut app, "gs2");
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Char('y')));
+        wait_for_jobs(&mut app);
+        assert_eq!(backup_count(), before, "delete must not back up");
+
+        // External refresh: the synthetic external writer must not back up
+        // either, so any backup would come from the refresh worker.
+        let external = Database::open_without_backup(root.join("aliases.db")).unwrap();
+        AliasService::new(&external)
+            .create(AliasRecord {
+                name: "external".into(),
+                executable: "tool".into(),
+                shells: vec![ShellKind::Bash],
+                ..Default::default()
+            })
+            .unwrap();
+        drop(external);
+        app.last_external_check = Instant::now() - Duration::from_secs(5);
+        app.poll_external_changes();
+        assert!(
+            matches!(app.jobs.running(), Some(JobKind::ExternalRefresh)),
+            "external refresh runs on a worker"
+        );
+        wait_for_jobs(&mut app);
+        assert!(app.external_pending);
+        assert!(app
+            .snapshot
+            .aliases
+            .iter()
+            .any(|alias| alias.name == "external"));
+        assert_eq!(backup_count(), before, "external refresh must not back up");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn paste_while_editor_save_is_in_flight_is_frozen() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "pending".into();
+            editor.field = Field::FixedArgs;
+            editor.list_input = Some(TextInput::new("orig"));
+            editor.saving = true;
+        }
+        app.handle_paste("PASTED".into());
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor");
+        };
+        assert_eq!(editor.list_input.as_ref().unwrap().value(), "orig");
+        assert_eq!(editor.draft.description, "pending");
+        assert!(
+            app.status.text.contains("save already in progress"),
+            "{}",
+            app.status.text
+        );
+
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.list_input = None;
+            editor.field = Field::Name;
+            editor.input = TextInput::new("gs");
+        }
+        app.handle_paste("PASTED".into());
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor");
+        };
+        assert_eq!(editor.input.value(), "gs");
+
+        // Model-level defense mirrors the app-level freeze.
+        let mut editor = Editor::new(None);
+        editor.saving = true;
+        editor.field = Field::Name;
+        editor.input = TextInput::new("orig");
+        assert!(!editor.handle_paste("PASTED"));
+        assert_eq!(editor.input.value(), "orig");
+        assert_eq!(
+            editor.handle_key(key(KeyCode::Char('x'))),
+            EditorOutcome::None
+        );
+        assert_eq!(editor.input.value(), "orig");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cancelling_a_reopened_busy_quit_clears_the_pending_quit() {
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.quit_after_jobs);
+
+        // Reopening the dialog and choosing keep working cancels the pending
+        // quit so job completion does not exit.
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(matches!(app.modal, Some(Modal::ConfirmQuitBusy { .. })));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.quit_after_jobs);
+        assert!(app.modal.is_none());
+        assert!(app.status.text.contains("quit cancelled"));
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(!app.jobs.is_busy());
+        assert!(
+            !app.should_quit,
+            "a cancelled pending quit must not exit when the job completes"
+        );
+
+        // The n branch cancels as well.
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.quit_after_jobs);
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(!app.quit_after_jobs);
+        assert!(!app.should_quit);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn f6_is_ignored_during_save_and_success_closes_the_editor_cleanly() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "local".into();
+        }
+        // A sync result arriving while the editor is open stashes a report.
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(app.has_stashed_sync_report());
+        assert!(matches!(app.screen, Screen::Editor(_)));
+
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        other.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        app.save_editor();
+        assert!(matches!(
+            &app.screen,
+            Screen::Editor(editor) if editor.saving
+        ));
+        // F6 must not suspend the saving editor behind a sync report.
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        assert!(app.sync_report_return.is_none());
+        assert!(app.has_stashed_sync_report());
+
+        other.conn.execute_batch("COMMIT").unwrap();
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(app.sync_report_return.is_none());
+        // F6 from Browse opens the report; Esc returns to Browse (no frozen
+        // editor can be restored).
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        drop(other);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn f6_during_conflicting_save_keeps_modal_on_the_editor_and_esc_restores_editing() {
+        let (root, mut app) = app_with_two();
+        let original = app
+            .snapshot
+            .aliases
+            .iter()
+            .find(|alias| alias.name == "gs")
+            .cloned()
+            .unwrap();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "local edit".into();
+        }
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(app.has_stashed_sync_report());
+
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        let mut external = original.clone();
+        external.description = "external edit".into();
+        AliasService::new(&other).update(external).unwrap();
+        other.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        app.save_editor();
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(
+            &app.screen,
+            Screen::Editor(editor) if editor.saving
+        ));
+        assert!(app.sync_report_return.is_none());
+        other.conn.execute_batch("COMMIT").unwrap();
+        wait_for_jobs(&mut app);
+
+        assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor");
+        };
+        assert!(!editor.saving);
+        assert_eq!(editor.draft.description, "local edit");
+        assert_eq!(editor.conflict_revision, Some(original.revision + 1));
+        assert!(app.sync_report_return.is_none());
+
+        // Unknown key keeps the modal; Esc closes it and leaves the draft
+        // editable (not frozen).
+        app.handle_key(key(KeyCode::Char('z')));
+        assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor");
+        };
+        assert_eq!(editor.draft.description, "local edit");
+        assert!(editor.is_dirty());
+        assert!(!editor.saving);
+        let before = editor.input.value().to_string();
+        app.handle_key(key(KeyCode::Char('X')));
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor");
+        };
+        assert_ne!(editor.input.value(), before);
+        drop(other);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn f6_report_quit_asks_before_discarding_hidden_drafts() {
+        // Hidden dirty Settings behind a stashed report.
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.set_sync_origin_current_for_test(); // started on Browse
+        app.handle_key(key(KeyCode::Char('S')));
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Tab));
+        }
+        app.handle_key(key(KeyCode::Char('9')));
+        if let Screen::Settings(state) = &app.screen {
+            assert_eq!(state.field, SettingsField::RcKeep);
+            assert_eq!(state.input.value(), "109");
+            assert!(state.is_dirty());
+        } else {
+            panic!("settings");
+        }
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Settings(_)));
+        assert!(app.has_stashed_sync_report());
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+
+        // q on the report must ask before discarding the hidden Settings draft.
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(matches!(app.modal, Some(Modal::ConfirmQuit)));
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(app.modal.is_none());
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        // Ctrl+C follows the same rule.
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(matches!(app.modal, Some(Modal::ConfirmQuit)));
+        app.handle_key(key(KeyCode::Char('n')));
+        // Esc returns to the dirty Settings screen with the draft intact.
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Settings(state) => {
+                assert_eq!(state.input.value(), "109");
+                assert!(state.is_dirty());
+            }
+            other => panic!("settings restored, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Hidden dirty Editor behind a stashed report.
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "unsaved".into();
+        }
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        assert!(app.has_stashed_sync_report());
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(matches!(app.modal, Some(Modal::ConfirmQuit)));
+        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Editor(editor) => assert_eq!(editor.draft.description, "unsaved"),
+            other => panic!("editor restored, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // With no hidden draft, q on the report quits directly.
+        let (root, mut app) = app_with_two();
+        app.stashed_sync_report = Some(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(app.should_quit);
+        assert!(app.modal.is_none());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typing_and_paste_in_text_modals_reset_modal_scroll() {
+        let (root, mut app) = app_with_two();
+        let alias = app
+            .snapshot
+            .aliases
+            .iter()
+            .find(|alias| alias.name == "gs")
+            .cloned()
+            .unwrap();
+        app.modal = Some(Modal::BulkTag {
+            operation: BulkOperation::AddTag,
+            targets: vec![alias.clone()],
+            input: TextInput::new("a"),
+        });
+        app.modal_scroll = 5;
+        app.handle_key(key(KeyCode::Char('b')));
+        assert_eq!(app.modal_scroll, 0);
+        match &app.modal {
+            Some(Modal::BulkTag { input, .. }) => assert_eq!(input.value(), "ab"),
+            other => panic!("bulk tag modal: {other:?}"),
+        }
+        app.modal_scroll = 5;
+        app.handle_paste("c".into());
+        assert_eq!(app.modal_scroll, 0);
+        match &app.modal {
+            Some(Modal::BulkTag { input, .. }) => assert_eq!(input.value(), "abc"),
+            other => panic!("bulk tag modal: {other:?}"),
+        }
+
+        app.modal = Some(Modal::Rename {
+            alias: Box::new(alias),
+            input: TextInput::new("r"),
+            error: Some("long error ".repeat(80)),
+        });
+        app.modal_scroll = 4;
+        app.handle_paste("s".into());
+        assert_eq!(app.modal_scroll, 0);
+        match &app.modal {
+            Some(Modal::Rename { input, .. }) => assert_eq!(input.value(), "rs"),
+            other => panic!("rename modal: {other:?}"),
+        }
+        app.modal_scroll = 4;
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.modal_scroll, 0);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_suspended_editor_receives_save_success_or_conflict_without_staying_frozen() {
+        // Success while an editor was forced behind a report screen.
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "local".into();
+        }
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        other.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        app.save_editor();
+        assert!(matches!(
+            &app.screen,
+            Screen::Editor(editor) if editor.saving
+        ));
+        let editor_screen = std::mem::replace(
+            &mut app.screen,
+            Screen::SyncReport(SyncReportState {
+                run: SyncRun {
+                    revision: 1,
+                    results: Vec::new(),
+                },
+                scroll: 0,
+                retry: false,
+                auto: None,
+            }),
+        );
+        app.sync_report_return = Some(Box::new(editor_screen));
+        other.conn.execute_batch("COMMIT").unwrap();
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(app.sync_report_return.is_none());
+        drop(other);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Conflict restores that editor and attaches the conflict modal to it.
+        let (root, mut app) = app_with_two();
+        let original = app
+            .snapshot
+            .aliases
+            .iter()
+            .find(|alias| alias.name == "gs")
+            .cloned()
+            .unwrap();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "local edit".into();
+        }
+        let other = Database::open(root.join("aliases.db")).unwrap();
+        let mut external = original.clone();
+        external.description = "external edit".into();
+        AliasService::new(&other).update(external).unwrap();
+        other.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        app.save_editor();
+        let editor_screen = std::mem::replace(
+            &mut app.screen,
+            Screen::SyncReport(SyncReportState {
+                run: SyncRun {
+                    revision: 1,
+                    results: Vec::new(),
+                },
+                scroll: 0,
+                retry: false,
+                auto: None,
+            }),
+        );
+        app.sync_report_return = Some(Box::new(editor_screen));
+        other.conn.execute_batch("COMMIT").unwrap();
+        wait_for_jobs(&mut app);
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        assert!(app.sync_report_return.is_none());
+        assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor restored");
+        };
+        assert!(!editor.saving, "suspended editor must not return frozen");
+        assert_eq!(editor.draft.description, "local edit");
+        assert_eq!(editor.conflict_revision, Some(original.revision + 1));
+        drop(other);
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

@@ -1224,20 +1224,24 @@ impl SetupApp {
                 _ => {
                     // Full single-line editing (cursor movement, Home/End,
                     // Delete, Ctrl editing keys, AltGr characters) comes from
-                    // the shared TextInput.
-                    let changed = match focus {
-                        PathFocus::Executable => executable.handle_key(key),
-                        PathFocus::Profile => profile.handle_key(key),
-                    };
+                    // the shared TextInput. Cursor-only keys (Left/Right/Home/
+                    // End) do not change the value, so always request a redraw
+                    // to move the reverse-video cursor, including standalone.
+                    match focus {
+                        PathFocus::Executable => {
+                            executable.handle_key(key);
+                        }
+                        PathFocus::Profile => {
+                            profile.handle_key(key);
+                        }
+                    }
                     self.mode = Mode::PathInput {
                         kind,
                         executable,
                         profile,
                         focus,
                     };
-                    if changed {
-                        self.dirty = true;
-                    }
+                    self.dirty = true;
                 }
             },
             Mode::NeedsPathChoice { kind } => match key.code {
@@ -3418,6 +3422,58 @@ mod tests {
         // Esc returns to the list without writing anything.
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert!(matches!(app.mode, Mode::List));
+        let _ = std::fs::remove_dir_all(root);
+    }
+    fn standalone_reversed_cells(app: &SetupApp, width: u16, height: u16) -> Vec<(u16, u16)> {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_in(frame, frame.area(), app, Theme::mono(), false);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut cells = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                if buffer[(x, y)]
+                    .modifier
+                    .contains(ratatui::style::Modifier::REVERSED)
+                {
+                    cells.push((x, y));
+                }
+            }
+        }
+        cells
+    }
+
+    #[test]
+    fn standalone_path_input_cursor_keys_mark_dirty_and_move_the_reverse_cursor() {
+        let root = ui_root("path-cursor-dirty");
+        let mut app = bash_app(&root, SetupOrigin::Settings);
+        app.mode = Mode::PathInput {
+            kind: ShellKind::Bash,
+            executable: TextInput::new("abc"),
+            profile: TextInput::new(""),
+            focus: PathFocus::Executable,
+        };
+        app.dirty = false;
+        let before = standalone_reversed_cells(&app, 80, 24);
+        assert!(!before.is_empty(), "reverse cursor must render standalone");
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert!(
+            app.dirty,
+            "cursor movement must request a redraw in standalone mode"
+        );
+        let after = standalone_reversed_cells(&app, 80, 24);
+        assert!(!after.is_empty());
+        assert_ne!(before, after, "reverse cursor must move left");
+        assert_eq!(after[0].0 + 1, before[0].0);
+        for code in [KeyCode::Home, KeyCode::End, KeyCode::Right] {
+            app.dirty = false;
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+            assert!(app.dirty, "{code:?} must mark dirty in standalone mode");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }
