@@ -209,7 +209,7 @@ impl Database {
                 Err(error) if is_busy(&error) && started.elapsed() < LOCK_RETRY_TIMEOUT => {
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                Err(error) => return Err(AliasError::Database(error)),
+                Err(error) => return Err(error.into()),
             }
         }
     }
@@ -978,14 +978,7 @@ fn restore_after_failed_migration(path: &Path, backup: &Path, backup_version: i6
 }
 
 fn is_busy(error: &rusqlite::Error) -> bool {
-    matches!(
-        error,
-        rusqlite::Error::SqliteFailure(code, _)
-            if matches!(
-                code.code,
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-            )
-    )
+    crate::error::is_database_busy(error)
 }
 
 fn reliability_error_for(reliability: crate::config::FilesystemReliability) -> Option<AliasError> {
@@ -1038,11 +1031,18 @@ fn verify_checksum(alias: AliasRecord) -> Result<AliasRecord, AliasError> {
 }
 
 fn map_constraint(error: rusqlite::Error) -> AliasError {
-    if matches!(error, rusqlite::Error::SqliteFailure(_, _)) {
-        AliasError::AliasConflict(error.to_string())
-    } else {
-        AliasError::Database(error)
+    if crate::error::is_database_busy(&error) {
+        // Lock contention is a timeout (exit 8), never an alias conflict.
+        return AliasError::LockTimeout;
     }
+    if let rusqlite::Error::SqliteFailure(code, _) = &error {
+        if code.code == rusqlite::ErrorCode::ConstraintViolation {
+            return AliasError::AliasConflict(error.to_string());
+        }
+    }
+    // Read-only, disk-full, corrupt and other SQLite failures stay database
+    // errors (exit 13) instead of being mislabeled as conflicts.
+    AliasError::Database(error)
 }
 
 fn row_to_alias(row: &rusqlite::Row<'_>) -> rusqlite::Result<AliasRecord> {
@@ -2222,5 +2222,62 @@ mod tests {
         assert_eq!(database.list_aliases().unwrap().len(), 1);
         let zsh = database.managed_name_set(&ShellKind::Zsh).unwrap();
         assert_eq!(zsh.retired, vec!["gs".to_string()]);
+    }
+
+    #[test]
+    fn map_constraint_separates_busy_constraints_and_other_database_errors() {
+        let busy = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::DatabaseBusy,
+                extended_code: 5,
+            },
+            Some("database is locked".into()),
+        );
+        assert!(matches!(map_constraint(busy), AliasError::LockTimeout));
+
+        let locked = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::DatabaseLocked,
+                extended_code: 6,
+            },
+            Some("database table is locked".into()),
+        );
+        assert!(matches!(map_constraint(locked), AliasError::LockTimeout));
+
+        let constraint = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                extended_code: 2067,
+            },
+            Some("UNIQUE constraint failed: aliases.name".into()),
+        );
+        assert!(matches!(
+            map_constraint(constraint),
+            AliasError::AliasConflict(message) if message.contains("UNIQUE constraint failed")
+        ));
+
+        for code in [
+            rusqlite::ErrorCode::ReadOnly,
+            rusqlite::ErrorCode::DatabaseCorrupt,
+            rusqlite::ErrorCode::DiskFull,
+        ] {
+            let error = rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code,
+                    extended_code: 0,
+                },
+                Some("other failure".into()),
+            );
+            assert!(
+                matches!(map_constraint(error), AliasError::Database(_)),
+                "{code:?} must stay a database error"
+            );
+        }
+
+        let type_error = rusqlite::Error::InvalidQuery;
+        assert!(matches!(
+            map_constraint(type_error),
+            AliasError::Database(_)
+        ));
     }
 }
