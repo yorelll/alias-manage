@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { AliasDto, AliasRowAction } from "../lib";
 import {
+  environmentDisplayValue,
   isImeComposing,
   nextDeleteFocusTarget,
   pathModeLabel,
@@ -281,7 +282,7 @@ export function AliasTable({
                         <dt>{t("detail.workingDirectory")}</dt><dd>{alias.working_directory ?? "—"}</dd>
                         <dt>{t("detail.environment")}</dt>
                         <dd>{env.length > 0
-                          ? <ul className="detail-env">{env.map(([key, value]) => <li key={key}><code>{key}</code> = <code>{value}</code></li>)}</ul>
+                          ? <ul className="detail-env">{env.map(([key, value]) => <li key={key}><code>{key}</code> = <code>{environmentDisplayValue(key, value)}</code></li>)}</ul>
                           : "—"}</dd>
                         <dt>{t("detail.pathMode")}</dt><dd>{pathModeLabel(alias.path_mode, language)}</dd>
                         <dt>{t("detail.pathOrigin")}</dt><dd>{pathOriginLabel(alias.path_origin, language)}</dd>

@@ -1650,6 +1650,26 @@ export interface EnvRow {
   value: string;
 }
 
+/**
+ * Environment key fragments treated as secrets. Kept in sync with
+ * `aliasmgr_core::transfer::is_sensitive_environment_key` (case-insensitive
+ * substring match) so GUI details and previews never show what the CLI
+ * masks or omits from exports.
+ */
+const SENSITIVE_ENVIRONMENT_PARTS = ["PASSWORD", "TOKEN", "SECRET", "API_KEY", "APIKEY"] as const;
+export const SENSITIVE_ENVIRONMENT_MASK = "***";
+
+export function isSensitiveEnvironmentKey(key: string): boolean {
+  // Match the core's ASCII-only uppercase conversion exactly.
+  const upper = key.replace(/[a-z]/g, (character) => character.toUpperCase());
+  return SENSITIVE_ENVIRONMENT_PARTS.some((part) => upper.includes(part));
+}
+
+/** Value shown in read-only alias details; edit forms keep the real value. */
+export function environmentDisplayValue(key: string, value: string): string {
+  return isSensitiveEnvironmentKey(key) ? SENSITIVE_ENVIRONMENT_MASK : value;
+}
+
 export function environmentToRows(environment: Record<string, string>): EnvRow[] {
   return Object.entries(environment ?? {}).map(([key, value]) => ({ key, value: String(value) }));
 }

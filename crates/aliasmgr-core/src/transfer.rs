@@ -46,6 +46,11 @@ impl ImportReport {
 /// treated as secrets: never exported, never imported, never logged.
 const SENSITIVE_ENVIRONMENT_PARTS: [&str; 5] = ["PASSWORD", "TOKEN", "SECRET", "API_KEY", "APIKEY"];
 
+/// Replacement shown instead of a sensitive environment value in display
+/// output (CLI `get`, GUI detail rows and generated previews). It never
+/// encodes the original value's length or characters.
+pub const SENSITIVE_ENVIRONMENT_MASK: &str = "***";
+
 fn empty_report() -> ImportReport {
     ImportReport {
         imported: vec![],
@@ -56,11 +61,29 @@ fn empty_report() -> ImportReport {
     }
 }
 
-fn is_sensitive_environment_key(key: &str) -> bool {
+/// True when an environment key name denotes a secret. Matching is a
+/// case-insensitive substring search, so `DB_PASSWORD`, `api_key` and
+/// `APIKEY_FILE` are all treated as sensitive. The same rule is shared by
+/// export/import filtering and the display mask used by `get` and previews.
+pub fn is_sensitive_environment_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     SENSITIVE_ENVIRONMENT_PARTS
         .iter()
         .any(|part| upper.contains(part))
+}
+
+/// Clones `alias` for display output, replacing every sensitive environment
+/// value with [`SENSITIVE_ENVIRONMENT_MASK`] while leaving non-sensitive
+/// entries, key order and every other field untouched. The stored record and
+/// its checksum are never modified; this is a presentation-only copy.
+pub fn redacted_for_display(alias: &AliasRecord) -> AliasRecord {
+    let mut redacted = alias.clone();
+    for (key, value) in redacted.environment.iter_mut() {
+        if is_sensitive_environment_key(key) {
+            *value = SENSITIVE_ENVIRONMENT_MASK.to_string();
+        }
+    }
+    redacted
 }
 
 /// Warnings echo names and environment keys into terminals and logs. Control
@@ -519,6 +542,84 @@ mod tests {
         alias.environment.insert("TOKEN".into(), "secret".into());
         alias.environment.insert("MODE".into(), "test".into());
         alias
+    }
+
+    #[test]
+    fn display_redaction_masks_every_sensitive_key_spelling_only() {
+        let marker = "SENSITIVE_MARKER_REDACT";
+        let mut alias = AliasRecord {
+            name: "x05".into(),
+            executable: "cmd".into(),
+            ..Default::default()
+        };
+        for key in [
+            "PASSWORD",
+            "password",
+            "DB_PASSWORD_FILE",
+            "TOKEN",
+            "access_token",
+            "SECRET",
+            "client_secret_id",
+            "API_KEY",
+            "my_api_key",
+            "APIKEY",
+            "XAPIKEYFILE",
+            "FOO",
+            "MYTOKENIZER_MODE",
+        ] {
+            alias.environment.insert(key.into(), marker.into());
+        }
+        alias.environment.insert("FOO".into(), "bar".into());
+        alias
+            .environment
+            .insert("EMPTY_SECRET".into(), String::new());
+
+        let redacted = redacted_for_display(&alias);
+        let debug = format!("{redacted:?}");
+        assert!(!debug.contains(marker), "{debug}");
+        for key in [
+            "PASSWORD",
+            "password",
+            "DB_PASSWORD_FILE",
+            "TOKEN",
+            "access_token",
+            "SECRET",
+            "client_secret_id",
+            "API_KEY",
+            "my_api_key",
+            "APIKEY",
+            "XAPIKEYFILE",
+            "MYTOKENIZER_MODE",
+        ] {
+            assert_eq!(
+                redacted.environment.get(key).map(String::as_str),
+                Some(SENSITIVE_ENVIRONMENT_MASK),
+                "{key} must be masked"
+            );
+        }
+        assert_eq!(
+            redacted.environment.get("EMPTY_SECRET").map(String::as_str),
+            Some(SENSITIVE_ENVIRONMENT_MASK),
+            "even an empty sensitive value is replaced with the mask"
+        );
+        assert_eq!(
+            redacted.environment.get("FOO").map(String::as_str),
+            Some("bar"),
+            "non-sensitive values stay readable"
+        );
+        assert!(debug.contains("\"FOO\": \"bar\""), "{debug}");
+        // The stored record is untouched by the presentation copy.
+        assert_eq!(
+            alias.environment.get("PASSWORD").map(String::as_str),
+            Some(marker)
+        );
+        assert_eq!(redacted.record_checksum, alias.record_checksum);
+        assert_eq!(redacted.revision, alias.revision);
+        assert_eq!(
+            redacted.environment.keys().collect::<Vec<_>>(),
+            alias.environment.keys().collect::<Vec<_>>(),
+            "key order and the full key set stay stable"
+        );
     }
 
     #[test]

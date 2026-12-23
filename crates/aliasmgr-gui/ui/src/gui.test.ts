@@ -19,6 +19,7 @@ import {
   doctorActionLabel,
   doctorFindingText,
   emptyAliasDraft,
+  environmentDisplayValue,
   environmentToRows,
   finalizeAliasDraft,
   findingCodeLabel,
@@ -32,6 +33,7 @@ import {
   importSkipEntries,
   isAbsolutePath,
   isImeComposing,
+  isSensitiveEnvironmentKey,
   isImportableFilename,
   latestPreviewResponse,
   loaderErrorMessage,
@@ -246,6 +248,31 @@ test("environment rows round-trip, ignore empty keys, trim keys, and keep values
     GIT_PAGER: "less",
     SPACED: " keep me ",
   });
+});
+
+test("sensitive environment filters match the core rule and only mask secret keys", () => {
+  for (const key of [
+    "PASSWORD", "password", "DB_PASSWORD_FILE", "TOKEN", "access_token", "SECRET",
+    "client_secret_id", "API_KEY", "my_api_key", "APIKEY", "XAPIKEYFILE", "TOKENIZER_NAME",
+  ]) {
+    assert.equal(isSensitiveEnvironmentKey(key), true, `${key} must be treated as sensitive`);
+    assert.equal(environmentDisplayValue(key, "SENSITIVE_MARKER"), "***", `${key} must be masked`);
+  }
+  for (const key of ["FOO", "PAGER", "GIT_PAGER", "MODE", "HOME"]) {
+    assert.equal(isSensitiveEnvironmentKey(key), false, `${key} must not be masked`);
+    assert.equal(environmentDisplayValue(key, "bar"), "bar", `${key} keeps its value`);
+  }
+  // Non-ASCII characters are not ASCII-uppercased into a false positive.
+  assert.equal(isSensitiveEnvironmentKey("pässword"), false);
+  assert.equal(environmentDisplayValue("pässword", "plain"), "plain");
+});
+
+test("AliasTable masks sensitive environment values in read-only details", async () => {
+  const table = await source("AliasTable");
+  assert.ok(table.includes("environmentDisplayValue(key, value)"),
+    "the details row must render masked environment values");
+  assert.equal(table.includes("<code>{value}</code>"), false,
+    "the details row must never render raw environment values");
 });
 
 test("finalizeAliasDraft normalizes editable fields while preserving identity and path provenance", () => {

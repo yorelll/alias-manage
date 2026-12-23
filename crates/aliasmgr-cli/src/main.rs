@@ -40,9 +40,15 @@ fn main() {
         cli::Command::Add(args) => {
             commands::add(config_dir, args).map(|_| messages::alias_added().to_string())
         }
-        cli::Command::Get { name } => {
-            commands::get(config_dir, name).map(|value| format!("{value:?}"))
-        }
+        cli::Command::Get { name } => commands::get(config_dir, name).map(|value| {
+            // `get` keeps its Rust debug representation, but sensitive
+            // environment values (PASSWORD/TOKEN/SECRET/API_KEY/APIKEY) are
+            // masked so secrets are never printed to stdout or captured logs.
+            format!(
+                "{:?}",
+                aliasmgr_core::transfer::redacted_for_display(&value)
+            )
+        }),
         cli::Command::List {
             sort,
             desc,

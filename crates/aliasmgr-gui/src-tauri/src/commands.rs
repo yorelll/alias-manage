@@ -335,10 +335,14 @@ fn render_shell_preview(alias: &AliasRecord, shell: &ShellKind) -> Result<String
 #[tauri::command]
 pub fn preview_alias(alias: AliasDto) -> Result<Vec<ShellPreviewDto>, String> {
     let record = dto_to_alias(alias)?;
+    // Previews are display output: mask sensitive environment values with the
+    // same rule the CLI `get` command and export/import filtering use, while
+    // leaving the user's draft and the rendered command structure intact.
+    let display = aliasmgr_core::transfer::redacted_for_display(&record);
     Ok(record
         .shells
         .iter()
-        .map(|shell| match render_shell_preview(&record, shell) {
+        .map(|shell| match render_shell_preview(&display, shell) {
             Ok(content) => ShellPreviewDto {
                 shell: shell_kind_to_str(shell).to_owned(),
                 content,
@@ -1997,6 +2001,47 @@ mod tests {
         assert!(!config.root.join("aliases.db").exists());
         assert!(!config.root.join("generated").exists());
         assert_eq!(std::fs::read_dir(&config.root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn preview_alias_masks_sensitive_environment_values_only() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _config = TempConfig::new("preview-sensitive");
+        let marker = "SENSITIVE_MARKER_PREVIEW";
+        let mut dto = preview_dto();
+        dto.environment = [
+            ("PASSWORD".to_string(), marker.to_string()),
+            ("db_token".to_string(), marker.to_string()),
+            ("API_KEY".to_string(), marker.to_string()),
+            ("FOO".to_string(), "bar".to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        let previews = preview_alias(dto).unwrap();
+        assert!(!previews.is_empty());
+        for preview in &previews {
+            assert!(
+                !preview.content.contains(marker),
+                "{} preview leaked a sensitive value: {}",
+                preview.shell,
+                preview.content
+            );
+            assert!(
+                preview.content.contains("***"),
+                "{} preview must show the mask: {}",
+                preview.shell,
+                preview.content
+            );
+            assert!(
+                preview.content.contains("bar"),
+                "{} preview must keep non-sensitive values: {}",
+                preview.shell,
+                preview.content
+            );
+        }
     }
 
     #[test]
