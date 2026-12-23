@@ -831,3 +831,109 @@ fn shell_setup_enabled_intent_is_shared_with_the_config() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Reproduces the WIN-10 ACL scenario without OS-specific ACLs: the config
+/// root path is occupied by a regular file, so `config.save` fails *after*
+/// the loader block was written. Like an ACL-denied config directory, the
+/// follow-up enable write cannot succeed, and the command must roll the
+/// profile and any fresh backup back to their prior state.
+#[test]
+fn shell_install_rolls_back_profile_and_backup_when_config_root_is_unwritable() {
+    let root = temp_root("install-config-unwritable");
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let config_as_file = root.join("config-root-is-a-file");
+    std::fs::write(&config_as_file, b"occupied by a regular file\n").unwrap();
+    let profile = home.join(".bashrc");
+    let original = "# user-custom-before\n";
+    std::fs::write(&profile, original).unwrap();
+    let backup_dir = home.join("backups").join("rc");
+    std::fs::create_dir_all(&backup_dir).unwrap();
+    let old_backup = backup_dir.join("rc-old.bak");
+    std::fs::write(&old_backup, b"old backup\n").unwrap();
+
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_aliasmgr"))
+            .arg("--config-dir")
+            .arg(&config_as_file)
+            .args(["shell", "install", "bash"])
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .output()
+            .unwrap()
+    };
+
+    let failed = run();
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(13), "stderr: {stderr}");
+    assert!(stderr.contains("I/O error"), "stderr: {stderr}");
+    assert!(!stderr.contains("Installed bash"), "stderr: {stderr}");
+
+    assert_eq!(
+        std::fs::read_to_string(&profile).unwrap(),
+        original,
+        "a failed install must restore the profile byte-for-byte"
+    );
+    assert!(!std::fs::read_to_string(&profile)
+        .unwrap()
+        .contains(aliasmgr_core::shells::common::START_MARKER));
+    let mut backups: Vec<_> = std::fs::read_dir(&backup_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    backups.sort();
+    assert_eq!(backups, vec![std::ffi::OsString::from("rc-old.bak")]);
+    assert_eq!(std::fs::read(&old_backup).unwrap(), b"old backup\n");
+    assert_eq!(
+        std::fs::read(&config_as_file).unwrap(),
+        b"occupied by a regular file\n"
+    );
+    assert!(!config_as_file.join("config.toml").exists());
+
+    // A brand-new profile (no prior file or backup directory) must likewise
+    // leave no loader block and no fresh backup residue behind.
+    std::fs::remove_file(&profile).unwrap();
+    std::fs::remove_dir_all(home.join("backups")).unwrap();
+    let failed_fresh = run();
+    assert_eq!(failed_fresh.status.code(), Some(13));
+    assert!(!profile.exists(), "no profile may be created on failure");
+    assert!(
+        !home.join("backups").join("rc").exists(),
+        "no fresh backup directory may remain"
+    );
+
+    // The same command succeeds once the config root is a real directory and
+    // remains idempotent, so the rollback path does not change normal behavior.
+    let config_dir = root.join("config-ok");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let ok_run = || {
+        Command::new(env!("CARGO_BIN_EXE_aliasmgr"))
+            .arg("--config-dir")
+            .arg(&config_dir)
+            .args(["shell", "install", "bash"])
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .output()
+            .unwrap()
+    };
+    let installed = ok_run();
+    assert!(
+        installed.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let content = std::fs::read_to_string(&profile).unwrap();
+    assert!(content.contains(aliasmgr_core::shells::common::START_MARKER));
+    let config = aliasmgr_core::config::AppPaths {
+        root: config_dir.clone(),
+    }
+    .load_config()
+    .unwrap();
+    assert_eq!(config.shells.enabled, vec!["bash"]);
+
+    let again = ok_run();
+    assert!(again.status.success(), "idempotent reinstall failed");
+    assert_eq!(std::fs::read_to_string(&profile).unwrap(), content);
+
+    let _ = std::fs::remove_dir_all(root);
+}

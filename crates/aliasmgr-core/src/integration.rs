@@ -13,6 +13,8 @@ use crate::{
     shells::common,
 };
 use std::{
+    collections::BTreeSet,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
@@ -762,6 +764,146 @@ pub fn install_loader_with_config(
         changed,
         installed,
     })
+}
+
+/// Bytes of every file in a profile backup directory before an install, so a
+/// rollback can put back backups that rotation pruned during the failed write.
+struct ProfileBackupState {
+    directory: PathBuf,
+    existed: bool,
+    parent_existed: bool,
+    files: Vec<(OsString, Vec<u8>)>,
+}
+
+impl ProfileBackupState {
+    fn capture(target: &Path) -> Result<Self, AliasError> {
+        let directory = profile_backup_dir(target);
+        let existed = directory.is_dir();
+        let parent_existed = directory.parent().is_some_and(|parent| parent.exists());
+        let mut files = Vec::new();
+        if existed {
+            for entry in fs::read_dir(&directory)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file() {
+                    files.push((entry.file_name(), fs::read(entry.path())?));
+                }
+            }
+        }
+        Ok(Self {
+            directory,
+            existed,
+            parent_existed,
+            files,
+        })
+    }
+
+    /// Restores the backup directory to its captured contents: removes files
+    /// created by the failed install, recreates any backup rotation pruned and
+    /// removes directories this install created.
+    fn restore(&self) {
+        let before: BTreeSet<OsString> = self.files.iter().map(|(name, _)| name.clone()).collect();
+        if let Ok(entries) = fs::read_dir(&self.directory) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && !before.contains(&entry.file_name())
+                {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        if !self.existed {
+            let _ = fs::remove_dir(&self.directory);
+            if !self.parent_existed {
+                if let Some(parent) = self.directory.parent() {
+                    let _ = fs::remove_dir(parent);
+                }
+            }
+            return;
+        }
+        for (name, bytes) in &self.files {
+            let path = self.directory.join(name);
+            if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+                let _ = fs::write(&path, bytes);
+            }
+        }
+    }
+}
+
+/// Snapshot of a shell profile before a loader install. `restore` returns the
+/// file to its exact prior bytes (or removes it when it did not exist), so a
+/// failed command never leaves a loader block or a fresh backup behind.
+struct ProfileRollback {
+    target: PathBuf,
+    existed: bool,
+    original: Option<Vec<u8>>,
+    backups: ProfileBackupState,
+}
+
+impl ProfileRollback {
+    fn capture(target: &Path) -> Result<Self, AliasError> {
+        let existed = fs::symlink_metadata(target).is_ok();
+        let original = if existed {
+            Some(fs::read(target)?)
+        } else {
+            None
+        };
+        let backups = ProfileBackupState::capture(target)?;
+        Ok(Self {
+            target: target.to_path_buf(),
+            existed,
+            original,
+            backups,
+        })
+    }
+
+    fn restore(&self) {
+        self.backups.restore();
+        match &self.original {
+            Some(bytes) => {
+                let _ = fs::write(&self.target, bytes);
+            }
+            None => {
+                if !self.existed {
+                    let _ = fs::remove_file(&self.target);
+                }
+            }
+        }
+    }
+}
+
+/// Installs the loader block for `shell` and then runs `follow_up` (normally
+/// persisting `shells.enabled`). This keeps the documented install ordering
+/// (loader first, then enable intent) while making the pair atomic from the
+/// caller's point of view: if either the profile write or `follow_up` fails,
+/// the profile bytes and profile backups are restored to their prior state.
+/// That prevents a failed `shell install` (for example when the config root
+/// rejects writes) from leaving a loader block or a fresh backup behind.
+///
+/// The loader install is idempotent; when the block is already present the
+/// profile is not rewritten, but a failing `follow_up` still leaves the
+/// profile byte-for-byte identical to the snapshot.
+pub fn install_loader_with_rollback<T>(
+    paths: &AppPaths,
+    shell: &str,
+    follow_up: impl FnOnce(&AppConfig, &LoaderOutcome) -> Result<T, AliasError>,
+) -> Result<(LoaderOutcome, T), AliasError> {
+    let config = paths.load_config()?;
+    let target = loader_target(&config, paths, shell)?;
+    let snapshot = ProfileRollback::capture(&target.path)?;
+    let outcome = match install_loader_with_config(&config, paths, shell) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            snapshot.restore();
+            return Err(error);
+        }
+    };
+    match follow_up(&config, &outcome) {
+        Ok(value) => Ok((outcome, value)),
+        Err(error) => {
+            snapshot.restore();
+            Err(error)
+        }
+    }
 }
 
 /// Removes the marked loader block for `shell`. A missing profile or a profile
@@ -1611,6 +1753,99 @@ mod tests {
         assert_eq!(filename_case_state.state, LoaderBlockState::Stale);
 
         let _ = fs::remove_dir_all(other_root);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_restores_existing_profile_and_backups_when_enable_fails() {
+        let (root, profile) = configured_paths("rollback-existing", "bash");
+        let paths = AppPaths { root: root.clone() };
+        // Keep only one backup so the install's rotation prunes the old file,
+        // proving the rollback restores pruned backups as well as dropping the
+        // fresh one.
+        let mut config = paths.load_config().unwrap();
+        config.backups.rc_keep = 1;
+        config.save(&paths).unwrap();
+        let original = "user-custom-before\nline-with-\u{4f60}\u{597d}\n";
+        fs::write(&profile, original).unwrap();
+        let backup_dir = profile_backup_dir(&profile);
+        fs::create_dir_all(&backup_dir).unwrap();
+        let old_backup = backup_dir.join("rc-1.bak");
+        fs::write(&old_backup, b"older backup bytes\n").unwrap();
+
+        let error = install_loader_with_rollback(&paths, "bash", |_config, outcome| {
+            assert!(outcome.changed, "the loader write itself succeeds");
+            Err::<(), _>(AliasError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "config root is not writable",
+            )))
+        })
+        .unwrap_err();
+        assert!(matches!(error, AliasError::Io(_)), "{error}");
+
+        assert_eq!(fs::read_to_string(&profile).unwrap(), original);
+        assert!(!fs::read_to_string(&profile)
+            .unwrap()
+            .contains(common::START_MARKER));
+        let names: Vec<_> = fs::read_dir(&backup_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("rc-1.bak")]);
+        assert_eq!(fs::read(&old_backup).unwrap(), b"older backup bytes\n");
+        let config = paths.load_config().unwrap();
+        assert!(config.shells.enabled.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_removes_profile_and_fresh_backup_dirs_for_a_new_profile() {
+        let root = temp_root("rollback-fresh");
+        let paths = AppPaths { root: root.clone() };
+        let profile = root.join("Documents").join("profile.rc");
+        let mut config = AppConfig::default();
+        config.shells.bash_rc_path = Some(profile.clone());
+        config.save(&paths).unwrap();
+
+        let result = install_loader_with_rollback(&paths, "bash", |_config, _outcome| {
+            Err::<(), _>(AliasError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "cannot save config",
+            )))
+        });
+        assert!(result.is_err());
+        assert!(
+            !profile.exists(),
+            "a failed install must not create the profile"
+        );
+        let backup_dir = profile_backup_dir(&profile);
+        assert!(!backup_dir.exists(), "no fresh backup directory remains");
+        assert!(
+            !backup_dir.parent().unwrap().exists(),
+            "a newly created backups directory is removed"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_success_path_keeps_profile_and_reports_changes() {
+        let (root, profile) = configured_paths("rollback-success", "bash");
+        let paths = AppPaths { root: root.clone() };
+        let (outcome, value) = install_loader_with_rollback(&paths, "bash", |_config, outcome| {
+            assert!(outcome.installed);
+            Ok::<_, AliasError>("enabled")
+        })
+        .unwrap();
+        assert!(outcome.changed);
+        assert_eq!(value, "enabled");
+        assert!(fs::read_to_string(&profile)
+            .unwrap()
+            .contains(common::START_MARKER));
+        let backups = profile_backup_dir(&profile);
+        assert!(
+            !backups.exists() || fs::read_dir(&backups).unwrap().next().is_none(),
+            "a newly created profile has nothing to back up"
+        );
         let _ = fs::remove_dir_all(root);
     }
 }

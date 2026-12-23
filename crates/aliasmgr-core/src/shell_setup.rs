@@ -943,8 +943,11 @@ pub struct LoaderActionOutcome {
 /// Ordering matches the CLI: install writes the loader first and enables only
 /// after it succeeds; uninstall removes the loader first and disables only
 /// after it succeeds. A failure therefore leaves `shells.enabled` unchanged.
-/// If the profile write/removal succeeds but saving the configuration then
-/// fails, the profile change is already applied while intent stays unchanged;
+/// For install/repair the profile write and the enable write are one
+/// rollback-protected step: if saving the configuration fails, the profile
+/// and any profile backup created or pruned by this call are restored. For
+/// uninstall, if the profile removal succeeds but saving the configuration
+/// then fails, the removal is already applied while intent stays unchanged;
 /// callers should re-read shell status after any error. Both actions are
 /// idempotent and only touch the marked block, `shells.enabled` and (when
 /// uninstall disables a detected shell) the `shells.seen` dismissal snapshot;
@@ -978,11 +981,18 @@ pub fn apply_loader_action(
         .as_ref()
         .map(|path| integration::profile_backup_dir(path));
     let before_enabled = plan.enabled;
-    let outcome = match action {
-        LoaderAction::InstallRepair => integration::install_loader(paths, kind.as_str())?,
-        LoaderAction::Uninstall => integration::uninstall_loader(paths, kind.as_str())?,
+    let (outcome, saved) = match action {
+        LoaderAction::InstallRepair => {
+            integration::install_loader_with_rollback(paths, kind.as_str(), |_config, _outcome| {
+                set_shell_enabled(paths, kind, true)
+            })?
+        }
+        LoaderAction::Uninstall => {
+            let outcome = integration::uninstall_loader(paths, kind.as_str())?;
+            let saved = set_shell_enabled(paths, kind, false)?;
+            (outcome, saved)
+        }
     };
-    let saved = set_shell_enabled(paths, kind, action == LoaderAction::InstallRepair)?;
     let enabled = enabled_shells(&saved).contains(kind);
     let backup_created = outcome.changed && existed_before;
     let block_change = if outcome.changed {

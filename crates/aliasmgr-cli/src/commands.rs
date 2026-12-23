@@ -646,10 +646,16 @@ pub fn shell_install(config_dir: Option<&str>, shell: &str) -> Result<bool, Alia
     let paths = aliasmgr_core::config::AppPaths::discover(config_dir.map(Path::new));
     let kind = cli_shell_kind(shell)?;
     // Install first: a failed profile write must not leave the shell marked as
-    // enabled without a loader. A successful install implies enablement.
-    let changed = aliasmgr_core::integration::install_loader(&paths, shell)?.changed;
-    shell_setup::set_shell_enabled(&paths, &kind, true)?;
-    Ok(changed)
+    // enabled without a loader. A successful install implies enablement. The
+    // enable write is part of the same rollback-protected step, so a failure
+    // to persist the config (for example an unwritable config root) restores
+    // the profile and removes any backup this command created.
+    let (outcome, _) = aliasmgr_core::integration::install_loader_with_rollback(
+        &paths,
+        shell,
+        |_config, _outcome| shell_setup::set_shell_enabled(&paths, &kind, true),
+    )?;
+    Ok(outcome.changed)
 }
 
 pub fn shell_uninstall(config_dir: Option<&str>, shell: &str) -> Result<bool, AliasError> {

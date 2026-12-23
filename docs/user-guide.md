@@ -97,7 +97,7 @@ aliasmgr shell uninstall bash       # 移除 loader；成功后自动禁用
 aliasmgr shell detect
 ```
 
-`shell enable/disable` 幂等；未知 Shell 返回退出码 12。`shell install` 先写 loader 再启用，失败不会写入启用意图；`shell uninstall` 先移除 loader 再禁用，失败保留启用状态。
+`shell enable/disable` 幂等；未知 Shell 返回退出码 12。`shell install` 先写 loader 再启用，失败不会写入启用意图；若启用写入失败（例如配置根不可写），会回滚 profile 与本次安装产生的备份，不留下部分写入。`shell uninstall` 先移除 loader 再禁用，失败保留启用状态。
 
 ### 3.2 GUI 首次引导与后续启动
 
