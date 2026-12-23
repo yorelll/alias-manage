@@ -848,6 +848,81 @@ test("Sync page hosts ImportPanel and GeneratedFilePanel; navigation order is un
   assert.match(app, /fileInput\.focus\(\)/);
 });
 
+test("external CLI writes become visible on page switches and focus without clobbering drafts", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const refreshStart = app.indexOf("const refreshSharedData = useCallback");
+  assert.ok(refreshStart >= 0, "App must define a shared refresh helper");
+  const refreshEnd = app.indexOf("const invalidateAliasData", refreshStart);
+  const refresh = app.slice(refreshStart, refreshEnd);
+  assert.ok(refresh.includes("setDataVersion((value) => nextDataVersion(value));"),
+    "external refreshes bump the token read by Aliases and Doctor");
+  assert.ok(refresh.includes("void loadShellState();"),
+    "external refreshes re-read shell startup/banner status");
+  assert.ok(app.includes("const invalidateAliasData = () => refreshSharedData();"),
+    "import/uninstall completions share the same refresh path");
+
+  // Window focus and returning to the tab re-read the shared database.
+  const focusEffectStart = app.indexOf("const onFocus = () => {");
+  assert.ok(focusEffectStart >= 0);
+  const focusEffect = app.slice(focusEffectStart, app.indexOf("}, [refreshSharedConfig, refreshSharedData]);", focusEffectStart));
+  assert.ok(focusEffect.indexOf("void refreshSharedConfig();") < focusEffect.indexOf("refreshSharedData();"),
+    "focus keeps the dirty-safe config refresh and adds shared data refresh");
+  assert.match(focusEffect, /document\.visibilityState === "visible"[^]*refreshSharedData\(\);/);
+
+  // Sidebar navigation bumps the shared token only when the page changes.
+  assert.ok(app.includes("if (id !== page) refreshSharedData();"),
+    "switching pages must re-read the shared database");
+
+  // Aliases, Doctor and shell state all receive the shared refresh token.
+  assert.ok(app.includes("externalRefreshToken={dataVersion}"));
+  assert.ok(app.includes('<DoctorPanel active={page === "doctor"} refreshToken={dataVersion} />'),
+    "Doctor refreshes when it becomes visible and on focus while visible");
+  assert.ok(app.includes("shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}"));
+
+  // Unsaved wizard drafts stay in local state: the list reload effect never
+  // closes or rewrites the open wizard, and save still merges the stored
+  // revision for optimistic conflict detection.
+  const aliases = app.slice(app.indexOf("export function AliasesPage"), app.indexOf("export function PlaceholderPage"));
+  const reloadStart = aliases.indexOf("const load = async () => {");
+  const reloadEnd = aliases.indexOf("}, [query, fuzzy, selectedTags, reloadToken, refreshToken]);", reloadStart);
+  assert.ok(reloadStart >= 0 && reloadEnd > reloadStart);
+  const reloadEffect = aliases.slice(aliases.lastIndexOf("useEffect(() => {", reloadStart), reloadEnd);
+  assert.equal(reloadEffect.includes("setWizard"), false,
+    "reloading the list must keep an open editor draft intact");
+  assert.ok(aliases.includes("mergeEditedAlias(wizard.alias, draft)"),
+    "saving an edited draft must still use the stored revision for conflict rejection");
+
+  // A background refresh clears the stale local save/sync banner, while the
+  // local reload token after a save does not.
+  const bannerRefreshStart = aliases.indexOf("const lastExternalRefresh = useRef(externalRefreshToken);");
+  assert.ok(bannerRefreshStart >= 0);
+  const bannerRefreshEnd = aliases.indexOf("}, [externalRefreshToken]);", bannerRefreshStart);
+  const bannerRefresh = aliases.slice(bannerRefreshStart, bannerRefreshEnd);
+  assert.ok(bannerRefresh.includes("if (lastExternalRefresh.current === externalRefreshToken) return;"));
+  assert.ok(bannerRefresh.includes("setSyncAutoSync(null);"));
+  assert.equal(bannerRefresh.includes("reloadToken"), false,
+    "the save confirmation must survive the local post-save refresh");
+
+  const doctor = await source("DoctorPanel");
+  for (const fragment of [
+    "export function DoctorPanel({ active = true, refreshToken = 0 }: { active?: boolean; refreshToken?: number })",
+    "if (!active) return;",
+    "const announce = announceNextScan.current;",
+    "announceNextScan.current = false;",
+    "if (announce && findingCount !== null) {",
+    "}, [reloadToken, refreshToken, active]);",
+    "announceNextScan.current = true;",
+  ]) {
+    assert.ok(doctor.includes(fragment), `DoctorPanel refresh wiring is missing ${fragment}`);
+  }
+  assert.equal(doctor.includes("reloadToken > 0 && findingCount"), false,
+    "background refreshes must not replay a previous Rescan announcement");
+  const doctorEffectStart = doctor.indexOf("if (!active) return;");
+  const doctorEffect = doctor.slice(doctorEffectStart, doctor.indexOf("}, [reloadToken, refreshToken, active]);", doctorEffectStart));
+  assert.ok(doctorEffect.indexOf('tauriInvoke("doctor_status")') >= 0
+    && doctorEffect.indexOf('tauriInvoke("scan_overrides")') >= 0);
+});
+
 test("TagInput has a real label, id, and accessible remove controls", async () => {
   const tagInput = await source("TagInput");
   for (const fragment of ['htmlFor={inputId}', 'id={inputId}', "aria-label", "useId", 't("common.remove")', "datalist"]) {
@@ -1762,7 +1837,7 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
   assert.ok(app.includes("focusPageHeading.current = id !== page;"),
     "clicking the current page must not leave a pending heading-focus flag");
   const doctor = await source("DoctorPanel");
-  const reloadStart = doctor.indexOf("}, [reloadToken]);");
+  const reloadStart = doctor.indexOf("}, [reloadToken, refreshToken, active]);");
   assert.ok(reloadStart > 0);
   const reloadEffectStart = doctor.lastIndexOf("useEffect(() => {", reloadStart);
   const reloadEffect = doctor.slice(reloadEffectStart, reloadStart);
@@ -3881,7 +3956,7 @@ test("review final 3: startup Retry opens the first-run wizard once and reports 
   ]) {
     assert.ok(app.includes(fragment), `App startup retry first-run handling is missing ${fragment}`);
   }
-  const loadStart = app.indexOf("const loadShellState = async");
+  const loadStart = app.indexOf("const loadShellState = useCallback(async () => {");
   const retryStart = app.indexOf("const retryShellState = async");
   assert.ok(loadStart > 0 && retryStart > loadStart);
   assert.equal(app.slice(loadStart, retryStart).includes("setShowShellWizard"), false,

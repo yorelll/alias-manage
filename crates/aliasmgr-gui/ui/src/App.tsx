@@ -132,7 +132,7 @@ function revealSettingsSection(id: string) {
 
 type WizardState = { mode: "create" } | { mode: "edit"; alias: AliasDto };
 
-export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, shellStatuses = [] }: { refreshToken?: number; onOpenImport?: () => void; onOpenShellSetup?: () => void; shellStatuses?: ShellStatus[] }) {
+export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpenImport, onOpenShellSetup, shellStatuses = [] }: { refreshToken?: number; externalRefreshToken?: number; onOpenImport?: () => void; onOpenShellSetup?: () => void; shellStatuses?: ShellStatus[] }) {
   const { language, t } = useI18n();
   const [aliases, setAliases] = useState<AliasDto[]>([]);
   const [tagCounts, setTagCounts] = useState<Record<string, number>>({});
@@ -221,6 +221,17 @@ export function AliasesPage({ refreshToken = 0, onOpenImport, onOpenShellSetup, 
     void load();
     return () => { cancelled = true; };
   }, [query, fuzzy, selectedTags, reloadToken, refreshToken]);
+
+  // A page switch or window focus re-reads when another entry point (CLI,
+  // TUI, external process) may have changed the shared database. The local
+  // save/sync banner describes the last GUI action and would then be stale,
+  // so clear it on these external refreshes; local refreshes keep it.
+  const lastExternalRefresh = useRef(externalRefreshToken);
+  useEffect(() => {
+    if (lastExternalRefresh.current === externalRefreshToken) return;
+    lastExternalRefresh.current = externalRefreshToken;
+    setSyncAutoSync(null);
+  }, [externalRefreshToken]);
 
   useEffect(() => {
     let cancelled = false;
@@ -496,9 +507,7 @@ export function App() {
   const focusPageHeading = useRef(false);
   const focusAfterWizardClose = useRef(false);
 
-  const invalidateAliasData = () => setDataVersion((value) => nextDataVersion(value));
-
-  const loadShellState = async () => {
+  const loadShellState = useCallback(async () => {
     setShellStateLoading(true);
     try {
       const state = normalizeShellStartupState(await tauriInvoke("shell_startup_state"));
@@ -511,7 +520,17 @@ export function App() {
     } finally {
       setShellStateLoading(false);
     }
-  };
+  }, []);
+
+  // Shared database readers (Aliases list/tag facets, Doctor, shell startup
+  // banner/status) must re-read after writes from other entry points. Bump
+  // the shared token and re-read startup shell state together.
+  const refreshSharedData = useCallback(() => {
+    setDataVersion((value) => nextDataVersion(value));
+    void loadShellState();
+  }, [loadShellState]);
+
+  const invalidateAliasData = () => refreshSharedData();
 
   const retryShellState = async () => {
     if (shellRetryingRef.current) return;
@@ -611,9 +630,15 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const onFocus = () => { void refreshSharedConfig(); };
+    const onFocus = () => {
+      void refreshSharedConfig();
+      refreshSharedData();
+    };
     const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") void refreshSharedConfig();
+      if (document.visibilityState === "visible") {
+        void refreshSharedConfig();
+        refreshSharedData();
+      }
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -621,7 +646,7 @@ export function App() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [refreshSharedConfig]);
+  }, [refreshSharedConfig, refreshSharedData]);
 
   const handleSettingsDirtyChange = useCallback((dirty: boolean) => {
     settingsDirtyRef.current = dirty;
@@ -769,7 +794,7 @@ export function App() {
         <nav className="sidebar" aria-label={i18n.t("nav.aria")}>
           <span className="sidebar-title">{i18n.t("app.title")}</span>
           <ul className="sidebar-nav">
-            {NAV_ITEMS.map(({ id, labelKey }) => <li key={id}><button className={`sidebar-nav-item${page === id ? " active" : ""}`} onClick={() => { focusPageHeading.current = id !== page; setPage(id); }} aria-current={page === id ? "page" : undefined}>{i18n.t(labelKey)}</button></li>)}
+            {NAV_ITEMS.map(({ id, labelKey }) => <li key={id}><button className={`sidebar-nav-item${page === id ? " active" : ""}`} onClick={() => { focusPageHeading.current = id !== page; if (id !== page) refreshSharedData(); setPage(id); }} aria-current={page === id ? "page" : undefined}>{i18n.t(labelKey)}</button></li>)}
           </ul>
         </nav>
         <div className="main-content">
@@ -832,14 +857,14 @@ export function App() {
           )}
             {/* Pages stay mounted so drafts survive navigation; inactive pages
                 are hidden from layout, the accessibility tree, and tab order. */}
-            <div hidden={page !== "aliases"} data-page="aliases"><AliasesPage refreshToken={dataVersion} onOpenImport={openImportPage} onOpenShellSetup={openShellSetup} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} /></div>
+            <div hidden={page !== "aliases"} data-page="aliases"><AliasesPage refreshToken={dataVersion} externalRefreshToken={dataVersion} onOpenImport={openImportPage} onOpenShellSetup={openShellSetup} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} /></div>
             <div hidden={page !== "sync"} data-page="sync" ref={syncPageRef} tabIndex={-1}>
               <div className="page-header">
                 <h1 className="page-title" tabIndex={-1}>{i18n.t("sync.title")}</h1>
               </div>
               <ImportPanel onImported={invalidateAliasData} /><GeneratedFilePanel />
             </div>
-            <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel /></div>
+            <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel active={page === "doctor"} refreshToken={dataVersion} /></div>
             <div hidden={page !== "settings"} data-page="settings">
               <div className="page-header">
                 <h1 id="settings-title" className="page-title" tabIndex={-1}>{i18n.t("settings.title")}</h1>

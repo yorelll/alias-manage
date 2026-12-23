@@ -121,7 +121,11 @@ export function ShellStartupBanner({
     const outcome = normalizeShellSetupOutcome(
       await tauriInvoke("shell_setup_apply", shellSetupArgs(shell)),
     );
-    return recordOutcomes([outcome]);
+    recordOutcomes([outcome]);
+    // Refresh the startup state right away so the stale invalid/missing
+    // warning disappears in this session after a successful re-enable. The
+    // setup result itself stays visible until the user acknowledges it.
+    return true;
   }, trigger);
 
   const enableDetected = (trigger?: Element | null) => run("detected", async () => {
@@ -140,7 +144,9 @@ export function ShellStartupBanner({
     }
     recordOutcomes(next);
     if (firstError !== null) throw firstError;
-    return false;
+    // Pull the refreshed startup state so enabled shells drop out of the
+    // "new shell detected" prompt as soon as setup succeeds.
+    return true;
   }, trigger);
 
   const ignoreDetected = (trigger?: Element | null) => run("detected-ignore", async () => {

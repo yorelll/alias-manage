@@ -35,7 +35,14 @@ function severityClass(severity: string): string {
   return `severity-badge severity-${severity}`;
 }
 
-export function DoctorPanel() {
+/**
+ * Doctor findings and overridden definitions are read from the shared config
+ * root. `refreshToken` bumps on page switches and window focus so external
+ * CLI/TUI changes are visible without a manual Rescan, and `active` limits
+ * those background probes to the visible Doctor page. User-triggered rescans
+ * (`reloadToken`) still announce their result; background refreshes do not.
+ */
+export function DoctorPanel({ active = true, refreshToken = 0 }: { active?: boolean; refreshToken?: number }) {
   const { language, t } = useI18n();
   const latest = useLatestI18n();
   const [findings, setFindings] = useState<DoctorFinding[]>([]);
@@ -51,6 +58,7 @@ export function DoctorPanel() {
   const [actionNotice, setActionNotice] = useState<LocalizedMessage | null>(null);
   const [actionError, setActionError] = useState<LocalizedMessage | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const announceNextScan = useRef(false);
   const [rescanAnnouncement, setRescanAnnouncement] = useState<StatusAnnouncement | null>(null);
   const rescanSlot = useRef<0 | 1>(0);
   const panelRef = useRef<HTMLElement | null>(null);
@@ -76,7 +84,10 @@ export function DoctorPanel() {
   }, [language]);
 
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
+    const announce = announceNextScan.current;
+    announceNextScan.current = false;
     setLoading(true);
     setError(null);
     setOverrideError(null);
@@ -104,9 +115,9 @@ export function DoctorPanel() {
       } else {
         setOverrideError(String(overrideResult.reason));
       }
-      // Only user-triggered rescans announce completion; the initial load
-      // already announces its own loading status.
-      if (reloadToken > 0 && findingCount !== null) {
+      // Only user-triggered rescans announce completion; the initial load and
+      // background refreshes announce nothing.
+      if (announce && findingCount !== null) {
         const announcement = nextStatusAnnouncement(
           rescanSlot.current,
           latest.t("doctor.rescanComplete", { count: findingCount }),
@@ -118,7 +129,7 @@ export function DoctorPanel() {
     });
 
     return () => { cancelled = true; };
-  }, [reloadToken]);
+  }, [reloadToken, refreshToken, active]);
 
   const copy = useCallback(async (text: string, label: () => string, key: string) => {
     setCopyError(null);
@@ -212,6 +223,7 @@ export function DoctorPanel() {
         }
       }
       // Re-scan so the finding reflects the new state without a manual click.
+      announceNextScan.current = true;
       setReloadToken((value) => value + 1);
     } catch (reason) {
       setActionError(localized((lang, translate) => translate("doctor.actionFailed", {
@@ -246,6 +258,7 @@ export function DoctorPanel() {
               target: resolveBusyTrigger(event.currentTarget),
               fallback: headingElement,
             };
+            announceNextScan.current = true;
             setReloadToken((value) => value + 1);
           }}
           disabled={loading}

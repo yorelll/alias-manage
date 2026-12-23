@@ -1081,6 +1081,30 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
     "banner actions remember the clicked trigger before busy");
 });
 
+test("startup banner re-reads startup state after a successful re-enable or enable-detected", async () => {
+  const banner = await component("ShellStartupBanner");
+  const reenableStart = banner.indexOf("const reenable = ");
+  const enableDetectedStart = banner.indexOf("const enableDetected = ");
+  const ignoreStart = banner.indexOf("const ignoreDetected = ");
+  assert.ok(reenableStart > 0 && enableDetectedStart > reenableStart && ignoreStart > enableDetectedStart);
+  const reenable = banner.slice(reenableStart, enableDetectedStart);
+  assert.ok(reenable.includes("recordOutcomes([outcome]);"), "re-enable keeps its setup result visible");
+  assert.ok(
+    reenable.indexOf("recordOutcomes([outcome]);") < reenable.indexOf("return true;"),
+    "re-enable refreshes startup state after recording the outcome so the stale warning clears in-session",
+  );
+  const enableDetected = banner.slice(enableDetectedStart, ignoreStart);
+  assert.ok(enableDetected.includes("recordOutcomes(next);"));
+  assert.ok(
+    enableDetected.indexOf("recordOutcomes(next);") < enableDetected.indexOf("return true;"),
+    "enable-detected refreshes startup state after recording outcomes",
+  );
+  assert.ok(
+    banner.includes("if (await action()) onChanged();"),
+    "run() calls onChanged only when an action reports that startup state is stale",
+  );
+});
+
 // ── tier B: contextual accessible names (B2) ──────────────────────
 
 test("B2: startup banner and setup wizard actions name their shell context", async () => {
