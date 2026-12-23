@@ -387,8 +387,10 @@ pub struct App {
     sync_origin: Option<ScreenToken>,
     /// Latest sync report completed while the user was elsewhere.
     stashed_sync_report: Option<SyncReportState>,
-    /// Screen restored when a stashed report opened with F6 is closed.
-    sync_report_return: Option<Box<Screen>>,
+    /// Screens restored when stashed reports opened with F6 are closed, in
+    /// LIFO order. A stack keeps nested F6 chains (including Help layers)
+    /// from overwriting and losing the original dirty screen.
+    sync_report_returns: Vec<Screen>,
     pub saving: bool,
     pub external_pending: bool,
     /// True while an uninstall worker runs (and after a purge removed the
@@ -573,7 +575,7 @@ impl App {
             quit_after_jobs: false,
             sync_origin: None,
             stashed_sync_report: None,
-            sync_report_return: None,
+            sync_report_returns: Vec::new(),
             saving: false,
             external_pending: false,
             database_detached: false,
@@ -1141,7 +1143,7 @@ impl App {
         if let Some(screen) = &mut self.suspended {
             Self::apply_language_to_screen(screen, language);
         }
-        if let Some(screen) = &mut self.sync_report_return {
+        for screen in &mut self.sync_report_returns {
             Self::apply_language_to_screen(screen, language);
         }
         for screen in &mut self.help_returns {
@@ -1421,7 +1423,7 @@ impl App {
             }
             if let Some(report) = self.stashed_sync_report.take() {
                 let previous = std::mem::replace(&mut self.screen, Screen::SyncReport(report));
-                self.sync_report_return = Some(Box::new(previous));
+                self.sync_report_returns.push(previous);
                 self.dirty = true;
             }
             return;
@@ -1432,6 +1434,7 @@ impl App {
         // then read-only result discard vs write-job wait confirmation.
         if self.jobs.is_busy()
             && self.modal.is_none()
+            && !matches!(self.screen, Screen::ShellSetup(_))
             && !self.text_input_active()
             && !key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT)
@@ -1613,15 +1616,15 @@ impl App {
         }
         dirty(&self.screen)
             || self.help_returns.iter().any(dirty)
-            || self.sync_report_return.as_deref().is_some_and(dirty)
+            || self.sync_report_returns.iter().any(dirty)
             || self.suspended.as_deref().is_some_and(dirty)
     }
 
     /// Clears `saving` on an editor suspended behind a report or setup screen
     /// so it never returns as a permanently frozen editor.
     fn clear_suspended_editor_saving(&mut self) {
-        if let Some(screen) = &mut self.sync_report_return {
-            if let Screen::Editor(editor) = screen.as_mut() {
+        for screen in &mut self.sync_report_returns {
+            if let Screen::Editor(editor) = screen {
                 editor.saving = false;
             }
         }
@@ -1642,10 +1645,16 @@ impl App {
             };
             return Some(editor);
         }
-        if matches!(self.sync_report_return.as_deref(), Some(Screen::Editor(_))) {
-            if let Some(screen) = self.sync_report_return.take() {
-                self.screen = *screen;
-            }
+        if let Some(index) = self
+            .sync_report_returns
+            .iter()
+            .rposition(|screen| matches!(screen, Screen::Editor(_)))
+        {
+            let screen = self.sync_report_returns.remove(index);
+            // The editor owning the save is restored in front; outer report
+            // frames stacked around it are dropped so no stale branch stays.
+            self.sync_report_returns.clear();
+            self.screen = screen;
             if let Screen::Editor(editor) = &mut self.screen {
                 return Some(editor);
             }
@@ -2980,13 +2989,9 @@ impl App {
             _ => return,
         }
         if back {
-            self.screen = self
-                .sync_report_return
-                .take()
-                .map(|screen| *screen)
-                .unwrap_or(Screen::Browse);
+            self.screen = self.sync_report_returns.pop().unwrap_or(Screen::Browse);
         } else if quit {
-            // Keep `sync_report_return` so request_quit can check a hidden
+            // Keep `sync_report_returns` so request_quit can check a hidden
             // dirty Settings/Editor draft, and so cancelling the prompt leaves
             // Esc able to restore that screen.
             self.request_quit();
@@ -3911,7 +3916,7 @@ impl App {
     /// SyncReport or the shell-setup panel.
     fn for_each_screen_mut(&mut self, mut visit: impl FnMut(&mut Screen)) {
         visit(&mut self.screen);
-        if let Some(screen) = self.sync_report_return.as_deref_mut() {
+        for screen in &mut self.sync_report_returns {
             visit(screen);
         }
         if let Some(screen) = self.suspended.as_deref_mut() {
@@ -4301,9 +4306,11 @@ impl App {
                     report.warnings.len(),
                 );
                 self.reload();
-                if let Screen::Import(state) = &mut self.screen {
-                    state.on_confirmed(report);
-                }
+                self.for_each_screen_mut(|screen| {
+                    if let Screen::Import(state) = screen {
+                        state.on_confirmed(report.clone());
+                    }
+                });
                 let suffix = if counts.0 > 0 {
                     self.auto_sync_full("import")
                 } else {
@@ -4323,15 +4330,19 @@ impl App {
                 );
             }
             JobResult::ImportConfirm(Err(error)) => {
-                if let Screen::Import(state) = &mut self.screen {
-                    state.on_error(error.clone());
-                }
+                self.for_each_screen_mut(|screen| {
+                    if let Screen::Import(state) = screen {
+                        state.on_error(error.clone());
+                    }
+                });
                 self.set_status(StatusKind::Error, tr!(self.lang, Key::ImportFailed, error));
             }
             JobResult::Export(Ok(summary)) => {
-                if let Screen::Export(state) = &mut self.screen {
-                    state.on_result(summary.clone());
-                }
+                self.for_each_screen_mut(|screen| {
+                    if let Screen::Export(state) = screen {
+                        state.on_result(summary.clone());
+                    }
+                });
                 self.set_status(
                     StatusKind::Success,
                     tr!(
@@ -4344,9 +4355,11 @@ impl App {
                 );
             }
             JobResult::Export(Err(error)) => {
-                if let Screen::Export(state) = &mut self.screen {
-                    state.on_error(error.clone());
-                }
+                self.for_each_screen_mut(|screen| {
+                    if let Screen::Export(state) = screen {
+                        state.on_error(error.clone());
+                    }
+                });
                 self.set_status(StatusKind::Error, tr!(self.lang, Key::ExportFailed, error));
             }
             JobResult::Snapshot(Ok(bundle)) => {
@@ -4603,9 +4616,11 @@ impl App {
                     let removed_files = report.removed_files.len();
                     let errors = report.errors.len();
                     self.reload();
-                    if let Screen::Uninstall(state) = &mut self.screen {
-                        state.on_result(report);
-                    }
+                    self.for_each_screen_mut(|screen| {
+                        if let Screen::Uninstall(state) = screen {
+                            state.on_result(report.clone());
+                        }
+                    });
                     if success {
                         self.set_status(
                             StatusKind::Success,
@@ -4632,11 +4647,12 @@ impl App {
                 Err(error) => {
                     self.reattach_database_after_uninstall();
                     self.reload();
-                    if let Screen::Uninstall(state) = &mut self.screen {
-                        state.on_job_error(
-                            tr!(self.lang, Key::UninstallJobFailed, &error).to_string(),
-                        );
-                    }
+                    let message = tr!(self.lang, Key::UninstallJobFailed, &error).to_string();
+                    self.for_each_screen_mut(|screen| {
+                        if let Screen::Uninstall(state) = screen {
+                            state.on_job_error(message.clone());
+                        }
+                    });
                     self.set_status(
                         StatusKind::Error,
                         tr!(self.lang, Key::UninstallJobFailed, error),
@@ -10101,13 +10117,13 @@ mod tests {
         // F6 must not suspend the saving editor behind a sync report.
         app.handle_key(key(KeyCode::F(6)));
         assert!(matches!(app.screen, Screen::Editor(_)));
-        assert!(app.sync_report_return.is_none());
+        assert!(app.sync_report_returns.is_empty());
         assert!(app.has_stashed_sync_report());
 
         other.conn.execute_batch("COMMIT").unwrap();
         wait_for_jobs(&mut app);
         assert!(matches!(app.screen, Screen::Browse));
-        assert!(app.sync_report_return.is_none());
+        assert!(app.sync_report_returns.is_empty());
         // F6 from Browse opens the report; Esc returns to Browse (no frozen
         // editor can be restored).
         app.handle_key(key(KeyCode::F(6)));
@@ -10154,7 +10170,7 @@ mod tests {
             &app.screen,
             Screen::Editor(editor) if editor.saving
         ));
-        assert!(app.sync_report_return.is_none());
+        assert!(app.sync_report_returns.is_empty());
         other.conn.execute_batch("COMMIT").unwrap();
         wait_for_jobs(&mut app);
 
@@ -10166,7 +10182,7 @@ mod tests {
         assert!(!editor.saving);
         assert_eq!(editor.draft.description, "local edit");
         assert_eq!(editor.conflict_revision, Some(original.revision + 1));
-        assert!(app.sync_report_return.is_none());
+        assert!(app.sync_report_returns.is_empty());
 
         // Unknown key keeps the modal; Esc closes it and leaves the draft
         // editable (not frozen).
@@ -10370,11 +10386,11 @@ mod tests {
                 auto: None,
             }),
         );
-        app.sync_report_return = Some(Box::new(editor_screen));
+        app.sync_report_returns.push(editor_screen);
         other.conn.execute_batch("COMMIT").unwrap();
         wait_for_jobs(&mut app);
         assert!(matches!(app.screen, Screen::Browse));
-        assert!(app.sync_report_return.is_none());
+        assert!(app.sync_report_returns.is_empty());
         drop(other);
         drop(app);
         let _ = std::fs::remove_dir_all(root);
@@ -10410,11 +10426,11 @@ mod tests {
                 auto: None,
             }),
         );
-        app.sync_report_return = Some(Box::new(editor_screen));
+        app.sync_report_returns.push(editor_screen);
         other.conn.execute_batch("COMMIT").unwrap();
         wait_for_jobs(&mut app);
         assert!(matches!(app.screen, Screen::Editor(_)));
-        assert!(app.sync_report_return.is_none());
+        assert!(app.sync_report_returns.is_empty());
         assert!(matches!(app.modal, Some(Modal::Conflict { .. })));
         let Screen::Editor(editor) = &app.screen else {
             panic!("editor restored");
@@ -10455,7 +10471,7 @@ mod tests {
         app.handle_key(key(KeyCode::F(6)));
         assert!(matches!(app.screen, Screen::SyncReport(_)));
         assert!(matches!(
-            app.sync_report_return.as_deref(),
+            app.sync_report_returns.last(),
             Some(Screen::Editor(_))
         ));
 
@@ -10475,7 +10491,7 @@ mod tests {
             screen_token(&app.screen)
         );
         assert!(
-            matches!(app.sync_report_return.as_deref(), Some(Screen::Editor(_))),
+            matches!(app.sync_report_returns.last(), Some(Screen::Editor(_))),
             "the suspended editor must remain behind the report"
         );
         assert!(
@@ -10515,7 +10531,7 @@ mod tests {
                 auto: None,
             }),
         );
-        app.sync_report_return = Some(Box::new(editor_screen));
+        app.sync_report_returns.push(editor_screen);
         app.jobs.inject(crate::data::JobOutcome {
             kind: JobKind::WriteSave {
                 seq: app.write_seq,
@@ -10528,7 +10544,7 @@ mod tests {
         });
         app.poll_jobs();
         assert!(matches!(app.screen, Screen::Editor(_)));
-        assert!(app.sync_report_return.is_none());
+        assert!(app.sync_report_returns.is_empty());
         let Screen::Editor(editor) = &app.screen else {
             panic!("editor restored");
         };
@@ -11220,7 +11236,7 @@ mod tests {
                 auto: None,
             }),
         );
-        app.sync_report_return = Some(Box::new(doctor_screen));
+        app.sync_report_returns.push(doctor_screen);
         app.jobs.mark_running_for_test(JobKind::Doctor);
         let status_before = app.status.text.clone();
         app.jobs.inject(data::JobOutcome {
@@ -11244,7 +11260,7 @@ mod tests {
             "a late read-only result must not pop a status over another screen"
         );
         assert!(matches!(
-            app.sync_report_return.as_deref(),
+            app.sync_report_returns.last(),
             Some(Screen::Doctor(state)) if !state.busy
         ));
         drop(app);
@@ -11281,7 +11297,7 @@ mod tests {
         app.handle_key(key(KeyCode::F(6)));
         assert!(matches!(app.screen, Screen::SyncReport(_)));
         assert!(matches!(
-            app.sync_report_return.as_deref(),
+            app.sync_report_returns.last(),
             Some(Screen::Help(_))
         ));
         app.handle_key(key(KeyCode::Char('?')));
@@ -11384,13 +11400,13 @@ mod tests {
             retry: false,
             auto: None,
         });
-        app.sync_report_return = Some(Box::new(Screen::Doctor(DoctorState {
+        app.sync_report_returns.push(Screen::Doctor(DoctorState {
             findings: Vec::new(),
             selected: 1,
             scroll: 3,
             busy: true,
             error: Some("stale".into()),
-        })));
+        }));
     }
 
     fn suspended_import(app: &mut App, phase: ImportPhase) {
@@ -11403,7 +11419,7 @@ mod tests {
             retry: false,
             auto: None,
         });
-        app.sync_report_return = Some(Box::new(Screen::Import(ImportState {
+        app.sync_report_returns.push(Screen::Import(ImportState {
             path_input: TextInput::new("in.json"),
             path: Some(PathBuf::from("in.json")),
             strategy: aliasmgr_core::transfer::ConflictStrategy::Ask,
@@ -11415,7 +11431,7 @@ mod tests {
             height: 0,
             max_scroll: 0,
             lang: Language::En,
-        })));
+        }));
     }
 
     #[test]
@@ -11441,7 +11457,7 @@ mod tests {
         app.poll_jobs();
         assert!(matches!(app.screen, Screen::SyncReport(_)));
         assert_eq!(app.status.text, status_before);
-        match app.sync_report_return.as_deref() {
+        match app.sync_report_returns.last() {
             Some(Screen::Doctor(state)) => {
                 assert_eq!(state.findings.len(), 1);
                 assert_eq!(state.selected, 0);
@@ -11464,7 +11480,7 @@ mod tests {
         app.poll_jobs();
         assert!(matches!(app.screen, Screen::SyncReport(_)));
         assert_eq!(app.status.text, status_before);
-        match app.sync_report_return.as_deref() {
+        match app.sync_report_returns.last() {
             Some(Screen::Doctor(state)) => {
                 assert!(!state.busy);
                 assert_eq!(state.error.as_deref(), Some("scan exploded"));
@@ -11501,7 +11517,7 @@ mod tests {
         app.poll_jobs();
         assert!(matches!(app.screen, Screen::SyncReport(_)));
         assert_eq!(app.status.text, status_before);
-        match app.sync_report_return.as_deref() {
+        match app.sync_report_returns.last() {
             Some(Screen::Import(state)) => {
                 assert_eq!(state.phase, ImportPhase::Preview);
                 assert!(!state.busy);
@@ -11528,7 +11544,7 @@ mod tests {
         app.poll_jobs();
         assert!(matches!(app.screen, Screen::SyncReport(_)));
         assert_eq!(app.status.text, status_before);
-        match app.sync_report_return.as_deref() {
+        match app.sync_report_returns.last() {
             Some(Screen::Import(state)) => {
                 assert_eq!(state.phase, ImportPhase::Input);
                 assert!(!state.busy);
@@ -11580,7 +11596,7 @@ mod tests {
         });
         app.poll_jobs();
         assert!(matches!(app.screen, Screen::SyncReport(_)));
-        match app.sync_report_return.as_deref() {
+        match app.sync_report_returns.last() {
             Some(Screen::Doctor(state)) => {
                 assert!(!state.busy);
                 assert_eq!(state.error.as_deref(), Some("hidden doctor panicked"));
@@ -11641,7 +11657,7 @@ mod tests {
         });
         app.poll_jobs();
         assert!(matches!(app.screen, Screen::SyncReport(_)));
-        match app.sync_report_return.as_deref() {
+        match app.sync_report_returns.last() {
             Some(Screen::Import(state)) => {
                 assert_eq!(state.phase, ImportPhase::Input);
                 assert!(!state.busy);
@@ -11798,6 +11814,382 @@ mod tests {
         }
         assert!(app.modal.is_none());
         assert!(!app.should_quit);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn nested_sync_report_stack_preserves_dirty_settings_and_protects_quit() {
+        let stash_report = || SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        };
+
+        // Repro 1: stashed S1, Sync running from Browse -> Settings (dirty) ->
+        // F6(S1) -> ? Help -> Sync finishes (stashes S2) -> F6(S2) on Help.
+        let (root, mut app) = app_with_two();
+        app.stashed_sync_report = Some(stash_report());
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.set_sync_origin_current_for_test(); // sync_origin = Browse
+        app.handle_key(key(KeyCode::Char('S')));
+        let draft = {
+            let Screen::Settings(state) = &mut app.screen else {
+                panic!("settings");
+            };
+            state.draft.allow_relative_paths = !state.draft.allow_relative_paths;
+            state.set_field(SettingsField::DefaultShell);
+            state.draft.clone()
+        };
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert_eq!(app.sync_report_returns.len(), 1);
+        assert!(matches!(
+            app.sync_report_returns.last(),
+            Some(Screen::Settings(_))
+        ));
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        assert_eq!(app.help_returns.len(), 1);
+        assert!(matches!(
+            app.help_returns.last(),
+            Some(Screen::SyncReport(_))
+        ));
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Help(_)));
+        assert!(
+            app.stashed_sync_report.is_some(),
+            "sync finishing away from its origin must stash S2"
+        );
+        assert!(app.sync_origin.is_none());
+        assert!(matches!(
+            app.sync_report_returns.last(),
+            Some(Screen::Settings(_))
+        ));
+        // F6 on Help must push Help onto the sync-report stack, keeping the
+        // Settings screen underneath.
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert_eq!(app.sync_report_returns.len(), 2);
+        assert!(matches!(
+            app.sync_report_returns.last(),
+            Some(Screen::Help(_))
+        ));
+        assert!(
+            app.sync_report_returns
+                .iter()
+                .any(|screen| matches!(screen, Screen::Settings(_))),
+            "Settings must remain in the sync-report stack"
+        );
+        // Ctrl+C on the SyncReport still sees the hidden dirty Settings.
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(app.modal, Some(Modal::ConfirmQuit)),
+            "nested F6 chain must protect the hidden dirty Settings draft"
+        );
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        // Esc x3: SyncReport(S2) -> Help -> SyncReport(S1) -> Settings.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Settings(state) => {
+                assert_eq!(state.draft, draft);
+                assert_eq!(state.field, SettingsField::DefaultShell);
+            }
+            other => panic!("Esc x3 must restore Settings, got {other:?}"),
+        }
+        assert!(app.sync_report_returns.is_empty());
+        assert!(app.help_returns.is_empty());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Repro 2: Settings -> Help -> F6 -> Help -> F6 never leaves an orphan
+        // help_returns entry; Ctrl+C always prompts; unwind returns Settings.
+        let (root, mut app) = app_with_two();
+        app.stashed_sync_report = Some(stash_report());
+        app.handle_key(key(KeyCode::Char('S')));
+        let draft = {
+            let Screen::Settings(state) = &mut app.screen else {
+                panic!("settings");
+            };
+            state.draft.allow_relative_paths = !state.draft.allow_relative_paths;
+            state.draft.clone()
+        };
+        app.handle_key(key(KeyCode::Char('?')));
+        app.handle_key(key(KeyCode::F(6)));
+        app.handle_key(key(KeyCode::Char('?')));
+        assert_eq!(app.help_returns.len(), 2);
+        assert_eq!(app.sync_report_returns.len(), 1);
+        // Stash another report while the second Help is open, then F6 again.
+        app.stashed_sync_report = Some(stash_report());
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert_eq!(app.sync_report_returns.len(), 2);
+        assert_eq!(app.help_returns.len(), 2);
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(matches!(app.modal, Some(Modal::ConfirmQuit)));
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Settings(state) => assert_eq!(state.draft, draft),
+            other => panic!("nested F6 chain must unwind to Settings, got {other:?}"),
+        }
+        assert!(app.help_returns.is_empty());
+        assert!(app.sync_report_returns.is_empty());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn busy_bare_q_does_not_steal_shell_setup_skip_or_back() {
+        for kind in [JobKind::Sync, JobKind::ExternalRefresh] {
+            let (root, mut app) = app_with_two();
+            app.handle_key(key(KeyCode::Char('S')));
+            let Screen::Settings(state) = &mut app.screen else {
+                panic!("settings");
+            };
+            state.set_field(crate::settings::SettingsField::ShellIntegration);
+            app.handle_key(key(KeyCode::Enter));
+            assert!(matches!(app.screen, Screen::ShellSetup(_)));
+            app.jobs.mark_running_for_test(kind);
+            // q is the Shell setup Skip/Back key; it must return to Settings
+            // instead of being intercepted by the busy quit ladder.
+            app.handle_key(key(KeyCode::Char('q')));
+            assert!(
+                matches!(app.screen, Screen::Settings(_)),
+                "q in ShellSetup must return to the suspended Settings screen"
+            );
+            assert!(
+                app.modal.is_none(),
+                "q in ShellSetup must not open ConfirmQuitBusy"
+            );
+            assert!(!app.should_quit);
+            drop(app);
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn suspended_write_job_results_update_hidden_screens_and_clear_busy() {
+        let path = PathBuf::from("out.json");
+        let strategy = aliasmgr_core::transfer::ConflictStrategy::Ask;
+
+        // Suspended ImportConfirm Ok/Err.
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.sync_report_returns.push(Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(PathBuf::from("in.json")),
+            strategy,
+            phase: ImportPhase::Confirming,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        }));
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportConfirm {
+                path: PathBuf::from("in.json"),
+                strategy,
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            },
+            result: JobResult::ImportConfirm(Ok(crate::data::ImportReportSummary {
+                imported: vec!["imported".into()],
+                skipped: vec![],
+                unsupported: vec![],
+                warnings: vec![],
+                strategy,
+                path: PathBuf::from("in.json"),
+                format: "JSON",
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        match app.sync_report_returns.last() {
+            Some(Screen::Import(state)) => {
+                assert_eq!(state.phase, ImportPhase::Result);
+                assert!(!state.busy);
+                assert_eq!(
+                    state.report.as_ref().map(|report| report.imported.clone()),
+                    Some(vec!["imported".to_string()])
+                );
+            }
+            other => panic!("suspended Import expected, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.sync_report_returns.push(Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(PathBuf::from("in.json")),
+            strategy,
+            phase: ImportPhase::Confirming,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        }));
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportConfirm {
+                path: PathBuf::from("in.json"),
+                strategy,
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            },
+            result: JobResult::ImportConfirm(Err("import exploded".into())),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        match app.sync_report_returns.last() {
+            Some(Screen::Import(state)) => {
+                assert_eq!(state.phase, ImportPhase::Input);
+                assert!(!state.busy);
+                assert_eq!(state.error.as_deref(), Some("import exploded"));
+            }
+            other => panic!("suspended Import expected, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Suspended Export Ok/Err.
+        for result in [
+            JobResult::Export(Ok(crate::data::ExportSummary {
+                count: 2,
+                path: path.clone(),
+                format: "JSON",
+            })),
+            JobResult::Export(Err("export exploded".into())),
+        ] {
+            let (root, mut app) = app_with_two();
+            app.screen = Screen::SyncReport(SyncReportState {
+                run: SyncRun {
+                    revision: 1,
+                    results: Vec::new(),
+                },
+                scroll: 0,
+                retry: false,
+                auto: None,
+            });
+            app.sync_report_returns.push(Screen::Export(ExportState {
+                path_input: TextInput::new("out.json"),
+                path: Some(path.clone()),
+                phase: ExportPhase::Input,
+                summary: None,
+                error: None,
+                busy: true,
+                scroll: 0,
+                height: 0,
+                max_scroll: 0,
+                lang: Language::En,
+            }));
+            app.jobs.inject(data::JobOutcome {
+                kind: JobKind::Export {
+                    path: path.clone(),
+                    overwrite: false,
+                },
+                result,
+            });
+            app.poll_jobs();
+            assert!(matches!(app.screen, Screen::SyncReport(_)));
+            match app.sync_report_returns.last() {
+                Some(Screen::Export(state)) => {
+                    assert!(!state.busy);
+                    if state.error.is_some() {
+                        assert_eq!(state.error.as_deref(), Some("export exploded"));
+                    } else {
+                        assert_eq!(state.phase, ExportPhase::Result);
+                        assert_eq!(state.summary.as_ref().map(|s| s.count), Some(2));
+                    }
+                }
+                other => panic!("suspended Export expected, got {other:?}"),
+            }
+            drop(app);
+            let _ = std::fs::remove_dir_all(root);
+        }
+
+        // Suspended Uninstall Err clears busy and records the failure.
+        let (root, mut app) = app_with_two();
+        let mut uninstall = UninstallState::new(&root, Language::En);
+        uninstall.begin_running();
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.sync_report_returns
+            .push(Screen::Uninstall(Box::new(uninstall)));
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Uninstall {
+                mode: aliasmgr_core::uninstall::UninstallMode::Retain,
+            },
+            result: JobResult::Uninstall(Err("uninstall exploded".into())),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        match app.sync_report_returns.last() {
+            Some(Screen::Uninstall(state)) => {
+                assert!(!state.is_running());
+                assert!(state
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("uninstall exploded")));
+            }
+            other => panic!("suspended Uninstall expected, got {other:?}"),
+        }
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
