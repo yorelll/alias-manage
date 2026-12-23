@@ -1125,8 +1125,11 @@ fn list_line(
         theme.accent().add_modifier(Modifier::BOLD),
     ));
     used += name_width + 1;
-    let show_shells = width >= 90;
-    let show_tags = width >= 110;
+    // Extra columns appear when the bordered list pane itself is at least
+    // 90 / 110 columns wide (the inner text width is two cells narrower).
+    let pane_width = width.saturating_add(2);
+    let show_shells = pane_width >= 90;
+    let show_tags = pane_width >= 110;
     let shells_width = if show_shells { 18 } else { 0 };
     let tags_width = if show_tags { 20 } else { 0 };
     let target_width = width.saturating_sub(used + shells_width + tags_width + 2);
@@ -1141,17 +1144,33 @@ fn list_line(
             Style::default(),
         ));
     }
+    // Extra wide-list columns carry a short localized prefix (`sh:` / `tg:`)
+    // so appended values are not mistaken for part of the target column.
     if show_shells {
         spans.push(span(" ", Style::default()));
+        let prefix = tr!(language, Key::ListShellsPrefix);
+        let prefix_width = text::display_width(prefix);
+        spans.push(span(prefix, theme.muted()));
         spans.push(span(
-            text::truncate_display(&shell_summary(&alias.shells), shells_width, theme.ascii),
+            text::truncate_display(
+                &shell_summary(&alias.shells),
+                shells_width.saturating_sub(prefix_width),
+                theme.ascii,
+            ),
             theme.muted(),
         ));
     }
     if show_tags {
         spans.push(span(" ", Style::default()));
+        let prefix = tr!(language, Key::ListTagsPrefix);
+        let prefix_width = text::display_width(prefix);
+        spans.push(span(prefix, theme.muted()));
         spans.push(span(
-            text::truncate_display(&alias.tags.join(","), tags_width, theme.ascii),
+            text::truncate_display(
+                &alias.tags.join(","),
+                tags_width.saturating_sub(prefix_width),
+                theme.ascii,
+            ),
             theme.muted(),
         ));
     }
@@ -10120,4 +10139,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn wide_list_columns_use_localized_prefixes_at_90_110_and_120_columns() {
+        let (root, mut app) = test_app("list-prefix");
+        let mut alias = seed(&app, "gs", "tool");
+        alias.shells = vec![ShellKind::Bash, ShellKind::Zsh];
+        alias.tags = vec!["git".into(), "docs".into()];
+        AliasService::new(&app.database).update(alias).unwrap();
+        app.reload();
+
+        let eighty = render_string(&mut app, 80, 24);
+        assert!(!eighty.contains("sh:"), "{eighty}");
+        assert!(!eighty.contains("tg:"), "{eighty}");
+
+        let ninety = render_string(&mut app, 90, 24);
+        assert!(ninety.contains("sh:bash,zsh"), "{ninety}");
+        assert!(!ninety.contains("tg:"), "{ninety}");
+        assert!(ninety.contains("tool"), "{ninety}");
+
+        let hundred_ten = render_string(&mut app, 110, 24);
+        assert!(hundred_ten.contains("sh:bash,zsh"), "{hundred_ten}");
+        assert!(hundred_ten.contains("tg:git,docs"), "{hundred_ten}");
+        assert!(hundred_ten.contains("tool"), "{hundred_ten}");
+
+        // 120 columns switches to the two-pane layout; the narrower list pane
+        // keeps the target visible and omits the optional columns.
+        let hundred_twenty = render_string(&mut app, 120, 40);
+        assert!(hundred_twenty.contains("tool"), "{hundred_twenty}");
+        assert!(!hundred_twenty.contains("sh:"), "{hundred_twenty}");
+        assert!(!hundred_twenty.contains("tg:"), "{hundred_twenty}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (zh_root, mut zh_app) = test_app_zh("list-prefix-zh");
+        let mut zh_alias = seed(&zh_app, "gs", "tool");
+        zh_alias.shells = vec![ShellKind::Bash, ShellKind::Zsh];
+        zh_alias.tags = vec!["git".into(), "docs".into()];
+        AliasService::new(&zh_app.database)
+            .update(zh_alias)
+            .unwrap();
+        zh_app.reload();
+
+        let eighty = render_string(&mut zh_app, 80, 24);
+        assert!(!eighty.contains("壳:"), "{eighty}");
+        assert!(!eighty.contains("标:"), "{eighty}");
+
+        let ninety = render_string(&mut zh_app, 90, 24);
+        assert!(ninety.contains("壳:bash,zsh"), "{ninety}");
+        assert!(!ninety.contains("标:"), "{ninety}");
+
+        let hundred_ten = render_string(&mut zh_app, 110, 24);
+        assert!(hundred_ten.contains("壳:bash,zsh"), "{hundred_ten}");
+        assert!(hundred_ten.contains("标:git,docs"), "{hundred_ten}");
+
+        let hundred_twenty = render_string(&mut zh_app, 120, 40);
+        assert!(hundred_twenty.contains("tool"), "{hundred_twenty}");
+        assert!(!hundred_twenty.contains("壳:"), "{hundred_twenty}");
+        assert!(!hundred_twenty.contains("标:"), "{hundred_twenty}");
+
+        drop(zh_app);
+        let _ = std::fs::remove_dir_all(zh_root);
+    }
 }

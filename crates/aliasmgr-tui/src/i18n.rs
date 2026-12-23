@@ -137,6 +137,8 @@ text_keys! {
 
     // ── Browse list / empty states ───────────────────────────────────
     ListTitle => ("Aliases ({}) {}{}", "别名（{}） {}{}"),
+    ListShellsPrefix => ("sh:", "壳:"),
+    ListTagsPrefix => ("tg:", "标:"),
     EmptyNoAliases => ("No aliases yet.", "还没有别名。"),
     EmptyNoAliasesHint => ("Press n to create one. The database is shared with the CLI and GUI.", "按 n 新建别名。数据库与 CLI 和 GUI 共享。"),
     EmptyNoMatches => ("No aliases match this filter.", "没有符合当前筛选条件的别名。"),
