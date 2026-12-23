@@ -154,6 +154,10 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
       <div className="field file-picker">
         <span className="field-label" id="import-file-label">{t("import.fileLabel")}</span>
         <div className="file-picker-control">
+          {/* The native picker input stays in the DOM (visually hidden) so a
+              click on the real button can open the OS file dialog from a
+              user gesture; the button itself is the focusable, labeled
+              control for keyboard, screen readers and UIA automation. */}
           <input
             ref={inputRef}
             id="import-file-input"
@@ -161,17 +165,23 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
             className="visually-hidden"
             type="file"
             accept=".json,.toml"
+            tabIndex={-1}
+            aria-hidden="true"
             aria-describedby="import-file-label import-file-name"
             onChange={(event) => void selectFile(event)}
             disabled={busy !== null}
           />
-          <label
-            htmlFor="import-file-input"
+          <button
+            id="import-file-choose"
+            type="button"
             className={`btn-secondary file-picker-button${busy !== null ? " is-disabled" : ""}`}
+            onClick={() => inputRef.current?.click()}
+            disabled={busy !== null}
+            aria-describedby="import-file-label import-file-name"
           >
             <Icon name="upload" size={16} />
             <span>{t("import.chooseFile")}</span>
-          </label>
+          </button>
           <span id="import-file-name" className="file-picker-name" data-testid="import-file-name">
             {file ? file.name : t("import.noFile")}
           </span>

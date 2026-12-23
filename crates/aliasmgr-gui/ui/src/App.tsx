@@ -691,8 +691,10 @@ export function App() {
     if (page === "sync" && focusSyncAfterNavigation.current) {
       focusSyncAfterNavigation.current = false;
       focusPageHeading.current = false;
+      const fileButton = document.getElementById("import-file-choose") as HTMLButtonElement | null;
       const fileInput = document.getElementById("import-file-input") as HTMLInputElement | null;
-      if (fileInput && !fileInput.disabled) fileInput.focus();
+      if (fileButton && !fileButton.disabled) fileButton.focus();
+      else if (fileInput && !fileInput.disabled) fileInput.focus();
       else syncPageRef.current?.focus();
       return;
     }

@@ -844,6 +844,7 @@ test("Sync page hosts ImportPanel and GeneratedFilePanel; navigation order is un
   assert.match(app, /onOpenImport/);
   assert.match(app, /nextDataVersion/);
   assert.match(app, /import-file-input/);
+  assert.match(app, /import-file-choose/);
   assert.match(app, /fileInput\.focus\(\)/);
 });
 
@@ -2308,7 +2309,9 @@ test("C4: ImportPanel styles a visible picker button around the real file input"
   const importer = await source("ImportPanel");
   for (const fragment of [
     'id="import-file-input"', 'type="file"', 'accept=".json,.toml"', 'className="visually-hidden"',
-    "file-picker-control", "file-picker-button", 'htmlFor="import-file-input"',
+    "file-picker-control", "file-picker-button", 'id="import-file-choose"', 'type="button"',
+    "onClick={() => inputRef.current?.click()}", "disabled={busy !== null}",
+    "tabIndex={-1}", 'aria-hidden="true"',
     't("import.chooseFile")', 't("import.noFile")', '<Icon name="upload" size={16} />',
     'id="import-file-name"', 'data-testid="import-file-name"', 'aria-describedby="import-file-label import-file-name"',
   ]) {
@@ -2316,6 +2319,14 @@ test("C4: ImportPanel styles a visible picker button around the real file input"
   }
   assert.equal(importer.includes('<label className="field file-picker">'), false,
     "the picker must not wrap the button label in another label");
+  assert.equal(importer.includes('htmlFor="import-file-input"'), false,
+    "the visible Choose file control must be a real button, not a label on a hidden input");
+  const chooseStart = importer.indexOf('id="import-file-choose"');
+  const chooseButton = importer.slice(importer.lastIndexOf("<button", chooseStart), importer.indexOf("</button>", chooseStart));
+  assert.ok(chooseButton.includes('t("import.chooseFile")'),
+    "the Choose file button must keep its visible, readable label");
+  assert.ok(chooseButton.includes("inputRef.current?.click()"),
+    "activating Choose file must open the hidden file input's native dialog");
   const css = await stylesText();
   assert.match(ruleBody(css, ".file-picker-control {"), /display:\s*flex;/);
   assert.match(css, /\.file-picker-control:focus-within \.file-picker-button \{ outline: 3px solid var\(--focus-ring\); outline-offset: 2px; \}/);
