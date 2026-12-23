@@ -858,7 +858,7 @@ text_keys! {
     HelpLineEdit5 => ("  Space/Enter toggles target type, shells, pass-args, path mode", "  Space/Enter 切换目标类型、Shell、传递参数、路径模式"),
     HelpLineEdit6 => ("  F3                show/hide advanced fields    Draft checks: validation/conflicts first; PgUp/PgDn scroll argv/notes", "  F3                显示/隐藏高级字段    草稿检查：校验/冲突置顶；PgUp/PgDn 滚动 argv/说明"),
     HelpLinePreview => ("PREVIEW / DOCTOR", "预览 / 诊断"),
-    HelpLinePreview1 => ("  j/k PgUp/PgDn Home/End (g/G) scroll    Tab/[ ] preview shell    detail focus: Esc/Tab back", "  j/k PgUp/PgDn Home/End（g/G）滚动    Tab/[ ] 切换预览 Shell    详情焦点：Esc/Tab 返回"),
+    HelpLinePreview1 => ("  j/k PgUp/PgDn Home/End (g/G) scroll    Tab/[ ] preview shell    detail focus: Esc/Tab/Enter back", "  j/k PgUp/PgDn Home/End（g/G）滚动    Tab/[ ] 切换预览 Shell    详情焦点：Esc/Tab/Enter 返回"),
     HelpLinePreview2 => ("  preview: f toggles per-alias definition / whole shell file; rows show position", "  预览：f 切换单个别名定义 / 整个 Shell 文件；行号显示位置"),
     HelpLinePreview3 => ("  Doctor: j/k PgUp/PgDn Home/End scroll, s sync, r rescan, Esc back", "  诊断：j/k PgUp/PgDn Home/End 滚动，s 同步，r 重新扫描，Esc 返回"),
     HelpLinePreview4 => ("  Sync results: j/k PgUp/PgDn Home/End/g/G scroll; r retries only failed shells", "  同步结果：j/k PgUp/PgDn Home/End/g/G 滚动；r 仅重试失败 Shell"),
@@ -895,7 +895,7 @@ text_keys! {
     HelpLineNotes5 => ("  Ctrl+C quits (asks before discarding an unsaved editor draft).", "  Ctrl+C 退出（放弃未保存的编辑器草稿前会询问）。"),
     HelpLineNotes6 => ("  ! or m opens full recent warning/error messages (j/k PgUp/PgDn Home/End scroll); warnings/errors may use two status lines.", "  ! 或 m 打开最近警告/错误的完整消息（j/k PgUp/PgDn Home/End 滚动）；警告/错误状态最多占两行。"),
     HelpLineNotes7 => ("  ? opens Help from non-text screens (settings, import/export preview, uninstall, preview, doctor, results, shell setup, non-text editor fields); Esc returns to the same screen with its state kept. Editor text fields/list sub-inputs and other text inputs keep ? as a character; a saving editor keeps its own keys.", "  在非文本输入界面（设置、导入/导出预览、卸载、预览、诊断、结果、Shell 集成、编辑器非文本字段）按 ? 打开帮助；Esc 返回原界面并保留其状态。编辑器文本字段/列表子输入及其它文本输入中 ? 仍作为字符输入；保存期间的编辑器保留自身键位。"),
-    HelpLineNotes8 => ("  Esc abandons a running read-only Import preview or Doctor scan; its late result is ignored. Write jobs (import confirm, export, sync, uninstall, saves) cannot be cancelled. With an unsaved draft or running job, q/Ctrl+C confirms or waits; otherwise they quit directly (text inputs keep q, Shell setup keeps q as skip/back).", "  导入预览或诊断扫描等只读后台任务运行中按 Esc 可放弃等待并离开当前屏，晚到结果会被忽略。写入任务（导入确认、导出、同步、卸载、保存等）不可取消。存在未保存草稿或后台任务时，q/Ctrl+C 会确认或等待；否则直接退出（文本输入中 q 仍为字符，Shell 集成面板中 q 仍为跳过/返回）。"),
+    HelpLineNotes8 => ("  Esc abandons a running read-only Import preview or Doctor scan; its late result is ignored. Write jobs (import confirm, export, sync, uninstall, saves) cannot be cancelled. Ctrl+C follows the quit ladder on every screen (confirm/wait with a draft or job, otherwise quit directly). q does the same only on screens whose footer/help binds q to quit; text inputs keep q as a character and Shell setup keeps q as skip/back.", "  导入预览或诊断扫描等只读后台任务运行中按 Esc 可放弃等待并离开当前屏，晚到结果会被忽略。写入任务（导入确认、导出、同步、卸载、保存等）不可取消。Ctrl+C 在所有界面按退出阶梯处理（存在草稿或后台任务时确认/等待，否则直接退出）。q 仅在键栏/帮助声明 q=退出的界面执行同样流程；文本输入中 q 仍为字符，Shell 集成面板中 q 仍为跳过/返回。"),
     HelpLineNotes9 => ("  TUI is an interactive full-screen terminal UI; for screen readers, linear output, scripts or automation use the CLI commands. TERM=dumb drops colour/Unicode borders but still uses alternate screen and raw mode; external termination (SIGTERM etc.) may not restore the terminal.", "  TUI 面向交互式全屏终端；屏幕阅读器、线性输出、脚本与自动化请使用 CLI 命令。TERM=dumb 仅降级颜色/Unicode 边框，仍使用 alternate screen 与 raw mode；外部强制终止（SIGTERM 等）不保证恢复终端。"),
 
     // ── Uninstall (R2.4) ─────────────────────────────────────────────
@@ -1029,9 +1029,10 @@ text_keys! {
     SetupNeedsPathBody => ("{} was not detected.\n\n1) Install {} and add it to PATH, then restart aliasmgr and run doctor again.\n2) It is installed in a non-standard location: enter the executable and profile/RC paths.\n3) Cancel without enabling this shell.", "未检测到 {}。\n\n1) 安装 {} 并将其加入 PATH，然后重启 aliasmgr 并再次运行 doctor。\n2) 它安装在非标准位置：请输入可执行文件和配置文件/RC 路径。\n3) 取消且不启用此 Shell。"),
     SetupConfirmHeading => ("{} — {}\n{}\n\n", "{} — {}\n{}\n\n"),
     SetupConfirmKeys => ("Up/Down scroll   y = apply this exact set   n = cancel", "Up/Down 滚动   y = 应用这组内容   n = 取消"),
-    SetupResultDoctorFooter => ("Press any key to rescan, q to quit.", "按任意键重新扫描，按 q 退出。"),
-    SetupResultFooter => ("Press any key to return; the result above is kept.", "按任意键返回；上面的结果会保留。"),
-    SetupResultFailureFooter => ("Press Enter/any key to retry, q/Esc to close.", "按 Enter/任意键重试，按 q/Esc 关闭。"),
+    SetupResultDoctorFooter => ("PgUp/PgDn/Home/End scroll; Enter rescans, q/Esc quits.", "PgUp/PgDn/Home/End 滚动；Enter 重新扫描，q/Esc 退出。"),
+    SetupResultFooter => ("PgUp/PgDn/Home/End scroll; Enter/Esc returns; the result above is kept.", "PgUp/PgDn/Home/End 滚动；Enter/Esc 返回；上面的结果会保留。"),
+    SetupResultFailureFooter => ("PgUp/PgDn/Home/End scroll; Enter retries, q/Esc closes.", "PgUp/PgDn/Home/End 滚动；Enter 重试，q/Esc 关闭。"),
+    SetupResultStatusSummary => ("Shell integration result; press m for the full summary.", "Shell 集成结果；按 m 查看完整摘要。"),
     SetupDoctorNoChanges => ("doctor: no changes", "doctor: 无变更"),
 
     // ── R2.2 per-shell loader actions (install/repair/remove) ─────────

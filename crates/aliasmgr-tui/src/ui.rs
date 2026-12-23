@@ -2773,6 +2773,11 @@ fn footer_status_text(app: &App) -> String {
     // The embedded setup screen keeps its status in this one place instead of
     // rendering a duplicate status panel inside the body.
     if let Screen::ShellSetup(state) = &app.screen {
+        if state.is_result() {
+            // The full multi-line result lives in the body; keep the footer to
+            // a one-line pointer (m opens the same summary in the message view).
+            return format!("[info] {}", tr!(state.lang, Key::SetupResultStatusSummary));
+        }
         return format!("[info] {}", text::one_line(state.status_text()));
     }
     let (prefix, _) = match app.status.kind {
@@ -7753,24 +7758,38 @@ mod tests {
         press(&mut app, crossterm::event::KeyCode::Char('j'));
         assert_eq!(app.selected, 1);
 
-        // Narrow detail survives a trip through wide and back.
+        // Wide reconcile clears single-pane detail state; returning narrow
+        // shows the list again instead of reviving the hidden detail.
         press(&mut app, crossterm::event::KeyCode::Tab);
         assert!(app.show_detail && app.focus == Focus::Detail);
         let _ = render_string(&mut app, 120, 40);
         assert!(app.wide_layout);
-        let _ = render_string(&mut app, 80, 24);
+        assert!(
+            !app.show_detail,
+            "wide layout must clear narrow detail state"
+        );
+        let narrow_back = render_string(&mut app, 80, 24);
         assert!(!app.wide_layout);
-        assert!(app.show_detail);
-        assert_eq!(app.focus, Focus::Detail);
+        assert!(!app.show_detail);
+        assert_eq!(app.focus, Focus::List);
+        assert!(narrow_back.contains("Aliases (3)"), "{narrow_back}");
 
-        // Wide focus switch with Tab, Esc back, then narrow shows the list.
-        press(&mut app, crossterm::event::KeyCode::Tab);
+        // Wide focus switch with Tab/Enter/Esc, then narrow shows the list.
         let wide = render_string(&mut app, 120, 40);
+        assert!(app.wide_layout);
         assert_eq!(app.focus, Focus::List);
         assert!(wide.contains("focus: list"), "{wide}");
         press(&mut app, crossterm::event::KeyCode::Tab);
         assert_eq!(app.focus, Focus::Detail);
-        let _ = render_string(&mut app, 120, 40);
+        assert!(!app.show_detail);
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        assert_eq!(
+            app.focus,
+            Focus::List,
+            "Enter in wide detail focus mirrors Tab back"
+        );
+        assert!(!app.show_detail);
+        press(&mut app, crossterm::event::KeyCode::Tab);
         assert_eq!(app.focus, Focus::Detail);
         press(&mut app, crossterm::event::KeyCode::Esc);
         assert_eq!(app.focus, Focus::List);
@@ -9141,7 +9160,7 @@ mod tests {
     fn help_and_footer_document_message_history_and_scroll_keys_in_both_languages() {
         let en = crate::app::help_lines_in(crate::i18n::Language::En).join("\n");
         for token in [
-            "detail focus: Esc/Tab back",
+            "detail focus: Esc/Tab/Enter back",
             "j/k PgUp/PgDn Home/End (g/G) scroll",
             "Draft checks: validation/conflicts first",
             "! or m opens full recent warning/error messages",
@@ -9150,7 +9169,8 @@ mod tests {
             "Import preview/results scroll: j/k PgUp/PgDn Home/End/g/G",
             "Sync results: j/k PgUp/PgDn Home/End/g/G scroll",
             "Ctrl+Home/End",
-            "otherwise they quit directly",
+            "Ctrl+C follows the quit ladder on every screen",
+            "q does the same only on screens whose footer/help binds q to quit",
             "non-text editor fields",
             "text inputs keep ? as a character",
         ] {
@@ -9158,12 +9178,13 @@ mod tests {
         }
         let zh = crate::app::help_lines_in(crate::i18n::Language::Zh).join("\n");
         for token in [
-            "详情焦点：Esc/Tab 返回",
+            "详情焦点：Esc/Tab/Enter 返回",
             "草稿检查：校验/冲突置顶",
             "! 或 m 打开最近警告/错误的完整消息",
             "PgUp/PgDn/Home/End 滚动",
             "Ctrl+Home/End",
-            "否则直接退出",
+            "Ctrl+C 在所有界面按退出阶梯处理",
+            "q 仅在键栏/帮助声明 q=退出的界面执行同样流程",
             "编辑器非文本字段",
             "文本输入中 ? 仍作为字符输入",
         ] {
@@ -10301,11 +10322,15 @@ mod tests {
             "{narrow}"
         );
 
-        // Directly rendering at the wide size (no on_resize call) must use the
-        // wide two-pane title/header even though narrow show_detail was set.
+        // Directly rendering at the wide size (no on_resize call) clears
+        // narrow show_detail and uses the wide two-pane title/header.
         let wide = render_string(&mut app, 120, 40);
         let wide_norm = normalized_screen(&wide);
         assert!(app.wide_layout);
+        assert!(
+            !app.show_detail,
+            "wide render must clear narrow detail state"
+        );
         assert!(
             wide_norm.contains("Detail (Enter/Tab)"),
             "wide detail title must use the wide wording: {wide}"
@@ -10320,9 +10345,24 @@ mod tests {
         );
         assert!(wide_norm.contains("Aliases"), "{wide}");
 
-        // Returning to narrow keeps the single-pane detail and its title.
-        let narrow_again = render_string(&mut app, 80, 24);
+        // Reviewer reproduction: wide Esc then a direct narrow render must not
+        // revive the old single-pane detail.
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        assert_eq!(app.focus, Focus::List);
+        assert!(!app.show_detail);
+        let narrow_after = render_string(&mut app, 80, 24);
+        assert!(!app.show_detail);
+        assert_eq!(app.focus, Focus::List);
+        assert!(
+            !normalized_screen(&narrow_after).contains("Detail (Esc back)"),
+            "{narrow_after}"
+        );
+        assert!(narrow_after.contains("Aliases (3)"), "{narrow_after}");
+
+        // Opening narrow detail again still uses the narrow title/header.
+        press(&mut app, crossterm::event::KeyCode::Enter);
         assert!(app.show_detail);
+        let narrow_again = render_string(&mut app, 80, 24);
         assert!(
             normalized_screen(&narrow_again).contains("Detail (Esc back)"),
             "{narrow_again}"
@@ -10532,6 +10572,111 @@ mod tests {
         let after = reversed(&mut app);
         assert_eq!(after.len(), 1, "focused profile only: {after:?}");
         assert_ne!(after[0].1, executable_row);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn embedded_result_keeps_full_multi_shell_summary_reachable_and_not_duplicated() {
+        let (root, mut app) = test_app("setup-result-summary");
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(setup_rows_for_test());
+        let long_path = root
+            .join("generated")
+            .join("very-long-directory-name-".repeat(5))
+            .join("bash.sh");
+        let mut status_lines = Vec::new();
+        for index in 1..=4 {
+            status_lines.push(format!(
+                "PROBE-{index} Bash: enabled, loader installed, loader written, synced to {}",
+                long_path.display()
+            ));
+            status_lines.push(format!("Reload (Bash): source '{}'", long_path.display()));
+        }
+        setup.set_result_for_test(status_lines.join("\n"), 4, 4);
+        app.screen = Screen::ShellSetup(Box::new(setup));
+
+        let top = render_string(&mut app, 80, 24);
+        assert!(
+            top.contains("Shell integration result"),
+            "embedded footer must show the short result pointer: {top}"
+        );
+        assert!(top.contains("m msg"), "footer must advertise m: {top}");
+        assert_eq!(
+            top.matches("PROBE-1").count(),
+            1,
+            "first shell line should appear once in the body: {top}"
+        );
+        assert!(
+            !top.contains("PROBE-4"),
+            "fixture must overflow the 80x24 body so scrolling is exercised: {top}"
+        );
+        assert!(
+            top.contains("rows 1-"),
+            "title should show the row range: {top}"
+        );
+
+        press(&mut app, crossterm::event::KeyCode::End);
+        let bottom = render_string(&mut app, 80, 24);
+        assert!(bottom.contains("PROBE-4"), "{bottom}");
+        assert!(
+            bottom.contains("Reload (Bash)"),
+            "Reload lines must be reachable at the end: {bottom}"
+        );
+        assert_eq!(
+            bottom.matches("PROBE-4").count(),
+            1,
+            "bottom shell line appears once: {bottom}"
+        );
+        assert!(
+            !bottom.contains("PROBE-1"),
+            "End must scroll away from the first shell row: {bottom}"
+        );
+        assert!(
+            bottom.contains("rows "),
+            "scrolled title keeps the row range: {bottom}"
+        );
+
+        // Home returns to the top; PageDown advances by the viewport height.
+        press(&mut app, crossterm::event::KeyCode::Home);
+        let home = render_string(&mut app, 80, 24);
+        assert!(home.contains("PROBE-1"), "{home}");
+        press(&mut app, crossterm::event::KeyCode::PageDown);
+        let paged = render_string(&mut app, 80, 24);
+        assert!(!paged.contains("PROBE-1"), "{paged}");
+        assert!(paged.contains("rows "), "{paged}");
+
+        // m opens the message view with every summary line preserved.
+        press(&mut app, crossterm::event::KeyCode::Char('m'));
+        match &app.modal {
+            Some(Modal::Message { lines, .. }) => {
+                assert!(
+                    lines.iter().any(|line| line.contains("PROBE-1")),
+                    "{lines:?}"
+                );
+                assert!(
+                    lines.iter().any(|line| line.contains("PROBE-4")),
+                    "{lines:?}"
+                );
+                assert!(
+                    lines
+                        .iter()
+                        .filter(|line| line.contains("Reload (Bash)"))
+                        .count()
+                        >= 4,
+                    "{lines:?}"
+                );
+                assert!(lines.len() >= 8, "{lines:?}");
+            }
+            other => panic!("message modal expected, got {other:?}"),
+        }
+        assert!(matches!(app.screen, Screen::ShellSetup(_)));
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

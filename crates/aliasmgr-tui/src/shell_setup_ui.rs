@@ -137,8 +137,10 @@ pub struct SetupApp {
     /// setup flow (disable, apply, loader actions) are refused while a
     /// background job is running so SQLite/lock waits never race a worker.
     jobs_busy: bool,
-    /// Renderer-computed scroll bounds for Confirm/LoaderConfirm panels.
+    /// Renderer-computed scroll bounds for Confirm/LoaderConfirm/Result panels.
     scroll_metrics: SetupScrollMetrics,
+    /// Scroll offset for the Result summary body (not part of `Mode`).
+    result_scroll: u16,
 }
 
 impl SetupApp {
@@ -210,6 +212,7 @@ impl SetupApp {
             too_small: false,
             jobs_busy: false,
             scroll_metrics: SetupScrollMetrics::default(),
+            result_scroll: 0,
         };
         app.start_detection(false);
         Ok(app)
@@ -238,6 +241,29 @@ impl SetupApp {
     /// the setup status has one visible source instead of a duplicate panel.
     pub(crate) fn status_text(&self) -> &str {
         &self.status
+    }
+
+    /// True while the setup screen shows the final Result summary panel.
+    pub(crate) fn is_result(&self) -> bool {
+        matches!(self.mode, Mode::Result)
+    }
+
+    /// Test hook: enter Result with an arbitrary multi-line summary.
+    #[cfg(test)]
+    pub(crate) fn set_result_for_test(
+        &mut self,
+        status: String,
+        attempts: usize,
+        successes: usize,
+    ) {
+        self.mode = Mode::Result;
+        self.status = status.clone();
+        self.summary = status.lines().map(str::to_string).collect();
+        self.apply_attempts = attempts;
+        self.apply_successes = successes;
+        self.scroll_metrics = SetupScrollMetrics::default();
+        self.result_scroll = 0;
+        self.dirty = true;
     }
 
     /// Footer key groups for the current sub-mode (List, PathInput,
@@ -281,7 +307,7 @@ impl SetupApp {
                 Group::new(90, vec![Hint::new("n/Esc", tr!(language, Key::KeyCancel))]),
             ],
             Mode::Result => {
-                if self.origin == SetupOrigin::Doctor {
+                let mut groups = if self.origin == SetupOrigin::Doctor {
                     vec![
                         Group::new(100, vec![Hint::new("Enter", tr!(language, Key::KeyRescan))]),
                         Group::new(90, vec![Hint::new("q/Esc", tr!(language, Key::KeyQuit))]),
@@ -299,7 +325,12 @@ impl SetupApp {
                         100,
                         vec![Hint::new("Enter/Esc", tr!(language, Key::KeyContinue))],
                     )]
-                }
+                };
+                groups.push(Group::new(
+                    80,
+                    vec![Hint::new("m", tr!(language, Key::KeyMessages))],
+                ));
+                groups
             }
         }
     }
@@ -420,6 +451,7 @@ impl SetupApp {
     #[cfg(test)]
     pub(crate) fn set_result_mode_for_test(&mut self) {
         self.mode = Mode::Result;
+        self.result_scroll = 0;
         self.dirty = true;
     }
 
@@ -432,6 +464,7 @@ impl SetupApp {
         self.status = tr!(self.lang, Key::SetupSomeFailed).to_string();
         self.summary = vec![self.status.clone()];
         self.scroll_metrics = SetupScrollMetrics::default();
+        self.result_scroll = 0;
         self.dirty = true;
     }
 
@@ -953,6 +986,7 @@ impl SetupApp {
             summary.join("\n")
         };
         self.mode = Mode::Result;
+        self.result_scroll = 0;
         // Refresh the rows/plans for the shells that were applied so the TUI
         // selector and a reopen of this panel see the new loader state instead
         // of the pre-apply cache. This uses the outcome executable, not another
@@ -1176,6 +1210,7 @@ impl SetupApp {
         self.summary = summary.clone();
         self.status = summary.join("\n");
         self.mode = Mode::Result;
+        self.result_scroll = 0;
         // Refresh rows/plans from the persisted config so the loader state,
         // targets and TUI shell selector reflect the applied change.
         self.reload_config();
@@ -1502,6 +1537,42 @@ impl SetupApp {
                 }
             }
             Mode::Result => {
+                let metrics = self.scroll_metrics;
+                let page = metrics.height.max(1) as u16;
+                let max = metrics.max_scroll;
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.result_scroll = self.result_scroll.saturating_sub(1).min(max);
+                        self.dirty = true;
+                        return;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.result_scroll = self.result_scroll.saturating_add(1).min(max);
+                        self.dirty = true;
+                        return;
+                    }
+                    KeyCode::PageUp => {
+                        self.result_scroll = self.result_scroll.saturating_sub(page).min(max);
+                        self.dirty = true;
+                        return;
+                    }
+                    KeyCode::PageDown => {
+                        self.result_scroll = self.result_scroll.saturating_add(page).min(max);
+                        self.dirty = true;
+                        return;
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        self.result_scroll = 0;
+                        self.dirty = true;
+                        return;
+                    }
+                    KeyCode::End | KeyCode::Char('G') => {
+                        self.result_scroll = max;
+                        self.dirty = true;
+                        return;
+                    }
+                    _ => {}
+                }
                 if self.origin == SetupOrigin::Doctor {
                     match key.code {
                         KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
@@ -1845,6 +1916,7 @@ fn loader_confirm_panel_text(app: &SetupApp, embedded: bool) -> String {
 fn mode_scroll(app: &SetupApp) -> Option<u16> {
     match &app.mode {
         Mode::Confirm { scroll, .. } | Mode::LoaderConfirm { scroll, .. } => Some(*scroll),
+        Mode::Result => Some(app.result_scroll),
         _ => None,
     }
 }
@@ -1885,6 +1957,7 @@ pub(crate) fn prepare_scroll_metrics(app: &mut SetupApp, area: Rect, embedded: b
     let text = match &app.mode {
         Mode::Confirm { .. } => Some(confirm_panel_text(app, embedded)),
         Mode::LoaderConfirm { .. } => Some(loader_confirm_panel_text(app, embedded)),
+        Mode::Result => Some(app.status.clone()),
         _ => None,
     };
     let Some(text) = text else {
@@ -1901,6 +1974,9 @@ pub(crate) fn prepare_scroll_metrics(app: &mut SetupApp, area: Rect, embedded: b
     match &mut app.mode {
         Mode::Confirm { scroll, .. } | Mode::LoaderConfirm { scroll, .. } => {
             *scroll = (*scroll).min(max_scroll);
+        }
+        Mode::Result => {
+            app.result_scroll = app.result_scroll.min(max_scroll);
         }
         _ => {}
     }
@@ -2079,16 +2155,15 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, emb
                 .scroll((scroll, 0))
         }
         Mode::Result => {
-            // Embedded mode surfaces the result summary once in the global
-            // status line; avoid duplicating it in the body.
-            let text = if embedded {
-                String::new()
-            } else {
-                app.status.clone()
-            };
-            Paragraph::new(text)
-                .block(styled_block(theme, tr!(app.lang, Key::SetupResultTitle)))
+            // Both embedded and standalone show the complete summary in the
+            // body; the embedded footer carries only a short pointer so long
+            // multi-shell summaries and Reload lines are never truncated.
+            let scroll = app.result_scroll.min(app.scroll_metrics.max_scroll);
+            let title = panel_title_with_range(app, tr!(app.lang, Key::SetupResultTitle));
+            Paragraph::new(app.status.clone())
+                .block(styled_block(theme, &title))
                 .wrap(Wrap { trim: false })
+                .scroll((scroll, 0))
         }
     };
     frame.render_widget(panel, chunks[1]);
@@ -2217,6 +2292,7 @@ mod tests {
             too_small: false,
             jobs_busy: false,
             scroll_metrics: SetupScrollMetrics::default(),
+            result_scroll: 0,
         };
         assert_eq!(app.apply_kinds(), vec![ShellKind::Bash]);
     }
@@ -2291,6 +2367,7 @@ mod tests {
             too_small: false,
             jobs_busy: false,
             scroll_metrics: SetupScrollMetrics::default(),
+            result_scroll: 0,
         };
         app.apply_confirmed();
         let summary = app.summary.join("\n");
@@ -2425,6 +2502,7 @@ mod tests {
             too_small: false,
             jobs_busy: false,
             scroll_metrics: SetupScrollMetrics::default(),
+            result_scroll: 0,
         };
         app.confirm_ready_row();
         let preview_kinds = match &app.mode {
@@ -2496,6 +2574,7 @@ mod tests {
             too_small: false,
             jobs_busy: false,
             scroll_metrics: SetupScrollMetrics::default(),
+            result_scroll: 0,
         };
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         match app.mode {
@@ -2557,6 +2636,7 @@ mod tests {
             too_small: false,
             jobs_busy: false,
             scroll_metrics: SetupScrollMetrics::default(),
+            result_scroll: 0,
         };
         app.confirm_ready_row();
         assert!(matches!(app.mode, Mode::List));
@@ -4053,12 +4133,14 @@ mod tests {
         assert!(!embedded.contains("Up/Down scroll"), "{embedded}");
         assert!(embedded.contains("not deleted"), "{embedded}");
 
-        // Result: embedded leaves the summary to the global footer.
+        // Result: both embedded and standalone keep the full summary in the
+        // body (the embedded footer shows only a short pointer), exactly once
+        // in this direct render.
         app.set_failure_result_for_test();
         let standalone = render_setup_string(&app, 80, 24, Theme::mono());
-        assert!(standalone.contains("Some shells failed"), "{standalone}");
+        assert_eq!(standalone.matches("Some shells failed").count(), 1);
         let embedded = render_setup_string_embedded(&app, 80, 24, Theme::mono());
-        assert!(!embedded.contains("Some shells failed"), "{embedded}");
+        assert_eq!(embedded.matches("Some shells failed").count(), 1);
         assert!(embedded.contains("Result"), "{embedded}");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -4083,8 +4165,9 @@ mod tests {
             "{failed:?}"
         );
         let rendered = render_setup_string(&app, 80, 24, Theme::mono());
-        assert!(rendered.contains("retry"), "{rendered}");
-        assert!(rendered.contains("q/Esc"), "{rendered}");
+        assert!(rendered.contains("Enter retries"), "{rendered}");
+        assert!(rendered.contains("q/Esc closes"), "{rendered}");
+        assert!(rendered.contains("PgUp/PgDn/Home/End scroll"), "{rendered}");
         app.quit = false;
         app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
         assert!(app.quit);
@@ -4103,7 +4186,11 @@ mod tests {
             "{succeeded:?}"
         );
         let rendered = render_setup_string(&app, 80, 24, Theme::mono());
-        assert!(rendered.contains("Press any key to return"), "{rendered}");
+        assert!(rendered.contains("Enter/Esc returns"), "{rendered}");
+        assert!(
+            succeeded.iter().any(|label| label == "msg"),
+            "{succeeded:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

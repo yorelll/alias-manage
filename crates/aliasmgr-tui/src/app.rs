@@ -788,6 +788,7 @@ impl App {
     fn maybe_show_shell_notice(&mut self) {
         if self.pending_shell_notices.is_empty()
             || self.modal.is_some()
+            || self.jobs.is_busy()
             || !matches!(self.screen, Screen::Browse)
         {
             return;
@@ -798,16 +799,16 @@ impl App {
         self.dirty = true;
     }
 
-    fn open_shell_setup(&mut self, origin: SetupOrigin, checked: &[ShellKind]) {
+    fn open_shell_setup(&mut self, origin: SetupOrigin, checked: &[ShellKind]) -> bool {
         if matches!(self.screen, Screen::ShellSetup(_)) {
-            return;
+            return true;
         }
         if self.jobs.is_busy() {
             self.set_status(
                 StatusKind::Warning,
                 tr!(self.lang, Key::JobRunningBeforeWrite),
             );
-            return;
+            return false;
         }
         let paths = AppPaths {
             root: self.root.clone(),
@@ -822,11 +823,15 @@ impl App {
                 self.suspended = Some(Box::new(previous));
                 self.screen = Screen::ShellSetup(Box::new(state));
                 self.dirty = true;
+                true
             }
-            Err(error) => self.set_status(
-                StatusKind::Error,
-                tr!(self.lang, Key::ShellSetupOpenFailed, error),
-            ),
+            Err(error) => {
+                self.set_status(
+                    StatusKind::Error,
+                    tr!(self.lang, Key::ShellSetupOpenFailed, error),
+                );
+                false
+            }
         }
     }
 
@@ -1303,9 +1308,9 @@ impl App {
     pub fn reconcile_focus(&mut self, wide: bool) {
         let before = (self.focus, self.show_detail);
         if wide {
-            if self.focus == Focus::List {
-                self.show_detail = false;
-            }
+            // Wide layout renders the detail pane unconditionally; single-pane
+            // "detail open" state must not leak back into a later narrow frame.
+            self.show_detail = false;
         } else if self.show_detail {
             self.focus = Focus::Detail;
         } else {
@@ -1370,8 +1375,17 @@ impl App {
     fn open_status_messages(&mut self) {
         if let Screen::ShellSetup(state) = &self.screen {
             // The embedded setup owns its visible status; never show the old
-            // App status/history behind it.
-            let lines = vec![format!("[info] {}", text::one_line(state.status_text()))];
+            // App status/history behind it. Preserve multi-line Result
+            // summaries as separate message rows.
+            let mut lines: Vec<String> = state
+                .status_text()
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| format!("[info] {}", text::one_line(line)))
+                .collect();
+            if lines.is_empty() {
+                lines.push("[info]".to_string());
+            }
             self.modal = Some(Modal::Message {
                 title: tr!(self.lang, Key::StatusHistoryTitle).to_string(),
                 lines,
@@ -1840,9 +1854,7 @@ impl App {
                 }
                 KeyCode::Esc => {
                     self.focus = Focus::List;
-                    if !self.wide_layout {
-                        self.show_detail = false;
-                    }
+                    self.show_detail = false;
                     // A single Esc from detail focus both returns to the list
                     // and clears any applied filters.
                     if self.has_applied_filters() {
@@ -1852,11 +1864,9 @@ impl App {
                     }
                     return;
                 }
-                KeyCode::Tab | KeyCode::BackTab => {
+                KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab => {
                     self.focus = Focus::List;
-                    if !self.wide_layout {
-                        self.show_detail = false;
-                    }
+                    self.show_detail = false;
                     self.dirty = true;
                     return;
                 }
@@ -3396,9 +3406,13 @@ impl App {
             },
             Modal::ShellPreflight { problems, shells } => match key.code {
                 KeyCode::Enter | KeyCode::Char('e') | KeyCode::Char('E') => {
-                    let _ = problems;
-                    self.open_shell_setup(SetupOrigin::Preflight, &shells);
-                    self.set_status(StatusKind::Info, tr!(self.lang, Key::EnableShellThenSave));
+                    if self.open_shell_setup(SetupOrigin::Preflight, &shells) {
+                        self.set_status(StatusKind::Info, tr!(self.lang, Key::EnableShellThenSave));
+                    } else {
+                        // Busy/open failure: keep the blocking modal and the
+                        // warning produced by open_shell_setup.
+                        self.modal = Some(Modal::ShellPreflight { problems, shells });
+                    }
                 }
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
                     self.set_status(
@@ -3429,13 +3443,26 @@ impl App {
                     self.modal = Some(Modal::ShellNotice { notices, cursor });
                 }
                 KeyCode::Enter | KeyCode::Char('r') => {
-                    if let Some(notice) = notices.get(cursor).cloned() {
-                        let mut remaining = notices;
+                    if self.jobs.is_busy() {
+                        self.set_status(
+                            StatusKind::Warning,
+                            tr!(self.lang, Key::JobRunningBeforeWrite),
+                        );
+                        self.modal = Some(Modal::ShellNotice { notices, cursor });
+                    } else if let Some(notice) = notices.get(cursor).cloned() {
+                        let mut remaining = notices.clone();
                         remaining.remove(cursor);
                         // Keep sibling notices queued; they reappear after the
                         // setup screen closes instead of being dropped.
+                        let pending_len = self.pending_shell_notices.len();
                         self.pending_shell_notices.extend(remaining);
-                        self.open_shell_setup(SetupOrigin::Repair, &[notice.shell]);
+                        if !self.open_shell_setup(SetupOrigin::Repair, &[notice.shell]) {
+                            // Refused (e.g. busy or failed startup): withdraw
+                            // the queued siblings and restore the full notice
+                            // list/selection.
+                            self.pending_shell_notices.truncate(pending_len);
+                            self.modal = Some(Modal::ShellNotice { notices, cursor });
+                        }
                     }
                 }
                 KeyCode::Char('i') => {
@@ -3934,6 +3961,11 @@ impl App {
             self.apply_job_outcome(outcome);
         }
         self.finish_pending_quit();
+        if !self.should_quit {
+            // Notices deferred while a job was busy become visible once the
+            // job result has been applied.
+            self.maybe_show_shell_notice();
+        }
     }
 
     fn finish_pending_quit(&mut self) {
@@ -12761,6 +12793,110 @@ mod tests {
             other => panic!("shell setup expected, got {other:?}"),
         }
         assert!(app.jobs.is_busy());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn busy_shell_notice_and_preflight_modals_are_preserved_with_refusal_status() {
+        let (root, mut app) = app_with_two();
+        let notices = vec![
+            ShellNotice {
+                kind: ShellNoticeKind::NewlyDetected,
+                shell: ShellKind::Zsh,
+            },
+            ShellNotice {
+                kind: ShellNoticeKind::InvalidEnabled,
+                shell: ShellKind::Bash,
+            },
+        ];
+        app.modal = Some(Modal::ShellNotice {
+            notices: notices.clone(),
+            cursor: 1,
+        });
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Enter));
+        match &app.modal {
+            Some(Modal::ShellNotice {
+                notices: kept,
+                cursor,
+            }) => {
+                assert_eq!(kept.len(), 2, "current notice must not be dropped");
+                assert_eq!(kept[0].shell, ShellKind::Zsh);
+                assert_eq!(*cursor, 1);
+            }
+            other => panic!("ShellNotice must stay open on busy refusal: {other:?}"),
+        }
+        assert!(app.pending_shell_notices.is_empty());
+        assert!(
+            app.status.text.contains("background job"),
+            "{}",
+            app.status.text
+        );
+        assert_eq!(app.status.kind, StatusKind::Warning);
+        assert!(app.jobs.is_busy());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (root, mut app) = app_with_two();
+        let problems = vec![aliasmgr_core::shell_setup::ShellReadinessProblem {
+            kind: ShellKind::Bash,
+            code: "shell_disabled",
+            message: "Bash integration is not enabled".into(),
+            loader_target: None,
+        }];
+        app.modal = Some(Modal::ShellPreflight {
+            problems,
+            shells: vec![ShellKind::Bash],
+        });
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(
+            matches!(app.modal, Some(Modal::ShellPreflight { .. })),
+            "preflight modal must stay open on busy refusal: {:?}",
+            app.modal
+        );
+        assert!(
+            app.status.text.contains("background job"),
+            "{}",
+            app.status.text
+        );
+        assert_eq!(app.status.kind, StatusKind::Warning);
+        assert!(
+            !app.status.text.contains("Ctrl+S"),
+            "refusal must not be overwritten with the success prompt: {}",
+            app.status.text
+        );
+        assert!(app.jobs.is_busy());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn deferred_shell_notice_appears_after_the_running_job_finishes() {
+        let (root, mut app) = app_with_two();
+        app.pending_shell_notices.push(ShellNotice {
+            kind: ShellNoticeKind::NewlyDetected,
+            shell: ShellKind::Zsh,
+        });
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.poll_jobs();
+        assert!(
+            app.modal.is_none(),
+            "notices must wait while a background job is running"
+        );
+        assert_eq!(app.pending_shell_notices.len(), 1);
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Doctor,
+            result: JobResult::Doctor(Ok(Vec::new())),
+        });
+        app.poll_jobs();
+        assert!(
+            matches!(app.modal, Some(Modal::ShellNotice { ref notices, .. }) if notices.len() == 1),
+            "deferred notice should show once the job finishes: {:?}",
+            app.modal
+        );
+        assert!(app.pending_shell_notices.is_empty());
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
