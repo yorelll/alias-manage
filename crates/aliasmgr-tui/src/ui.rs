@@ -32,9 +32,9 @@ use ratatui::{
     Frame,
 };
 
-const MIN_WIDTH: u16 = 80;
+pub(crate) const MIN_WIDTH: u16 = 80;
 /// Minimum frame height (header + body + footer).
-const MIN_FRAME_HEIGHT: u16 = 24;
+pub(crate) const MIN_FRAME_HEIGHT: u16 = 24;
 /// Minimum body height once the 2-line header and 2-line footer are removed.
 const MIN_HEIGHT: u16 = 19;
 
@@ -607,29 +607,33 @@ fn help_render_lines(state: &ScrollState) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
+/// Shared too-small screen copy and layout. Used by the main TUI and the
+/// standalone Shell setup screen so both explain the same minimum size.
+pub(crate) fn render_too_small_message(
+    frame: &mut Frame,
+    area: Rect,
+    theme: Theme,
+    language: Language,
+) {
     let lines = vec![
-        line(vec![span(tr!(app.lang, Key::AppName), app.theme.title())]),
+        line(vec![span(tr!(language, Key::AppName), theme.title())]),
         Line::default(),
         line(vec![span(
-            tr!(app.lang, Key::TooSmallHeading),
-            app.theme.error(),
+            tr!(language, Key::TooSmallHeading),
+            theme.error(),
         )]),
         line(vec![span(
             tr!(
-                app.lang,
+                language,
                 Key::TooSmallDetail,
                 area.width,
                 area.height,
                 MIN_WIDTH,
                 MIN_FRAME_HEIGHT
             ),
-            app.theme.muted(),
+            theme.muted(),
         )]),
-        line(vec![span(
-            tr!(app.lang, Key::TooSmallExit),
-            app.theme.muted(),
-        )]),
+        line(vec![span(tr!(language, Key::TooSmallExit), theme.muted())]),
     ];
     frame.render_widget(
         Paragraph::new(Text::from(lines))
@@ -637,6 +641,10 @@ fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
             .wrap(Wrap { trim: true }),
         area,
     );
+}
+
+fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
+    render_too_small_message(frame, area, app.theme, app.lang);
 }
 
 fn screen_label(app: &App) -> &'static str {
@@ -3651,11 +3659,6 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                         tr!(language, Key::ModalDeleteWarning),
                         theme.warning(),
                     )]),
-                    Line::default(),
-                    line(vec![span(
-                        tr!(language, Key::ModalConfirmDeleteKeys),
-                        theme.warning(),
-                    )]),
                 ],
             )
         }
@@ -3736,11 +3739,6 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                     tr!(language, Key::ModalDeleteWarning),
                     theme.warning(),
                 )]),
-                Line::default(),
-                line(vec![span(
-                    tr!(language, Key::ModalConfirmDeleteKeys),
-                    theme.warning(),
-                )]),
             ]);
             (
                 tr!(language, Key::ModalConfirmBulkDeleteTitle, aliases.len()).to_string(),
@@ -3786,68 +3784,35 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                 tr!(language, Key::ModalBulkTagHint),
                 theme.muted(),
             )]));
-            lines.push(line(vec![span(
-                tr!(language, Key::ModalBulkTagKeys),
-                theme.muted(),
-            )]));
             (operation.label_in(language).to_string(), lines)
         }
         Modal::ConfirmQuit => (
             tr!(language, Key::ModalUnsavedTitle).to_string(),
-            vec![
-                line(vec![span(
-                    tr!(language, Key::ModalUnsavedBody),
-                    theme.title(),
-                )]),
-                Line::default(),
-                line(vec![span(
-                    tr!(language, Key::ModalUnsavedKeys),
-                    theme.warning(),
-                )]),
-            ],
+            vec![line(vec![span(
+                tr!(language, Key::ModalUnsavedBody),
+                theme.title(),
+            )])],
         ),
         Modal::ConfirmQuitBusy { job, read_only } => {
             let job = text::one_line(job);
             (
                 tr!(language, Key::ModalBusyQuitTitle).to_string(),
-                vec![
-                    line(vec![span(
-                        if *read_only {
-                            tr!(language, Key::ModalBusyQuitBodyReadOnly, job)
-                        } else {
-                            tr!(language, Key::ModalBusyQuitBodyWrite, job)
-                        },
-                        theme.title(),
-                    )]),
-                    Line::default(),
-                    line(vec![span(
-                        if *read_only {
-                            tr!(language, Key::ModalBusyQuitDiscard)
-                        } else {
-                            tr!(language, Key::ModalBusyQuitWait)
-                        },
-                        theme.warning(),
-                    )]),
-                    line(vec![span(
-                        tr!(language, Key::ModalBusyQuitKeep),
-                        theme.muted(),
-                    )]),
-                ],
+                vec![line(vec![span(
+                    if *read_only {
+                        tr!(language, Key::ModalBusyQuitBodyReadOnly, job)
+                    } else {
+                        tr!(language, Key::ModalBusyQuitBodyWrite, job)
+                    },
+                    theme.title(),
+                )])],
             )
         }
         Modal::ConfirmDiscard => (
             tr!(language, Key::ModalDiscardTitle).to_string(),
-            vec![
-                line(vec![span(
-                    tr!(language, Key::ModalDiscardBody),
-                    theme.title(),
-                )]),
-                Line::default(),
-                line(vec![span(
-                    tr!(language, Key::ModalDiscardKeys),
-                    theme.warning(),
-                )]),
-            ],
+            vec![line(vec![span(
+                tr!(language, Key::ModalDiscardBody),
+                theme.title(),
+            )])],
         ),
         Modal::Rename {
             alias,
@@ -3897,11 +3862,6 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                     tr!(language, Key::ModalRecreateOption),
                     theme.warning(),
                 )]),
-                Line::default(),
-                line(vec![span(
-                    tr!(language, Key::ModalEscDiscard),
-                    theme.muted(),
-                )]),
             ],
         ),
         Modal::TagFilter { entries, cursor } => {
@@ -3927,11 +3887,6 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
                     ),
                 ]));
             }
-            lines.push(Line::default());
-            lines.push(line(vec![span(
-                tr!(language, Key::ModalTagFilterKeys),
-                theme.muted(),
-            )]));
             (tr!(language, Key::ModalTagFilterTitle).to_string(), lines)
         }
         Modal::Conflict { base, current } => {
@@ -4010,15 +3965,7 @@ fn modal_lines(modal: &Modal, app: &App, area: Rect) -> (String, Vec<Line<'stati
             }
             lines.push(Line::default());
             lines.push(line(vec![span(
-                tr!(language, Key::ModalShellNoticeKeys1),
-                theme.muted(),
-            )]));
-            lines.push(line(vec![span(
-                tr!(language, Key::ModalShellNoticeKeys2),
-                theme.muted(),
-            )]));
-            lines.push(line(vec![span(
-                tr!(language, Key::ModalShellNoticeKeys3),
+                tr!(language, Key::ModalShellNoticeConsequence),
                 theme.muted(),
             )]));
             (tr!(language, Key::ModalShellNoticeTitle).to_string(), lines)
@@ -5677,8 +5624,9 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("Zsh was detected"), "{rendered}");
-        assert!(rendered.contains("ignore this session"), "{rendered}");
-        assert!(rendered.contains("dismiss"), "{rendered}");
+        assert!(rendered.contains("i ignore session"), "{rendered}");
+        assert!(rendered.contains("d disable/dismiss"), "{rendered}");
+        assert!(rendered.contains("persist in config.toml"), "{rendered}");
 
         app.modal = Some(Modal::ShellPreflight {
             problems: vec![aliasmgr_core::shell_setup::ShellReadinessProblem {
@@ -9485,10 +9433,14 @@ mod tests {
         let rendered = render_string(&mut app, 80, 24);
         for expected in [
             "Record changed elsewhere",
-            "reload latest",
+            "reload latest (discards draft)",
             "discard draft and go back",
             "overwrite with this draft (explicit)",
-            "Esc keep editing without saving",
+            "keep editing without saving",
+            "r reload latest",
+            "d discard draft",
+            "o overwrite (explicit)",
+            "Esc keep editing",
         ] {
             assert!(
                 rendered.contains(expected),
@@ -9510,7 +9462,8 @@ mod tests {
         for expected in [
             "discard draft and go back",
             "overwrite with this draft (explicit)",
-            "Esc keep editing without saving",
+            "keep editing without saving",
+            "Esc keep editing",
         ] {
             assert!(
                 scrolled.contains(expected),
@@ -9921,4 +9874,250 @@ mod tests {
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn modal_body_keeps_consequences_and_footer_is_the_single_key_hint_source() {
+        let (root, mut app) = test_app("modal-single-source");
+        let alias = AliasRecord {
+            name: "gs".into(),
+            executable: "tool".into(),
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        let body_text = |modal: &Modal, app: &App| -> String {
+            let (_, lines) = modal_lines(modal, app, Rect::new(0, 0, 80, 24));
+            lines
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let assert_once = |rendered: &str, token: &str| {
+            assert_eq!(
+                rendered.matches(token).count(),
+                1,
+                "expected {token:?} exactly once in:\n{rendered}"
+            );
+        };
+
+        // Confirm delete (single and bulk): no inline key line, footer keys.
+        for modal in [
+            Modal::ConfirmDelete {
+                alias: Box::new(alias.clone()),
+            },
+            Modal::ConfirmBulkDelete {
+                aliases: vec![alias.clone()],
+            },
+        ] {
+            let body = body_text(&modal, &app);
+            assert!(!body.contains("y confirm"), "{body}");
+            assert!(!body.contains("n/Esc cancel"), "{body}");
+            app.modal = Some(modal);
+            let rendered = render_string(&mut app, 80, 24);
+            assert_once(&rendered, "y confirm delete (!)");
+            assert_once(&rendered, "n/Esc cancel");
+            assert!(
+                rendered.lines().last().unwrap().contains("Ready"),
+                "{rendered}"
+            );
+        }
+
+        // Quit / discard confirmations.
+        for (modal, key, hint) in [
+            (
+                Modal::ConfirmQuit,
+                "y discard and quit",
+                "n/Esc keep editing",
+            ),
+            (Modal::ConfirmDiscard, "y discard", "n/Esc keep editing"),
+        ] {
+            let body = body_text(&modal, &app);
+            assert!(!body.contains("y discard"), "{body}");
+            assert!(!body.contains("n/Esc keep editing"), "{body}");
+            app.modal = Some(modal);
+            let rendered = render_string(&mut app, 80, 24);
+            assert_once(&rendered, key);
+            assert_once(&rendered, hint);
+        }
+
+        // Busy quit modal: consequence in body, choices only in the footer.
+        let busy_quit = Modal::ConfirmQuitBusy {
+            job: "sync".into(),
+            read_only: false,
+        };
+        let body = body_text(&busy_quit, &app);
+        assert!(!body.contains("wait and quit"), "{body}");
+        assert!(!body.contains("keep working"), "{body}");
+        app.modal = Some(busy_quit);
+        let rendered = render_string(&mut app, 80, 24);
+        assert_once(&rendered, "y wait and quit");
+        assert_once(&rendered, "n/Esc keep working");
+
+        // Rename: validation + consequence in body, keys in footer.
+        let rename = Modal::Rename {
+            alias: Box::new(alias.clone()),
+            input: crate::input::TextInput::new("gs"),
+            error: None,
+        };
+        let body = body_text(&rename, &app);
+        assert!(!body.contains("Enter rename"), "{body}");
+        assert!(!body.contains("Esc cancel"), "{body}");
+        assert!(body.contains("old name is retired"), "{body}");
+        app.modal = Some(rename);
+        let rendered = render_string(&mut app, 80, 24);
+        assert_once(&rendered, "Enter rename");
+        assert_once(&rendered, "Esc cancel");
+
+        // Bulk tag.
+        let bulk_tag = Modal::BulkTag {
+            operation: crate::app::BulkOperation::AddTag,
+            targets: vec![alias.clone()],
+            input: crate::input::TextInput::new("work"),
+        };
+        let body = body_text(&bulk_tag, &app);
+        assert!(!body.contains("Enter apply"), "{body}");
+        assert!(!body.contains("Esc cancel"), "{body}");
+        assert!(body.contains("revision check"), "{body}");
+        app.modal = Some(bulk_tag);
+        let rendered = render_string(&mut app, 80, 24);
+        assert_once(&rendered, "Enter apply");
+        assert_once(&rendered, "Esc cancel");
+
+        // Tag filter.
+        let tag_filter = Modal::TagFilter {
+            entries: vec![crate::app::TagFacetEntry {
+                tag: "git".into(),
+                count: 2,
+                selected: false,
+            }],
+            cursor: 0,
+        };
+        let body = body_text(&tag_filter, &app);
+        for token in ["Space toggle", "c clear", "Enter apply", "Esc cancel"] {
+            assert!(!body.contains(token), "inline {token}: {body}");
+        }
+        app.modal = Some(tag_filter);
+        let rendered = render_string(&mut app, 80, 24);
+        for token in [
+            "j/k move",
+            "Space toggle",
+            "c clear",
+            "Enter apply",
+            "Esc cancel",
+        ] {
+            assert_once(&rendered, token);
+        }
+
+        // Shell notice.
+        let notice = Modal::ShellNotice {
+            notices: vec![crate::app::ShellNotice {
+                kind: crate::app::ShellNoticeKind::InvalidEnabled,
+                shell: ShellKind::Bash,
+            }],
+            cursor: 0,
+        };
+        let body = body_text(&notice, &app);
+        for token in ["Enter/r", "i ignore", "Esc close"] {
+            assert!(!body.contains(token), "inline {token}: {body}");
+        }
+        assert!(body.contains("persist in config.toml"), "{body}");
+        app.modal = Some(notice);
+        let rendered = render_string(&mut app, 80, 24);
+        for token in [
+            "j/k move",
+            "Enter re-enable/setup",
+            "i ignore session",
+            "d disable/dismiss",
+            "Esc close",
+        ] {
+            assert_once(&rendered, token);
+        }
+
+        // Shell preflight.
+        let preflight = Modal::ShellPreflight {
+            problems: vec![aliasmgr_core::shell_setup::ShellReadinessProblem {
+                kind: ShellKind::Bash,
+                code: "shell_disabled",
+                message: "disabled".into(),
+                loader_target: None,
+            }],
+            shells: vec![ShellKind::Bash],
+        };
+        let body = body_text(&preflight, &app);
+        assert!(!body.contains("e/Enter"), "{body}");
+        assert!(!body.contains("Esc keeps"), "{body}");
+        assert!(body.contains("draft is kept"), "{body}");
+        app.modal = Some(preflight);
+        let rendered = render_string(&mut app, 80, 24);
+        assert_once(&rendered, "e enable/setup");
+        assert_once(&rendered, "Esc keep draft (not saved)");
+
+        // Deleted record.
+        let deleted = Modal::Deleted { name: "gs".into() };
+        let body = body_text(&deleted, &app);
+        for token in ["d discard", "r recreate", "Esc/D"] {
+            assert!(!body.contains(token), "inline {token}: {body}");
+        }
+        assert!(body.contains("discard the draft and go back"), "{body}");
+        assert!(
+            body.contains("recreate the alias from this draft"),
+            "{body}"
+        );
+        app.modal = Some(deleted);
+        let rendered = render_string(&mut app, 80, 24);
+        assert_once(&rendered, "d/Esc discard draft");
+        assert_once(&rendered, "r recreate alias");
+
+        // Conflict: body keeps consequences, footer carries identical wording.
+        let mut current = alias.clone();
+        current.description = "changed externally".into();
+        current.revision += 1;
+        let conflict = Modal::Conflict {
+            base: Box::new(alias.clone()),
+            current: Box::new(current.clone()),
+        };
+        let body = body_text(&conflict, &app);
+        for token in [
+            "r reload latest",
+            "d discard draft",
+            "o overwrite",
+            "Esc keep editing",
+        ] {
+            assert!(!body.contains(token), "inline {token}: {body}");
+        }
+        for token in [
+            "reload latest (discards draft)",
+            "discard draft and go back",
+            "overwrite with this draft (explicit)",
+            "keep editing without saving",
+        ] {
+            assert!(body.contains(token), "missing consequence {token}: {body}");
+        }
+        app.modal = Some(conflict);
+        let rendered = render_string(&mut app, 80, 24);
+        for token in [
+            "r reload latest",
+            "d discard draft",
+            "o overwrite (explicit)",
+            "Esc keep editing",
+        ] {
+            assert_once(&rendered, token);
+        }
+        assert_eq!(rendered.matches("keep editing").count(), 2, "{rendered}");
+        assert!(
+            rendered.lines().last().unwrap().contains("Ready"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("secret"), "{rendered}");
+        assert_eq!(current.revision, alias.revision + 1);
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }

@@ -7,7 +7,7 @@
 
 use crate::{
     i18n::{Key, Language},
-    input::TextInput,
+    input::{is_actionable, is_ctrl, TextInput},
     keybar::{self, Group, Hint},
     terminal::{self, TerminalSession},
     theme::Theme,
@@ -122,6 +122,9 @@ pub struct SetupApp {
     origin: SetupOrigin,
     /// Shared `runtime.language` read from the config and refreshed on reload.
     pub(crate) lang: Language,
+    /// Set by the standalone renderer when the terminal is below the shared
+    /// minimum size; only `q`/Ctrl+C are accepted until it grows.
+    too_small: bool,
 }
 
 impl SetupApp {
@@ -138,6 +141,9 @@ impl SetupApp {
     /// Routes a paste event into the focused path field. Newlines/tabs are
     /// collapsed to spaces; pasted text never acts as Enter or a shortcut.
     pub(crate) fn handle_paste(&mut self, text: &str) -> bool {
+        if self.too_small {
+            return false;
+        }
         let sanitized = crate::text::one_line(text);
         if let Mode::PathInput {
             executable,
@@ -187,6 +193,7 @@ impl SetupApp {
             dirty: true,
             origin,
             lang,
+            too_small: false,
         };
         app.start_detection(false);
         Ok(app)
@@ -1114,6 +1121,23 @@ impl SetupApp {
     }
 
     pub(crate) fn handle_key(&mut self, key: KeyEvent) {
+        // Release events (and any non-Press/Repeat kind) never act, matching
+        // the main TUI and shared text inputs.
+        if !is_actionable(&key) {
+            return;
+        }
+        if self.too_small {
+            // Same contract as the main TUI: when the frame is below the
+            // minimum only q / Ctrl+C are accepted, so invisible actions can
+            // never fire.
+            let plain_q = !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT)
+                && matches!(key.code, KeyCode::Char('q'));
+            if is_ctrl(&key, 'c') || plain_q {
+                self.quit = true;
+            }
+            return;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('c' | 'C'))
         {
@@ -1358,9 +1382,18 @@ impl SetupApp {
     }
 }
 
-fn render(frame: &mut Frame, app: &SetupApp) {
+fn render(frame: &mut Frame, app: &mut SetupApp) {
     let theme = Theme::detect();
-    render_in(frame, frame.area(), app, theme, false);
+    let area = frame.area();
+    app.too_small = area.width < crate::ui::MIN_WIDTH || area.height < crate::ui::MIN_FRAME_HEIGHT;
+    if app.too_small {
+        crate::ui::render_too_small_message(frame, area, theme, app.lang);
+        if theme.ascii {
+            crate::text::fold_ascii_buffer(frame.buffer_mut());
+        }
+        return;
+    }
+    render_in(frame, area, app, theme, false);
 }
 
 fn styled_block<'a>(theme: Theme, title: &str) -> Block<'a> {
@@ -1829,7 +1862,13 @@ fn event_loop(
                 Event::Paste(text) => {
                     app.handle_paste(&text);
                 }
-                Event::Resize(_, _) => app.dirty = true,
+                Event::Resize(columns, rows) => {
+                    // Re-evaluate the minimum-size gate immediately so a key
+                    // arriving before the next draw already follows it.
+                    app.too_small =
+                        columns < crate::ui::MIN_WIDTH || rows < crate::ui::MIN_FRAME_HEIGHT;
+                    app.dirty = true;
+                }
                 _ => {}
             }
         }
@@ -1905,6 +1944,7 @@ mod tests {
             dirty: false,
             origin: SetupOrigin::Doctor,
             lang: Language::En,
+            too_small: false,
         };
         assert_eq!(app.apply_kinds(), vec![ShellKind::Bash]);
     }
@@ -1976,6 +2016,7 @@ mod tests {
             dirty: false,
             origin: SetupOrigin::Doctor,
             lang: Language::En,
+            too_small: false,
         };
         app.apply_confirmed();
         let summary = app.summary.join("\n");
@@ -2107,6 +2148,7 @@ mod tests {
             dirty: false,
             origin: SetupOrigin::Doctor,
             lang: Language::En,
+            too_small: false,
         };
         app.confirm_ready_row();
         let preview_kinds = match &app.mode {
@@ -2175,6 +2217,7 @@ mod tests {
             dirty: false,
             origin: SetupOrigin::Doctor,
             lang: Language::En,
+            too_small: false,
         };
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         match app.mode {
@@ -2233,6 +2276,7 @@ mod tests {
             dirty: false,
             origin: SetupOrigin::Doctor,
             lang: Language::En,
+            too_small: false,
         };
         app.confirm_ready_row();
         assert!(matches!(app.mode, Mode::List));
@@ -3486,6 +3530,119 @@ mod tests {
             app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
             assert!(app.dirty, "{code:?} must mark dirty in standalone mode");
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn standalone_filters_key_kinds_and_shows_the_shared_too_small_guard() {
+        let root = ui_root("standalone-guard");
+        let mut app = bash_app(&root, SetupOrigin::Settings);
+        app.inject_rows_for_test(vec![
+            row(ShellKind::Bash, Some(root.join("bash"))),
+            row(ShellKind::Zsh, Some(root.join("zsh"))),
+        ]);
+        app.selected = 0;
+
+        // Release events never move the list or mark it dirty; Repeat acts
+        // like Press, matching the main TUI and shared text inputs.
+        let mut release = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        release.kind = crossterm::event::KeyEventKind::Release;
+        app.dirty = false;
+        app.handle_key(release);
+        assert_eq!(app.selected, 0, "Release must not move the list");
+        assert!(!app.dirty);
+        let mut repeat = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        repeat.kind = crossterm::event::KeyEventKind::Repeat;
+        app.handle_key(repeat);
+        assert_eq!(app.selected, 1, "Repeat acts like Press");
+
+        // Path input ignores Release characters and accepts Repeat ones.
+        app.set_path_input_for_test(ShellKind::Bash);
+        let mut release_char = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        release_char.kind = crossterm::event::KeyEventKind::Release;
+        app.handle_key(release_char);
+        let mut repeat_char = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE);
+        repeat_char.kind = crossterm::event::KeyEventKind::Repeat;
+        app.handle_key(repeat_char);
+        assert_eq!(
+            app.path_input_values_for_test().unwrap().0,
+            "b",
+            "only Press/Repeat edit the path field"
+        );
+
+        let render_frame = |app: &mut SetupApp, width: u16, height: u16| -> String {
+            let backend = ratatui::backend::TestBackend::new(width, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|frame| render(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut output = String::new();
+            for y in 0..height {
+                let mut continuation = 0usize;
+                for x in 0..width {
+                    if continuation > 0 {
+                        continuation -= 1;
+                        continue;
+                    }
+                    let symbol = buffer[(x, y)].symbol();
+                    output.push_str(symbol);
+                    if symbol.chars().count() == 1 && crate::text::display_width(symbol) == 2 {
+                        continuation = 1;
+                    }
+                }
+                output.push('\n');
+            }
+            output
+        };
+
+        // Below 80x24 the standalone screen shows the same guard copy as the
+        // main TUI and accepts only q / Ctrl+C.
+        let small = render_frame(&mut app, 40, 15);
+        assert!(app.too_small, "{small}");
+        assert!(small.contains("Terminal too small"), "{small}");
+        assert!(small.contains("40x15"), "{small}");
+        assert!(small.contains("80x24"), "{small}");
+        assert!(!small.contains("Keys"), "{small}");
+        assert!(!small.contains("Status"), "{small}");
+        app.quit = false;
+        app.set_path_input_for_test(ShellKind::Bash);
+        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert_eq!(
+            app.path_input_values_for_test().unwrap().0,
+            "",
+            "too-small ignores text keys"
+        );
+        assert!(!app.handle_paste("pasted"));
+        assert_eq!(app.path_input_values_for_test().unwrap().0, "");
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert!(app.quit, "q still exits while too small");
+
+        // Growing back restores the standalone Keys/Status panels and input.
+        app.quit = false;
+        app.mode = Mode::List;
+        let normal = render_frame(&mut app, 80, 24);
+        assert!(!app.too_small, "{normal}");
+        assert!(normal.contains("Keys"), "{normal}");
+        assert!(normal.contains("Status"), "{normal}");
+        app.selected = 0;
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.selected, 1, "normal size handles keys again");
+
+        // Ctrl+C also quits while too small.
+        let _ = render_frame(&mut app, 40, 15);
+        assert!(app.too_small);
+        app.quit = false;
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.quit);
+
+        // Localized guard copy reuses the shared zh too-small strings.
+        app.quit = false;
+        app.lang = Language::Zh;
+        let zh_small = render_frame(&mut app, 40, 15);
+        assert!(zh_small.contains("终端窗口过小"), "{zh_small}");
+        assert!(zh_small.contains("40x15"), "{zh_small}");
+        assert!(zh_small.contains("80x24"), "{zh_small}");
+
         let _ = std::fs::remove_dir_all(root);
     }
 }
