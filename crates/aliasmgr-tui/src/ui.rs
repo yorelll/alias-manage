@@ -3220,17 +3220,22 @@ fn footer_groups_inner(app: &App) -> Vec<Group> {
                 ],
             ),
         ],
-        Screen::Import(state) if state.busy => vec![key_group(
-            100,
-            vec![note(
+        Screen::Import(state) if state.busy => {
+            let mut hints = vec![note(
                 language,
                 if state.phase == ImportPhase::Confirming {
                     Key::FooterImportConfirmBusyNote
                 } else {
                     Key::FooterImportBusyNote
                 },
-            )],
-        )],
+            )];
+            if state.phase == ImportPhase::Preview {
+                // Only the read-only preview can be abandoned with Esc; a
+                // confirming import writes and must finish.
+                hints.push(hint(language, "Esc", Key::KeyAbandonPreview));
+            }
+            vec![key_group(100, hints)]
+        }
         Screen::Import(state) => match state.phase {
             ImportPhase::Input => vec![key_group(
                 100,
@@ -4161,6 +4166,7 @@ mod tests {
         });
         let rendered = render_string(&mut app, 100, 30);
         assert!(rendered.contains("preview in progress"), "{rendered}");
+        assert!(rendered.contains("Esc abandon preview"), "{rendered}");
         assert!(!rendered.contains("y import"), "{rendered}");
         assert!(!rendered.contains("c conflict strategy"), "{rendered}");
 
@@ -4205,6 +4211,10 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("import in progress"), "{rendered}");
+        assert!(
+            !rendered.contains("abandon preview"),
+            "confirming import must not advertise Esc abandon: {rendered}"
+        );
         assert!(
             !rendered.contains("Refreshing the read-only preview"),
             "{rendered}"

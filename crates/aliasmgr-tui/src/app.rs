@@ -411,9 +411,10 @@ pub struct App {
     /// Screen replaced by the shell setup panel (editor or settings), restored
     /// when the panel closes so drafts are never discarded.
     suspended: Option<Box<Screen>>,
-    /// Screen suspended while Help is open (`?`), restored on Esc with its
-    /// draft, scroll offset and sub-state intact.
-    help_return: Option<Box<Screen>>,
+    /// Screens suspended by nested Help layers (`?`), restored in LIFO order
+    /// on Esc with their drafts, scroll offsets and sub-state intact. A stack
+    /// (not a single slot) keeps Help -> F6 SyncReport -> Help chains safe.
+    help_returns: Vec<Screen>,
     /// Set when Esc abandons a read-only background job (Import preview /
     /// Doctor); its late result must clear state without popping a result or
     /// touching the current screen.
@@ -585,7 +586,7 @@ impl App {
             pending_shell_notices: Vec::new(),
             shell_notices_ignored: Vec::new(),
             suspended: None,
-            help_return: None,
+            help_returns: Vec::new(),
             abandoned_read_only: false,
         };
         app.recompute_visible();
@@ -1140,7 +1141,10 @@ impl App {
         if let Some(screen) = &mut self.suspended {
             Self::apply_language_to_screen(screen, language);
         }
-        if let Some(screen) = &mut self.help_return {
+        if let Some(screen) = &mut self.sync_report_return {
+            Self::apply_language_to_screen(screen, language);
+        }
+        for screen in &mut self.help_returns {
             Self::apply_language_to_screen(screen, language);
         }
         Self::apply_language_to_screen(&mut self.screen, language);
@@ -1153,6 +1157,10 @@ impl App {
             Screen::Import(state) => state.lang = language,
             Screen::Export(state) => state.lang = language,
             Screen::ShellSetup(state) => state.set_language(language),
+            Screen::Help(state) => {
+                state.title = tr!(language, Key::HelpTitle).to_string();
+                state.lines = help_lines_in(language);
+            }
             _ => {}
         }
     }
@@ -1315,24 +1323,29 @@ impl App {
         }
     }
 
-    /// True when `?` belongs to the current context instead of opening Help:
-    /// active text inputs (filter, editor fields/sub-inputs, settings text
-    /// fields, import/export path input, shell path input) and modals. On
-    /// every other screen `?` opens Help and Esc returns to it unchanged.
-    fn help_shortcut_blocked(&self) -> bool {
-        if self.filter.active || self.modal.is_some() {
+    /// True while a text field owns printable keys on the active screen.
+    /// Frozen/busy input phases are excluded because they no longer accept
+    /// text, so global shortcuts such as the busy-job quit ladder still work.
+    fn text_input_active(&self) -> bool {
+        if self.filter.active {
             return true;
         }
         match &self.screen {
-            // The editor's fields and list sub-inputs own every key; `?` is
-            // never taken from it.
-            Screen::Editor(_) => true,
+            Screen::Editor(editor) => editor.field.is_text() || editor.list_input.is_some(),
             Screen::Settings(state) => state.field.is_text(),
             Screen::Import(state) => state.phase == ImportPhase::Input && !state.busy,
             Screen::Export(state) => state.phase == ExportPhase::Input && !state.busy,
             Screen::ShellSetup(state) => state.accepts_text_input(),
             _ => false,
         }
+    }
+
+    /// True when `?` belongs to the current context instead of opening Help:
+    /// active text inputs, modals, and the editor screen (whose fields and
+    /// list sub-inputs own their keys). On every other screen `?` opens Help
+    /// and Esc returns to it unchanged.
+    fn help_shortcut_blocked(&self) -> bool {
+        self.modal.is_some() || matches!(self.screen, Screen::Editor(_)) || self.text_input_active()
     }
 
     fn open_status_messages(&mut self) {
@@ -1411,6 +1424,20 @@ impl App {
                 self.sync_report_return = Some(Box::new(previous));
                 self.dirty = true;
             }
+            return;
+        }
+        // A running job must stay exit-safe even on screens that otherwise
+        // consume `q` (Import busy, Export busy, ...). Outside text inputs a
+        // bare `q` goes through the shared quit ladder: unsaved drafts first,
+        // then read-only result discard vs write-job wait confirmation.
+        if self.jobs.is_busy()
+            && self.modal.is_none()
+            && !self.text_input_active()
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('q'))
+        {
+            self.request_quit();
             return;
         }
         // `!` and `m` open the full status/history view outside text fields;
@@ -1585,7 +1612,7 @@ impl App {
             }
         }
         dirty(&self.screen)
-            || self.help_return.as_deref().is_some_and(dirty)
+            || self.help_returns.iter().any(dirty)
             || self.sync_report_return.as_deref().is_some_and(dirty)
             || self.suspended.as_deref().is_some_and(dirty)
     }
@@ -2176,16 +2203,12 @@ impl App {
             scroll: 0,
         });
         let previous = std::mem::replace(&mut self.screen, help);
-        self.help_return = Some(Box::new(previous));
+        self.help_returns.push(previous);
         self.dirty = true;
     }
 
     fn close_help(&mut self) {
-        self.screen = self
-            .help_return
-            .take()
-            .map(|screen| *screen)
-            .unwrap_or(Screen::Browse);
+        self.screen = self.help_returns.pop().unwrap_or(Screen::Browse);
         self.dirty = true;
     }
 
@@ -3873,14 +3896,60 @@ impl App {
     /// on top, so a background job never yanks the user out of Help.
     fn apply_job_outcome(&mut self, outcome: data::JobOutcome) {
         if matches!(self.screen, Screen::Help(_)) {
-            if let Some(underlying) = self.help_return.take() {
-                let help = std::mem::replace(&mut self.screen, *underlying);
+            if let Some(underlying) = self.help_returns.pop() {
+                let help = std::mem::replace(&mut self.screen, underlying);
                 self.apply_job_outcome_inner(outcome);
-                self.help_return = Some(Box::new(std::mem::replace(&mut self.screen, help)));
+                self.help_returns
+                    .push(std::mem::replace(&mut self.screen, help));
                 return;
             }
         }
         self.apply_job_outcome_inner(outcome);
+    }
+
+    /// Visits the active screen and every screen suspended behind Help,
+    /// SyncReport or the shell-setup panel.
+    fn for_each_screen_mut(&mut self, mut visit: impl FnMut(&mut Screen)) {
+        visit(&mut self.screen);
+        if let Some(screen) = self.sync_report_return.as_deref_mut() {
+            visit(screen);
+        }
+        if let Some(screen) = self.suspended.as_deref_mut() {
+            visit(screen);
+        }
+        for screen in &mut self.help_returns {
+            visit(screen);
+        }
+    }
+
+    /// Clears in-flight state and records the failure on every Doctor/Import/
+    /// Export/Uninstall screen (active or suspended). The active screen and
+    /// status are handled by the caller.
+    fn apply_worker_failure(&mut self, kind: &JobKind, message: &str) {
+        let language = self.lang;
+        let message = message.to_string();
+        let doctor = matches!(kind, JobKind::Doctor);
+        let import = matches!(
+            kind,
+            JobKind::ImportPreview { .. } | JobKind::ImportConfirm { .. }
+        );
+        let export = matches!(kind, JobKind::Export { .. });
+        let uninstall = matches!(kind, JobKind::Uninstall { .. });
+        self.for_each_screen_mut(|screen| match screen {
+            Screen::Doctor(state) if doctor => {
+                state.busy = false;
+                state.error = Some(message.clone());
+            }
+            Screen::Import(state) if import => state.on_error(message.clone()),
+            Screen::Export(state) if export => {
+                state.busy = false;
+                state.error = Some(message.clone());
+            }
+            Screen::Uninstall(state) if uninstall => {
+                state.on_job_error(tr!(language, Key::UninstallJobFailed, &message).to_string());
+            }
+            _ => {}
+        });
     }
 
     fn apply_job_outcome_inner(&mut self, outcome: data::JobOutcome) {
@@ -3895,6 +3964,7 @@ impl App {
         {
             return;
         }
+        let job_kind = outcome.kind.clone();
         let retried = matches!(&outcome.kind, JobKind::SyncRetry(_));
         let auto_reason = match &outcome.kind {
             JobKind::AutoSync { reason, .. } | JobKind::AutoSyncAll { reason } => {
@@ -4117,14 +4187,27 @@ impl App {
             JobResult::Doctor(result) => {
                 let on_origin = matches!(self.screen, Screen::Doctor(_));
                 if !on_origin {
-                    // The user moved away (F6/stashed report). Clear the
-                    // suspended screen's busy flag without popping a result
-                    // over the active screen.
-                    if let Some(Screen::Doctor(state)) = self.sync_report_return.as_deref_mut() {
-                        state.busy = false;
-                    } else if let Some(Screen::Doctor(state)) = self.help_return.as_deref_mut() {
-                        state.busy = false;
-                    }
+                    // The user moved away (F6/stashed report/Help layers).
+                    // Write the outcome into every suspended Doctor screen so
+                    // returning shows findings/errors, without touching the
+                    // active screen or status bar.
+                    self.for_each_screen_mut(|screen| {
+                        if let Screen::Doctor(state) = screen {
+                            match &result {
+                                Ok(findings) => {
+                                    state.findings = findings.clone();
+                                    state.selected = 0;
+                                    state.scroll = 0;
+                                    state.busy = false;
+                                    state.error = None;
+                                }
+                                Err(error) => {
+                                    state.busy = false;
+                                    state.error = Some(error.clone());
+                                }
+                            }
+                        }
+                    });
                     return;
                 }
                 match result {
@@ -4169,19 +4252,16 @@ impl App {
                 };
                 let on_origin = matches!(self.screen, Screen::Import(_));
                 if !on_origin {
-                    // Clear the suspended Import screen's busy state without
-                    // switching or overwriting the active screen/status.
-                    if let Some(Screen::Import(state)) = self.sync_report_return.as_deref_mut() {
-                        match result {
-                            Ok(report) => state.on_preview(report),
-                            Err(error) => state.on_error(error),
+                    // Update every suspended Import screen without switching
+                    // or overwriting the active screen/status.
+                    self.for_each_screen_mut(|screen| {
+                        if let Screen::Import(state) = screen {
+                            match &result {
+                                Ok(report) => state.on_preview(report.clone()),
+                                Err(error) => state.on_error(error.clone()),
+                            }
                         }
-                    } else if let Some(Screen::Import(state)) = self.help_return.as_deref_mut() {
-                        match result {
-                            Ok(report) => state.on_preview(report),
-                            Err(error) => state.on_error(error),
-                        }
-                    }
+                    });
                     return;
                 }
                 match result {
@@ -4506,15 +4586,7 @@ impl App {
                         editor.saving = false;
                     }
                 }
-                if let Screen::Doctor(state) = &mut self.screen {
-                    state.busy = false;
-                    state.error = Some(message.clone());
-                }
-                if let Screen::Uninstall(state) = &mut self.screen {
-                    state.on_job_error(
-                        tr!(self.lang, Key::UninstallJobFailed, &message).to_string(),
-                    );
-                }
+                self.apply_worker_failure(&job_kind, &message);
                 self.reattach_database_after_uninstall();
                 self.set_status(
                     StatusKind::Error,
@@ -10677,7 +10749,7 @@ mod tests {
             Screen::ShellSetup(state) => assert_eq!(labels_before(state), before),
             other => panic!("Esc must return to ShellSetup: {other:?}"),
         }
-        assert!(app.help_return.is_none());
+        assert!(app.help_returns.is_empty());
 
         drop(app);
         let _ = std::fs::remove_dir_all(root);
@@ -11175,6 +11247,557 @@ mod tests {
             app.sync_report_return.as_deref(),
             Some(Screen::Doctor(state)) if !state.busy
         ));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn nested_help_chain_restores_dirty_settings_and_protects_quit() {
+        let stash_report = || SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        };
+
+        // Dirty Settings -> Help1 -> F6 SyncReport -> Help2 -> Esc x3 -> Settings.
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('S')));
+        let draft = {
+            let Screen::Settings(state) = &mut app.screen else {
+                panic!("settings");
+            };
+            state.draft.allow_relative_paths = !state.draft.allow_relative_paths;
+            state.set_field(SettingsField::DefaultShell);
+            state.draft.clone()
+        };
+        app.stashed_sync_report = Some(stash_report());
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        assert_eq!(app.help_returns.len(), 1);
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert!(matches!(
+            app.sync_report_return.as_deref(),
+            Some(Screen::Help(_))
+        ));
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        assert_eq!(app.help_returns.len(), 2);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Settings(state) => {
+                assert_eq!(state.draft, draft);
+                assert_eq!(state.field, SettingsField::DefaultShell);
+            }
+            other => panic!("Esc x3 must restore dirty Settings, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Same chain: Ctrl+C on Help2 sees the dirty Settings behind both
+        // Help layers and the stashed report.
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('S')));
+        if let Screen::Settings(state) = &mut app.screen {
+            state.draft.allow_relative_paths = !state.draft.allow_relative_paths;
+            state.set_field(SettingsField::DefaultShell);
+        }
+        app.stashed_sync_report = Some(stash_report());
+        app.handle_key(key(KeyCode::Char('?')));
+        app.handle_key(key(KeyCode::F(6)));
+        app.handle_key(key(KeyCode::Char('?')));
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(app.modal, Some(Modal::ConfirmQuit)),
+            "nested Help chain must still protect the unsaved Settings draft"
+        );
+        assert!(!app.should_quit);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn language_switch_updates_help_and_report_layers_across_the_chain() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('S')));
+        if let Screen::Settings(state) = &mut app.screen {
+            state.set_field(SettingsField::DefaultShell);
+        }
+        app.stashed_sync_report = Some(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.handle_key(key(KeyCode::Char('?')));
+        app.handle_key(key(KeyCode::F(6)));
+        app.handle_key(key(KeyCode::Char('?')));
+        app.apply_language(Language::Zh);
+        assert_eq!(app.lang, Language::Zh);
+        match &app.screen {
+            Screen::Help(state) => {
+                assert_eq!(state.title, tr!(Language::Zh, Key::HelpTitle));
+                assert!(state.lines.iter().any(|line| line.contains("浏览")));
+            }
+            other => panic!("current Help2 expected, got {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Help(state) => {
+                assert_eq!(state.title, tr!(Language::Zh, Key::HelpTitle));
+                assert!(state.lines.iter().any(|line| line.contains("浏览")));
+            }
+            other => panic!("suspended Help1 must follow the language switch: {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Settings(state) => {
+                assert_eq!(state.lang, Language::Zh);
+                assert_eq!(state.field, SettingsField::DefaultShell);
+            }
+            other => panic!("suspended Settings must follow the language switch: {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn suspended_doctor(app: &mut App) {
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.sync_report_return = Some(Box::new(Screen::Doctor(DoctorState {
+            findings: Vec::new(),
+            selected: 1,
+            scroll: 3,
+            busy: true,
+            error: Some("stale".into()),
+        })));
+    }
+
+    fn suspended_import(app: &mut App, phase: ImportPhase) {
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.sync_report_return = Some(Box::new(Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(PathBuf::from("in.json")),
+            strategy: aliasmgr_core::transfer::ConflictStrategy::Ask,
+            phase,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        })));
+    }
+
+    #[test]
+    fn suspended_doctor_and_import_results_update_hidden_screens_without_switching() {
+        let finding = || DoctorFinding {
+            shell: Some(ShellKind::Bash),
+            severity: "warning",
+            code: "sync_failed",
+            message: "late finding".into(),
+            action: None,
+            detail: None,
+        };
+
+        // Suspended Doctor: Ok writes findings, Err writes the error; neither
+        // switches the active report or overwrites its status.
+        let (root, mut app) = app_with_two();
+        suspended_doctor(&mut app);
+        let status_before = app.status.text.clone();
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Doctor,
+            result: JobResult::Doctor(Ok(vec![finding()])),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert_eq!(app.status.text, status_before);
+        match app.sync_report_return.as_deref() {
+            Some(Screen::Doctor(state)) => {
+                assert_eq!(state.findings.len(), 1);
+                assert_eq!(state.selected, 0);
+                assert_eq!(state.scroll, 0);
+                assert!(!state.busy);
+                assert!(state.error.is_none());
+            }
+            other => panic!("suspended Doctor expected, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (root, mut app) = app_with_two();
+        suspended_doctor(&mut app);
+        let status_before = app.status.text.clone();
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Doctor,
+            result: JobResult::Doctor(Err("scan exploded".into())),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert_eq!(app.status.text, status_before);
+        match app.sync_report_return.as_deref() {
+            Some(Screen::Doctor(state)) => {
+                assert!(!state.busy);
+                assert_eq!(state.error.as_deref(), Some("scan exploded"));
+                assert!(state.findings.is_empty());
+            }
+            other => panic!("suspended Doctor expected, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Suspended Import preview: Ok/Err both update its phase/state only.
+        let path = PathBuf::from("in.json");
+        let strategy = aliasmgr_core::transfer::ConflictStrategy::Ask;
+        let (root, mut app) = app_with_two();
+        suspended_import(&mut app, ImportPhase::Preview);
+        let status_before = app.status.text.clone();
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportPreview {
+                path: path.clone(),
+                strategy,
+            },
+            result: JobResult::ImportPreview(Ok(crate::data::ImportReportSummary {
+                imported: vec!["late".into()],
+                skipped: vec![],
+                unsupported: vec![],
+                warnings: vec![],
+                strategy,
+                path: path.clone(),
+                format: "JSON",
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert_eq!(app.status.text, status_before);
+        match app.sync_report_return.as_deref() {
+            Some(Screen::Import(state)) => {
+                assert_eq!(state.phase, ImportPhase::Preview);
+                assert!(!state.busy);
+                assert_eq!(
+                    state.report.as_ref().map(|report| report.imported.clone()),
+                    Some(vec!["late".to_string()])
+                );
+            }
+            other => panic!("suspended Import expected, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (root, mut app) = app_with_two();
+        suspended_import(&mut app, ImportPhase::Preview);
+        let status_before = app.status.text.clone();
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportPreview {
+                path: path.clone(),
+                strategy,
+            },
+            result: JobResult::ImportPreview(Err("preview exploded".into())),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        assert_eq!(app.status.text, status_before);
+        match app.sync_report_return.as_deref() {
+            Some(Screen::Import(state)) => {
+                assert_eq!(state.phase, ImportPhase::Input);
+                assert!(!state.busy);
+                assert_eq!(state.error.as_deref(), Some("preview exploded"));
+                assert!(state.report.is_none());
+            }
+            other => panic!("suspended Import expected, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn worker_failure_clears_busy_on_current_and_suspended_screens() {
+        let path = PathBuf::from("in.json");
+        let strategy = aliasmgr_core::transfer::ConflictStrategy::Ask;
+
+        // Active Doctor.
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::Doctor(DoctorState {
+            findings: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            busy: true,
+            error: None,
+        });
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Doctor,
+            result: JobResult::WorkerFailed("doctor panicked".into()),
+        });
+        app.poll_jobs();
+        match &app.screen {
+            Screen::Doctor(state) => {
+                assert!(!state.busy);
+                assert_eq!(state.error.as_deref(), Some("doctor panicked"));
+            }
+            other => panic!("Doctor expected, got {other:?}"),
+        }
+        assert!(app.status.text.contains("doctor panicked"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Suspended Doctor behind a sync report.
+        let (root, mut app) = app_with_two();
+        suspended_doctor(&mut app);
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Doctor,
+            result: JobResult::WorkerFailed("hidden doctor panicked".into()),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        match app.sync_report_return.as_deref() {
+            Some(Screen::Doctor(state)) => {
+                assert!(!state.busy);
+                assert_eq!(state.error.as_deref(), Some("hidden doctor panicked"));
+            }
+            other => panic!("suspended Doctor expected, got {other:?}"),
+        }
+        assert!(app.status.text.contains("hidden doctor panicked"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Active Import preview worker failure.
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(path.clone()),
+            strategy,
+            phase: ImportPhase::Preview,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportPreview {
+                path: path.clone(),
+                strategy,
+            },
+            result: JobResult::WorkerFailed("preview worker panicked".into()),
+        });
+        app.poll_jobs();
+        match &app.screen {
+            Screen::Import(state) => {
+                assert_eq!(state.phase, ImportPhase::Input);
+                assert!(!state.busy);
+                assert_eq!(state.error.as_deref(), Some("preview worker panicked"));
+                assert!(state.report.is_none());
+            }
+            other => panic!("Import expected, got {other:?}"),
+        }
+        assert!(app.status.text.contains("preview worker panicked"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Suspended Import confirm worker failure.
+        let (root, mut app) = app_with_two();
+        suspended_import(&mut app, ImportPhase::Confirming);
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportConfirm {
+                path: path.clone(),
+                strategy,
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            },
+            result: JobResult::WorkerFailed("import worker panicked".into()),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        match app.sync_report_return.as_deref() {
+            Some(Screen::Import(state)) => {
+                assert_eq!(state.phase, ImportPhase::Input);
+                assert!(!state.busy);
+                assert_eq!(state.error.as_deref(), Some("import worker panicked"));
+            }
+            other => panic!("suspended Import expected, got {other:?}"),
+        }
+        assert!(app.status.text.contains("import worker panicked"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bare_q_during_busy_jobs_reaches_the_quit_ladder_outside_text_inputs() {
+        let path = PathBuf::from("in.json");
+        let strategy = aliasmgr_core::transfer::ConflictStrategy::Ask;
+
+        // Import confirming (write job): q asks instead of being swallowed.
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(path.clone()),
+            strategy,
+            phase: ImportPhase::Confirming,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.mark_running_for_test(JobKind::ImportConfirm {
+            path: path.clone(),
+            strategy,
+            overwrite_existing: Default::default(),
+            file_fingerprint: Default::default(),
+        });
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(
+            matches!(
+                app.modal,
+                Some(Modal::ConfirmQuitBusy {
+                    read_only: false,
+                    ..
+                })
+            ),
+            "Import confirming q must open the write-job quit dialog: {:?}",
+            app.modal
+        );
+        assert!(matches!(app.screen, Screen::Import(_)));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+
+        // Export busy (write job).
+        app.screen = Screen::Export(ExportState {
+            path_input: TextInput::new("out.json"),
+            path: Some(PathBuf::from("out.json")),
+            phase: ExportPhase::Input,
+            summary: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.mark_running_for_test(JobKind::Export {
+            path: PathBuf::from("out.json"),
+            overwrite: false,
+        });
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmQuitBusy {
+                read_only: false,
+                ..
+            })
+        ));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+
+        // Import preview (read-only job): q offers discarding the result.
+        app.screen = Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(path.clone()),
+            strategy,
+            phase: ImportPhase::Preview,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.mark_running_for_test(JobKind::ImportPreview {
+            path: path.clone(),
+            strategy,
+        });
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmQuitBusy {
+                read_only: true,
+                ..
+            })
+        ));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.should_quit);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // While a job runs, text inputs still receive q as a character.
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(app.filter.active);
+        assert_eq!(app.filter.input.value(), "q");
+        assert!(app.modal.is_none());
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.filter.active);
+        app.handle_key(key(KeyCode::Char('e')));
+        app.handle_key(key(KeyCode::Char('q')));
+        match &app.screen {
+            Screen::Editor(editor) => assert!(editor.input.value().ends_with('q')),
+            other => panic!("editor text field must keep q: {other:?}"),
+        }
+        assert!(app.modal.is_none());
+        assert!(!app.should_quit);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.screen = Screen::Export(ExportState {
+            path_input: TextInput::new("out.json"),
+            path: None,
+            phase: ExportPhase::Input,
+            summary: None,
+            error: None,
+            busy: false,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.handle_key(key(KeyCode::Char('q')));
+        match &app.screen {
+            Screen::Export(state) => assert!(state.path_input.value().ends_with('q')),
+            other => panic!("export path input must keep q: {other:?}"),
+        }
+        assert!(app.modal.is_none());
+        assert!(!app.should_quit);
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
