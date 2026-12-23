@@ -361,6 +361,8 @@ const ZH_FORMAT_HELP: &str =
     "list 和 find 的输出格式。可选值: table（人类可读表格）、json（机器可读 JSON）。默认: table。";
 const ZH_DOCTOR_FORMAT_HELP: &str =
     "输出格式。可选值: table（文本报告）、json（机器可读 JSON）；传入后禁用交互界面。";
+const ZH_COMMAND_FORMAT_HELP: &str =
+    "此命令的输出格式（覆盖全局 --format）。可选值: table（人类可读表格）、json（机器可读 JSON）。默认: table。";
 const ZH_RESTRICT_HELP: &str = "按目录限制执行。可选值: whitelist（仅允许在列出的目录内执行）、blacklist（拒绝在列出的目录内执行）。需要 --restrict-path。";
 const ZH_UPDATE_RESTRICT_HELP: &str = "更改限制模式。可选值: whitelist（仅允许在列出的目录内执行）、blacklist（拒绝在列出的目录内执行）。除非同时传入 --restrict-path，否则保留现有路径。";
 const ZH_TARGET_TYPE_HELP: &str = "目标类型元数据。可选值: native_executable（直接运行可执行文件，默认）、python_script（分类为 Python；仍直接运行可执行文件）、powershell_script（分类为 PowerShell；仍直接运行可执行文件）、batch（运行 .bat/.cmd 目标，并增加元字符检查）、shell_script（分类为 Shell 脚本；仍直接运行可执行文件）、java_jar（分类为 Java JAR；仍直接运行可执行文件）、cmdlet（分类为 PowerShell cmdlet；仍直接运行可执行文件）、change_directory（切换调用目录而不是运行工具）。";
@@ -492,6 +494,7 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
             "仅包含带有此标签的别名；重复传入以 AND 过滤。",
             Some("标签"),
         ),
+        ("aliasmgr find", "format") => (ZH_COMMAND_FORMAT_HELP, Some("格式")),
 
         ("aliasmgr list", "sort") => (
             "按 name、updated_at、created_at、target_type 或 enabled 排序（默认: name）。",
@@ -503,6 +506,7 @@ fn zh_arg(path: &str, id: &str) -> Option<(&'static str, Option<&'static str>)> 
             "仅包含带有此标签的别名；重复传入以 AND 过滤。",
             Some("标签"),
         ),
+        ("aliasmgr list", "format") => (ZH_COMMAND_FORMAT_HELP, Some("格式")),
 
         ("aliasmgr enable", "name") => ("要启用的别名名称。", Some("名称")),
         ("aliasmgr enable", "no_sync") => (

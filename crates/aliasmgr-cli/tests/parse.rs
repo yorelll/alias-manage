@@ -1,4 +1,4 @@
-use aliasmgr_cli::cli::{Cli, Command, RestrictionModeArg, ShellCommand};
+use aliasmgr_cli::cli::{Cli, Command, OutputFormat, RestrictionModeArg, ShellCommand};
 use clap::Parser;
 
 #[test]
@@ -323,12 +323,14 @@ fn parses_complete_search_and_list_query_options() {
             field,
             limit,
             tags,
+            format,
         } => {
             assert_eq!(query, "build");
             assert!(fuzzy);
             assert_eq!(field.as_deref(), Some("description"));
             assert_eq!(limit, Some(7));
             assert_eq!(tags, vec!["work", "python"]);
+            assert!(format.is_none());
         }
         _ => panic!("expected find"),
     }
@@ -355,12 +357,215 @@ fn parses_complete_search_and_list_query_options() {
             desc,
             limit,
             tags,
+            format,
         } => {
             assert_eq!(sort.as_deref(), Some("updated_at"));
             assert!(desc);
             assert_eq!(limit, Some(0));
             assert_eq!(tags, vec!["work", "python"]);
+            assert!(format.is_none());
+            assert!(matches!(cli.format, OutputFormat::Json));
         }
         _ => panic!("expected list"),
     }
+}
+
+#[test]
+fn format_is_accepted_before_and_after_list_and_find() {
+    // Legacy global placement still parses.
+    let cli = Cli::try_parse_from(["aliasmgr", "--format", "json", "list"]).unwrap();
+    assert!(matches!(cli.format, OutputFormat::Json));
+    assert!(matches!(cli.command, Command::List { format: None, .. }));
+
+    let cli =
+        Cli::try_parse_from(["aliasmgr", "--format", "json", "find", "gs", "--fuzzy"]).unwrap();
+    assert!(matches!(cli.format, OutputFormat::Json));
+    assert!(matches!(cli.command, Command::Find { format: None, .. }));
+
+    // Subcommand placement used by the built-in help examples now parses.
+    let cli = Cli::try_parse_from(["aliasmgr", "list", "--format", "json"]).unwrap();
+    assert!(matches!(cli.format, OutputFormat::Table));
+    assert!(matches!(
+        cli.command,
+        Command::List {
+            format: Some(OutputFormat::Json),
+            ..
+        }
+    ));
+
+    let cli =
+        Cli::try_parse_from(["aliasmgr", "find", "gs", "--fuzzy", "--format", "json"]).unwrap();
+    assert!(matches!(cli.format, OutputFormat::Table));
+    assert!(matches!(
+        cli.command,
+        Command::Find {
+            format: Some(OutputFormat::Json),
+            ..
+        }
+    ));
+
+    // Trailing --format combines with every other list/find option.
+    let cli = Cli::try_parse_from([
+        "aliasmgr",
+        "list",
+        "--sort",
+        "updated_at",
+        "--desc",
+        "--limit",
+        "20",
+        "--tag",
+        "git",
+        "--format",
+        "json",
+    ])
+    .unwrap();
+    match cli.command {
+        Command::List {
+            sort,
+            desc,
+            limit,
+            tags,
+            format,
+        } => {
+            assert_eq!(sort.as_deref(), Some("updated_at"));
+            assert!(desc);
+            assert_eq!(limit, Some(20));
+            assert_eq!(tags, vec!["git"]);
+            assert!(matches!(format, Some(OutputFormat::Json)));
+        }
+        _ => panic!("expected list"),
+    }
+
+    let cli = Cli::try_parse_from([
+        "aliasmgr",
+        "find",
+        "build",
+        "--fuzzy",
+        "--field",
+        "description",
+        "--limit",
+        "10",
+        "--tag",
+        "work",
+        "--tag",
+        "python",
+        "--format",
+        "json",
+    ])
+    .unwrap();
+    match cli.command {
+        Command::Find {
+            query,
+            fuzzy,
+            field,
+            limit,
+            tags,
+            format,
+        } => {
+            assert_eq!(query, "build");
+            assert!(fuzzy);
+            assert_eq!(field.as_deref(), Some("description"));
+            assert_eq!(limit, Some(10));
+            assert_eq!(tags, vec!["work", "python"]);
+            assert!(matches!(format, Some(OutputFormat::Json)));
+        }
+        _ => panic!("expected find"),
+    }
+
+    // --format also works before other subcommand options.
+    let cli =
+        Cli::try_parse_from(["aliasmgr", "list", "--format", "json", "--tag", "git"]).unwrap();
+    match cli.command {
+        Command::List { tags, format, .. } => {
+            assert_eq!(tags, vec!["git"]);
+            assert!(matches!(format, Some(OutputFormat::Json)));
+        }
+        _ => panic!("expected list"),
+    }
+}
+
+#[test]
+fn subcommand_format_overrides_global_format() {
+    let cli =
+        Cli::try_parse_from(["aliasmgr", "--format", "json", "list", "--format", "table"]).unwrap();
+    assert!(matches!(cli.format, OutputFormat::Json));
+    assert!(matches!(
+        cli.command,
+        Command::List {
+            format: Some(OutputFormat::Table),
+            ..
+        }
+    ));
+
+    let cli = Cli::try_parse_from([
+        "aliasmgr", "--format", "table", "find", "gs", "--format", "json",
+    ])
+    .unwrap();
+    assert!(matches!(cli.format, OutputFormat::Table));
+    assert!(matches!(
+        cli.command,
+        Command::Find {
+            format: Some(OutputFormat::Json),
+            ..
+        }
+    ));
+
+    // Repeating --format on the same subcommand remains a usage error.
+    assert!(
+        Cli::try_parse_from(["aliasmgr", "list", "--format", "json", "--format", "table"]).is_err()
+    );
+    assert!(Cli::try_parse_from([
+        "aliasmgr", "find", "gs", "--format", "json", "--format", "json"
+    ])
+    .is_err());
+}
+
+#[test]
+fn invalid_subcommand_format_values_are_rejected() {
+    assert!(Cli::try_parse_from(["aliasmgr", "list", "--format", "yaml"]).is_err());
+    assert!(Cli::try_parse_from(["aliasmgr", "find", "gs", "--format", "yaml"]).is_err());
+    assert!(Cli::try_parse_from(["aliasmgr", "list", "--format"]).is_err());
+    assert!(Cli::try_parse_from(["aliasmgr", "find", "gs", "--format"]).is_err());
+    // --format= value spelling works in the trailing position.
+    let cli = Cli::try_parse_from(["aliasmgr", "list", "--format=json"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Command::List {
+            format: Some(OutputFormat::Json),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn doctor_format_and_other_global_option_placement_are_unchanged() {
+    let cli = Cli::try_parse_from(["aliasmgr", "doctor", "--format", "json"]).unwrap();
+    assert!(matches!(cli.format, OutputFormat::Table));
+    assert!(matches!(
+        cli.command,
+        Command::Doctor {
+            format: Some(OutputFormat::Json)
+        }
+    ));
+
+    let cli = Cli::try_parse_from(["aliasmgr", "doctor"]).unwrap();
+    assert!(matches!(cli.command, Command::Doctor { format: None }));
+
+    // Global --format still parses for doctor; doctor's own option decides.
+    let cli = Cli::try_parse_from(["aliasmgr", "--format", "json", "doctor"]).unwrap();
+    assert!(matches!(cli.format, OutputFormat::Json));
+    assert!(matches!(cli.command, Command::Doctor { format: None }));
+
+    // Other global options keep their before-subcommand placement only.
+    let cli =
+        Cli::try_parse_from(["aliasmgr", "--quiet", "--config-dir", "/tmp/cfg", "list"]).unwrap();
+    assert!(cli.quiet);
+    assert_eq!(cli.config_dir.as_deref(), Some("/tmp/cfg"));
+    assert!(Cli::try_parse_from(["aliasmgr", "list", "--quiet"]).is_err());
+    assert!(Cli::try_parse_from(["aliasmgr", "list", "--config-dir", "/tmp/cfg"]).is_err());
+
+    // get still has no format option; global --format parses and is ignored.
+    let cli = Cli::try_parse_from(["aliasmgr", "--format", "json", "get", "gs"]).unwrap();
+    assert!(matches!(cli.command, Command::Get { .. }));
+    assert!(Cli::try_parse_from(["aliasmgr", "get", "gs", "--format", "json"]).is_err());
 }

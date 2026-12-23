@@ -158,7 +158,7 @@ PowerShell 开头的 `.` 是 **点源（dot-source）运算符**，不是逗号�
 
 ### 4.1 全局选项
 
-必须写在子命令之前：`aliasmgr --config-dir /tmp/cfg tui`。
+除下文说明的 `--format` 例外外，全局选项必须写在子命令之前：`aliasmgr --config-dir /tmp/cfg tui`。
 
 | 选项 | 说明 |
 |---|---|
@@ -166,6 +166,8 @@ PowerShell 开头的 `.` 是 **点源（dot-source）运算符**，不是逗号�
 | `--format table\|json` | `list`/`find` 输出格式（默认 `table`） |
 | `--quiet` | 抑制成功时的 stdout |
 | `--no-color`、`--verbose` | 预留兼容项，当前无效果 |
+
+`--format table|json` 对 `list` 和 `find` 可写在子命令之前，也可写在子命令之后（如 `aliasmgr list --format json`、`aliasmgr find <QUERY> --format json`）；两处同时出现时以子命令后的值为准。其余子命令不支持在子命令后追加 `--format`（`doctor --format` 是 `doctor` 自己的选项，见第 4.5 节）。
 
 `get` 固定输出 Rust debug 表示，忽略 `--format`。`--heartbeat` 等不存在。
 

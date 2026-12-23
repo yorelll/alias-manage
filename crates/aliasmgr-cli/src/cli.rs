@@ -314,6 +314,14 @@ aliasmgr find gs --fuzzy --format json"
             help = "Only include aliases with this tag; repeat for AND filtering."
         )]
         tags: Vec<String>,
+        /// Output format for this command; overrides the global --format.
+        #[arg(
+            long,
+            value_enum,
+            value_name = "FORMAT",
+            help = "Output format for this command; overrides the global --format [default: table]."
+        )]
+        format: Option<OutputFormat>,
     },
     #[command(
         about = "Launch the interactive terminal UI",
@@ -358,6 +366,14 @@ aliasmgr list --tag git --format json"
             help = "Only include aliases with this tag; repeat for AND filtering."
         )]
         tags: Vec<String>,
+        /// Output format for this command; overrides the global --format.
+        #[arg(
+            long,
+            value_enum,
+            value_name = "FORMAT",
+            help = "Output format for this command; overrides the global --format [default: table]."
+        )]
+        format: Option<OutputFormat>,
     },
     #[command(
         about = "Enable an alias",

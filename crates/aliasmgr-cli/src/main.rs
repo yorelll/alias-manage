@@ -48,8 +48,9 @@ fn main() {
             desc,
             limit,
             tags,
+            format,
         } => commands::list_query(config_dir, sort.as_deref(), *desc, *limit, tags.clone())
-            .map(|values| output::alias_rows(&values, cli.format)),
+            .map(|values| output::alias_rows(&values, format.unwrap_or(cli.format))),
         cli::Command::Remove { name, no_sync, .. } => {
             commands::remove_with_sync(config_dir, name, *no_sync)
                 .map(|_| messages::alias_removed().to_string())
@@ -75,6 +76,7 @@ fn main() {
             field,
             limit,
             tags,
+            format,
         } => commands::find_query(
             config_dir,
             query,
@@ -83,7 +85,7 @@ fn main() {
             *limit,
             tags.clone(),
         )
-        .map(|values| output::alias_rows(&values, cli.format)),
+        .map(|values| output::alias_rows(&values, format.unwrap_or(cli.format))),
         cli::Command::Sync { dry_run } => commands::sync(config_dir, *dry_run),
         cli::Command::Reload { print, shell } => {
             if *print {
