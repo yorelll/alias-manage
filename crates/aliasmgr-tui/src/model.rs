@@ -525,8 +525,19 @@ impl Editor {
         }
     }
 
+    /// True when a list sub-editor holds text that has not been committed to
+    /// the draft yet (Enter/Tab/Ctrl+S commits it). Compared against the
+    /// current draft item for the active list input stage (environment key vs
+    /// value), so a newly opened but unmodified sub-editor is not dirty.
+    pub fn has_uncommitted_changes(&self) -> bool {
+        match &self.list_input {
+            Some(input) => input.value() != self.list_get(self.cursor),
+            None => false,
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
-        self.draft != self.original
+        self.draft != self.original || self.has_uncommitted_changes()
     }
 
     pub fn title(&self) -> String {
@@ -1475,5 +1486,52 @@ mod tests {
         let editor = Editor::new(None);
         assert_eq!(editor.title_in(Language::Zh), "新建别名");
         assert_eq!(editor.title(), "New alias");
+    }
+
+    #[test]
+    fn uncommitted_list_input_counts_as_dirty_per_stage() {
+        let base = AliasRecord {
+            name: "gs".into(),
+            executable: "git".into(),
+            fixed_args: vec!["status".into()],
+            environment: [("KEY".to_string(), "VAL".to_string())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let mut editor = Editor::new(Some(&base));
+        assert!(!editor.has_uncommitted_changes());
+        assert!(!editor.is_dirty());
+
+        // Fixed args: an open sub-editor matching the row is clean; changing
+        // its text is dirty before Enter/Tab commits it.
+        editor.set_field(Field::FixedArgs);
+        editor.start_list_edit(false);
+        assert!(!editor.has_uncommitted_changes());
+        if let Some(input) = editor.list_input.as_mut() {
+            input.set_value("status-edited");
+        }
+        assert!(editor.has_uncommitted_changes());
+        assert!(editor.is_dirty());
+        editor.commit_list_input(false);
+        assert!(!editor.has_uncommitted_changes());
+        assert!(editor.is_dirty(), "committed draft differs from original");
+        editor.cancel_list_input();
+        editor.draft.fixed_args = vec!["status".into()];
+        assert!(!editor.is_dirty());
+
+        // Environment key/value stages compare against their own field.
+        editor.set_field(Field::Environment);
+        editor.list_input_stage = ListInputStage::EnvKey;
+        editor.cursor = 0;
+        editor.list_input = Some(TextInput::new("KEY"));
+        assert!(!editor.has_uncommitted_changes());
+        editor.list_input = Some(TextInput::new("KEY2"));
+        assert!(editor.has_uncommitted_changes());
+        editor.list_input_stage = ListInputStage::EnvValue;
+        editor.list_input = Some(TextInput::new("VAL"));
+        assert!(!editor.has_uncommitted_changes());
+        editor.list_input = Some(TextInput::new("VAL2"));
+        assert!(editor.has_uncommitted_changes());
     }
 }

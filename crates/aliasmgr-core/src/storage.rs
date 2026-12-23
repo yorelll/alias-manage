@@ -127,7 +127,12 @@ impl Database {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .map(Path::to_path_buf);
-        let conn = Connection::open(sqlite_path(path))?;
+        // Never CREATE from a stat-then-open race: if the file disappeared
+        // between exists() and open, fail instead of leaving an empty DB.
+        let conn = Connection::open_with_flags(
+            sqlite_path(path),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
         conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
         let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if current > migrations::CURRENT_VERSION {

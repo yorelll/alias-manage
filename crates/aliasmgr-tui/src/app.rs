@@ -802,6 +802,13 @@ impl App {
         if matches!(self.screen, Screen::ShellSetup(_)) {
             return;
         }
+        if self.jobs.is_busy() {
+            self.set_status(
+                StatusKind::Warning,
+                tr!(self.lang, Key::JobRunningBeforeWrite),
+            );
+            return;
+        }
         let paths = AppPaths {
             root: self.root.clone(),
         };
@@ -824,8 +831,10 @@ impl App {
     }
 
     fn handle_shell_setup_key(&mut self, key: KeyEvent) {
+        let jobs_busy = self.jobs.is_busy();
         let finished = match &mut self.screen {
             Screen::ShellSetup(state) => {
+                state.set_jobs_busy(jobs_busy);
                 state.handle_key(key);
                 state.poll_detection();
                 state.is_quit()
@@ -1397,6 +1406,13 @@ impl App {
             }
             return;
         }
+        // Any key while a confirmed quit is waiting for a write job cancels
+        // that pending quit first, so a new editor/modal/selection can never
+        // be discarded silently when the job completes.
+        if self.quit_after_jobs {
+            self.quit_after_jobs = false;
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::QuitCancelled));
+        }
         if is_ctrl(&key, 'c') {
             // Ctrl+C bypasses the screen key handler, so persist the first-run
             // skip here as well; otherwise the full wizard would reappear on
@@ -1518,6 +1534,10 @@ impl App {
     pub fn handle_paste(&mut self, text: String) {
         if self.too_small || text.is_empty() {
             return;
+        }
+        if self.quit_after_jobs {
+            self.quit_after_jobs = false;
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::QuitCancelled));
         }
         let sanitized = text::one_line(&text);
         if let Some(mut modal) = self.modal.take() {
@@ -2124,11 +2144,24 @@ impl App {
         self.selection_mode = false;
         self.marked.clear();
         self.reload();
+        let label = operation.label_in(self.lang);
+        // Open the result screen before starting auto-sync so the sync job's
+        // origin is BulkResult (not Browse): leaving the result screen must
+        // stash the report for F6 instead of replacing Browse afterwards.
+        self.screen = Screen::BulkResult(BulkResultState {
+            operation,
+            results,
+            sync: String::new(),
+            scroll: 0,
+        });
         let sync = if updated == 0 {
             tr!(self.lang, Key::BulkNoSyncNeeded).to_string()
         } else {
             self.auto_sync_after_write(&affected, operation.reason())
         };
+        if let Screen::BulkResult(state) = &mut self.screen {
+            state.sync = sync.clone();
+        }
         let kind = if failed > 0 {
             StatusKind::Warning
         } else if updated > 0 {
@@ -2136,7 +2169,6 @@ impl App {
         } else {
             StatusKind::Info
         };
-        let label = operation.label_in(self.lang);
         let message = tr!(
             self.lang,
             Key::BulkResultStatus,
@@ -2144,14 +2176,8 @@ impl App {
             updated,
             skipped,
             failed,
-            sync.clone()
+            sync
         );
-        self.screen = Screen::BulkResult(BulkResultState {
-            operation,
-            results,
-            sync,
-            scroll: 0,
-        });
         self.set_status(kind, message);
         self.dirty = true;
     }
@@ -3890,16 +3916,31 @@ impl App {
     }
 
     fn finish_pending_quit(&mut self) {
-        if self.quit_after_jobs && !self.jobs.is_busy() {
-            self.quit_after_jobs = false;
-            self.should_quit = true;
+        if !self.quit_after_jobs || self.jobs.is_busy() {
+            return;
         }
+        self.quit_after_jobs = false;
+        if self.modal.is_some() {
+            // A dialog opened while waiting must not disappear in an exit.
+            self.set_status(StatusKind::Info, tr!(self.lang, Key::QuitCancelled));
+            return;
+        }
+        if self.has_unsaved_draft() {
+            // Re-run the quit ladder: with the job finished this opens the
+            // unsaved-draft confirmation instead of discarding new work.
+            self.request_quit();
+            return;
+        }
+        self.should_quit = true;
     }
 
     /// Applies a worker outcome. When Help is open the originating screen is
     /// kept behind it: the result updates that screen in place and Help stays
     /// on top, so a background job never yanks the user out of Help.
     fn apply_job_outcome(&mut self, outcome: data::JobOutcome) {
+        // Every outcome (including abandoned and hidden-screen early returns)
+        // must repaint so the busy indicator clears even without a key press.
+        self.dirty = true;
         if matches!(self.screen, Screen::Help(_)) {
             if let Some(underlying) = self.help_returns.pop() {
                 let help = std::mem::replace(&mut self.screen, underlying);
@@ -12190,6 +12231,386 @@ mod tests {
             }
             other => panic!("suspended Uninstall expected, got {other:?}"),
         }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bulk_auto_sync_origin_is_bulk_result_and_leaving_stashes_the_report() {
+        let root = temp_root("bulk-origin");
+        set_runtime(&root, |config| config.runtime.auto_sync = true);
+        let mut app = App::new(root.clone()).unwrap();
+        let target = aliasmgr_core::model::TargetType::NativeExecutable;
+        seed_full(&app, "alpha", vec![ShellKind::Bash], &[], false, target, 0);
+        app.reload();
+        app.handle_key(key(KeyCode::Char('v')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('e')));
+        assert!(matches!(app.screen, Screen::BulkResult(_)));
+        assert!(
+            matches!(app.sync_origin, Some(ScreenToken::BulkResult)),
+            "bulk auto-sync must belong to the BulkResult screen, got {:?}",
+            app.sync_origin
+        );
+        assert!(app.jobs.is_busy());
+        wait_for_jobs(&mut app);
+        let Screen::BulkResult(state) = &app.screen else {
+            panic!("bulk result kept");
+        };
+        assert!(state.sync.contains("synced 1 shell(s)"), "{}", state.sync);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // Deterministic completion of a bulk-origin auto-sync after leaving
+        // the result screen: Browse stays put, report is stashed for F6.
+        app.screen = Screen::BulkResult(BulkResultState {
+            operation: BulkOperation::Enable,
+            results: vec![BulkItemResult {
+                id: Uuid::new_v4(),
+                name: "alpha".into(),
+                outcome: BulkOutcome::Updated,
+                shells: vec![ShellKind::Bash],
+            }],
+            sync: "auto-syncing 1 shell(s) in the background; the database is already committed"
+                .into(),
+            scroll: 0,
+        });
+        app.sync_origin = Some(ScreenToken::BulkResult);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::AutoSync {
+                shells: vec![ShellKind::Bash],
+                reason: "bulk_enable".into(),
+            },
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 2,
+                results: vec![sync_outcome(&root, ShellKind::Bash, ShellStatus::Ok, true)],
+            })),
+        });
+        app.poll_jobs();
+        assert!(
+            matches!(app.screen, Screen::Browse),
+            "late bulk auto-sync must not replace Browse"
+        );
+        assert!(app.stashed_sync_report.is_some());
+        assert!(
+            app.status.text.contains("F6"),
+            "late bulk auto-sync must point at F6: {}",
+            app.status.text
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pending_quit_is_cancelled_by_new_work_and_never_discards_it() {
+        // New editor/input after confirming a wait cancels the pending quit.
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.quit_after_jobs);
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(!app.quit_after_jobs, "new editor must cancel pending quit");
+        app.handle_key(key(KeyCode::Char('x')));
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("new editor expected");
+        };
+        assert_eq!(editor.draft.name, "x");
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(
+            !app.should_quit,
+            "a new draft must not be discarded when the job completes"
+        );
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Opening a modal while waiting also cancels pending quit.
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.quit_after_jobs);
+        app.handle_key(key(KeyCode::Char('d')));
+        assert!(!app.quit_after_jobs);
+        assert!(matches!(app.modal, Some(Modal::ConfirmDelete { .. })));
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(!app.should_quit);
+        assert!(
+            matches!(app.modal, Some(Modal::ConfirmDelete { .. })),
+            "the open modal must stay visible"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Programmatic new state at completion time re-runs the quit ladder
+        // instead of exiting without confirmation.
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.quit_after_jobs);
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.draft.description = "unsaved".into();
+            editor.input = TextInput::new("unsaved");
+        }
+        // Put the pending flag back as if a stale quit request raced the edit.
+        app.quit_after_jobs = true;
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(!app.should_quit);
+        assert!(
+            matches!(app.modal, Some(Modal::ConfirmQuit)),
+            "finishing the job with a dirty draft must ask again"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pending_quit_cancels_on_paste() {
+        let (root, mut app) = app_with_two();
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Char('q')));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.quit_after_jobs);
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_paste("abc".into());
+        assert!(!app.quit_after_jobs);
+        assert_eq!(app.filter.input.value(), "abc");
+        app.jobs.inject(crate::data::JobOutcome {
+            kind: JobKind::Sync,
+            result: JobResult::Sync(Ok(SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(!app.should_quit);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn uncommitted_editor_list_input_is_dirty_protects_quit_and_f6() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.set_field(Field::FixedArgs);
+            editor.cursor = 0;
+            editor.list_input = Some(TextInput::new("status-edited"));
+        }
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor expected");
+        };
+        assert!(editor.has_uncommitted_changes());
+        assert!(editor.is_dirty());
+
+        // Ctrl+C asks instead of discarding the uncommitted list input.
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(matches!(app.modal, Some(Modal::ConfirmQuit)));
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Esc));
+
+        // F6 suspends the editor; the hidden uncommitted input still protects
+        // quit, and returning restores it intact.
+        app.stashed_sync_report = Some(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.handle_key(key(KeyCode::F(6)));
+        assert!(matches!(app.screen, Screen::SyncReport(_)));
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(app.modal, Some(Modal::ConfirmQuit)),
+            "hidden editor with uncommitted list input must be protected"
+        );
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Esc));
+        let Screen::Editor(editor) = &app.screen else {
+            panic!("editor restored");
+        };
+        assert!(editor.has_uncommitted_changes());
+        assert_eq!(
+            editor.list_input.as_ref().map(|input| input.value()),
+            Some("status-edited")
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shell_setup_panel_and_apply_are_blocked_while_a_job_runs() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('S')));
+        let Screen::Settings(state) = &mut app.screen else {
+            panic!("settings expected");
+        };
+        state.set_field(crate::settings::SettingsField::ShellIntegration);
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(
+            matches!(app.screen, Screen::Settings(_)),
+            "Shell panel must not open while a background job runs"
+        );
+        assert!(
+            app.status.text.contains("background job"),
+            "{}",
+            app.status.text
+        );
+        assert!(app.jobs.is_busy());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn render_app_string(app: &mut App, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| crate::ui::render(frame, app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut output = String::new();
+        for y in 0..height {
+            let mut continuation = 0usize;
+            for x in 0..width {
+                if continuation > 0 {
+                    continuation -= 1;
+                    continue;
+                }
+                let symbol = buffer[(x, y)].symbol();
+                output.push_str(symbol);
+                if symbol.chars().count() == 1 && crate::text::display_width(symbol) == 2 {
+                    continuation = 1;
+                }
+            }
+            output.push('\n');
+        }
+        output
+    }
+
+    #[test]
+    fn early_job_outcome_returns_mark_dirty_and_clear_busy() {
+        let (root, mut app) = app_with_two();
+        let path = PathBuf::from("in.json");
+        let strategy = aliasmgr_core::transfer::ConflictStrategy::Ask;
+        app.screen = Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(path.clone()),
+            strategy,
+            phase: ImportPhase::Preview,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.mark_running_for_test(JobKind::ImportPreview {
+            path: path.clone(),
+            strategy,
+        });
+        let busy = render_app_string(&mut app, 80, 24);
+        assert!(busy.contains("busy:"), "busy header expected: {busy}");
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        app.dirty = false;
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportPreview {
+                path: path.clone(),
+                strategy,
+            },
+            result: JobResult::ImportPreview(Ok(crate::data::ImportReportSummary {
+                imported: vec!["late".into()],
+                skipped: vec![],
+                unsupported: vec![],
+                warnings: vec![],
+                strategy,
+                path,
+                format: "JSON",
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(
+            app.dirty,
+            "an ignored/abandoned outcome must still request a repaint"
+        );
+        let after = render_app_string(&mut app, 80, 24);
+        assert!(!after.contains("busy:"), "busy indicator stuck: {after}");
+        assert!(!after.contains("[error]"), "late result leaked: {after}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 1,
+                results: Vec::new(),
+            },
+            scroll: 0,
+            retry: false,
+            auto: None,
+        });
+        app.sync_report_returns.push(Screen::Doctor(DoctorState {
+            findings: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            busy: true,
+            error: None,
+        }));
+        app.jobs.mark_running_for_test(JobKind::Doctor);
+        let _ = render_app_string(&mut app, 80, 24);
+        app.dirty = false;
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Doctor,
+            result: JobResult::Doctor(Ok(vec![DoctorFinding {
+                shell: Some(ShellKind::Bash),
+                severity: "warning",
+                code: "sync_failed",
+                message: "hidden finding".into(),
+                action: None,
+                detail: None,
+            }])),
+        });
+        app.poll_jobs();
+        assert!(
+            app.dirty,
+            "a non-origin Doctor result must request a repaint"
+        );
+        let after = render_app_string(&mut app, 80, 24);
+        assert!(!after.contains("busy:"), "busy indicator stuck: {after}");
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

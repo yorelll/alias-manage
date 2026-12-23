@@ -125,6 +125,10 @@ pub struct SetupApp {
     /// Set by the standalone renderer when the terminal is below the shared
     /// minimum size; only `q`/Ctrl+C are accepted until it grows.
     too_small: bool,
+    /// Mirrors `App::jobs.is_busy()`. Writes performed synchronously by the
+    /// setup flow (disable, apply, loader actions) are refused while a
+    /// background job is running so SQLite/lock waits never race a worker.
+    jobs_busy: bool,
 }
 
 impl SetupApp {
@@ -194,6 +198,7 @@ impl SetupApp {
             origin,
             lang,
             too_small: false,
+            jobs_busy: false,
         };
         app.start_detection(false);
         Ok(app)
@@ -201,6 +206,10 @@ impl SetupApp {
 
     pub(crate) fn origin(&self) -> SetupOrigin {
         self.origin
+    }
+
+    pub(crate) fn set_jobs_busy(&mut self, busy: bool) {
+        self.jobs_busy = busy;
     }
 
     pub(crate) fn set_language(&mut self, language: Language) {
@@ -825,6 +834,11 @@ impl SetupApp {
         let Mode::Confirm { previews, .. } = self.mode.clone() else {
             return;
         };
+        if self.jobs_busy {
+            self.status = tr!(self.lang, Key::JobRunningBeforeWrite).to_string();
+            self.dirty = true;
+            return;
+        }
         let mut summary = Vec::new();
         let mut applied = Vec::new();
         self.apply_attempts = previews.len();
@@ -935,6 +949,11 @@ impl SetupApp {
     /// `shell uninstall` operation) and the executable is recorded in
     /// `shells.seen` by core so startup does not immediately re-offer it.
     fn disable_current(&mut self) {
+        if self.jobs_busy {
+            self.status = tr!(self.lang, Key::JobRunningBeforeWrite).to_string();
+            self.dirty = true;
+            return;
+        }
         let Some(row) = self.current_row() else {
             return;
         };
@@ -1060,6 +1079,11 @@ impl SetupApp {
         let Mode::LoaderConfirm { kind, action, .. } = self.mode.clone() else {
             return;
         };
+        if self.jobs_busy {
+            self.status = tr!(self.lang, Key::JobRunningBeforeWrite).to_string();
+            self.dirty = true;
+            return;
+        }
         self.apply_attempts = 1;
         self.apply_successes = 0;
         let mut summary = Vec::new();
@@ -1945,6 +1969,7 @@ mod tests {
             origin: SetupOrigin::Doctor,
             lang: Language::En,
             too_small: false,
+            jobs_busy: false,
         };
         assert_eq!(app.apply_kinds(), vec![ShellKind::Bash]);
     }
@@ -2017,6 +2042,7 @@ mod tests {
             origin: SetupOrigin::Doctor,
             lang: Language::En,
             too_small: false,
+            jobs_busy: false,
         };
         app.apply_confirmed();
         let summary = app.summary.join("\n");
@@ -2149,6 +2175,7 @@ mod tests {
             origin: SetupOrigin::Doctor,
             lang: Language::En,
             too_small: false,
+            jobs_busy: false,
         };
         app.confirm_ready_row();
         let preview_kinds = match &app.mode {
@@ -2218,6 +2245,7 @@ mod tests {
             origin: SetupOrigin::Doctor,
             lang: Language::En,
             too_small: false,
+            jobs_busy: false,
         };
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         match app.mode {
@@ -2277,6 +2305,7 @@ mod tests {
             origin: SetupOrigin::Doctor,
             lang: Language::En,
             too_small: false,
+            jobs_busy: false,
         };
         app.confirm_ready_row();
         assert!(matches!(app.mode, Mode::List));
@@ -3643,6 +3672,50 @@ mod tests {
         assert!(zh_small.contains("40x15"), "{zh_small}");
         assert!(zh_small.contains("80x24"), "{zh_small}");
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn setup_writes_are_refused_while_a_background_job_runs() {
+        let root = ui_root("busy-guard");
+        let mut app = settings_bash_app(&root);
+
+        // Loader preview confirmation.
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::LoaderConfirm { .. }));
+        app.set_jobs_busy(true);
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(
+            matches!(app.mode, Mode::LoaderConfirm { .. }),
+            "loader apply must wait for the running job"
+        );
+        assert!(app.status.contains("background job"), "{}", app.status);
+        assert!(!root.join("bashrc").exists());
+        app.set_jobs_busy(false);
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::List));
+
+        // Confirm preview apply.
+        app.set_confirm_mode_for_test();
+        app.set_jobs_busy(true);
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Confirm { .. }));
+        assert!(app.status.contains("background job"), "{}", app.status);
+        app.set_jobs_busy(false);
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::Result));
+
+        // Settings disable writes config immediately; busy blocks it.
+        app.mode = Mode::List;
+        let config_before = std::fs::read(app.paths.config_file()).unwrap();
+        app.set_jobs_busy(true);
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        assert_eq!(
+            std::fs::read(app.paths.config_file()).unwrap(),
+            config_before,
+            "disable must not write while a job runs"
+        );
+        assert!(app.status.contains("background job"), "{}", app.status);
         let _ = std::fs::remove_dir_all(root);
     }
 }

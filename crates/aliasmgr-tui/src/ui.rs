@@ -649,7 +649,7 @@ fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
 
 fn screen_label(app: &App) -> &'static str {
     let key = match &app.screen {
-        Screen::Browse if app.show_detail => Key::ScreenAliasDetail,
+        Screen::Browse if app.show_detail && !app.wide_layout => Key::ScreenAliasDetail,
         Screen::Browse => Key::ScreenAliases,
         Screen::Editor(_) => Key::ScreenEditAlias,
         Screen::Preview(_) => Key::ScreenPreview,
@@ -1228,7 +1228,9 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &App) {
         ""
     };
     let mut title = match &app.screen {
-        Screen::Browse if !app.show_detail => tr!(language, Key::DetailTitleEnter, focus),
+        Screen::Browse if app.wide_layout || !app.show_detail => {
+            tr!(language, Key::DetailTitleEnter, focus)
+        }
         _ => tr!(language, Key::DetailTitleBack, focus),
     };
     let metrics = app.detail_metrics;
@@ -7320,10 +7322,8 @@ mod tests {
             "Loader blocks:",
             "will be removed",
             "Retained data files (4):",
-            "aliases.db",
             "Retained backups:",
             "Retained config:",
-            "config.toml",
             "Referenced target files are never deleted or modified.",
             "r retain",
             "p purge",
@@ -7341,6 +7341,12 @@ mod tests {
             compact_screen(&en).contains("aliases.db.open.lock"),
             "retained lock file missing:\n{en}"
         );
+        for path_token in ["aliases.db", "config.toml"] {
+            assert!(
+                compact_screen(&en).contains(path_token),
+                "retained path token {path_token} missing:\n{en}"
+            );
+        }
         assert!(
             compact_screen(&en).contains(&profile.display().to_string()),
             "configured profile path missing after wrap compaction:\n{en}"
@@ -7365,8 +7371,12 @@ mod tests {
             compact_screen(&purge).contains("aliases.db.open.lock"),
             "purge deletion list missing lock file:\n{purge}"
         );
-        assert!(purge_text.contains("aliases.db"), "{purge}");
-        assert!(purge_text.contains("operation.journal"), "{purge}");
+        for path_token in ["aliases.db", "operation.journal"] {
+            assert!(
+                compact_screen(&purge).contains(path_token),
+                "purge path token {path_token} missing (wrap-tolerant):\n{purge}"
+            );
+        }
         assert!(
             purge_text.contains("Referenced target files are never deleted"),
             "{purge}"
@@ -10209,5 +10219,79 @@ mod tests {
 
         drop(zh_app);
         let _ = std::fs::remove_dir_all(zh_root);
+    }
+
+    #[test]
+    fn wide_layout_uses_wide_detail_title_after_narrow_detail() {
+        let (root, mut app) = test_app("rv08-wide-detail-title");
+        for name in ["a01", "a02", "a03"] {
+            seed(&app, name, "tool");
+        }
+        app.reload();
+        let _ = render_string(&mut app, 80, 24);
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        assert!(app.show_detail);
+        let narrow = render_string(&mut app, 80, 24);
+        assert!(
+            normalized_screen(&narrow).contains("Detail (Esc back)"),
+            "{narrow}"
+        );
+
+        // Directly rendering at the wide size (no on_resize call) must use the
+        // wide two-pane title/header even though narrow show_detail was set.
+        let wide = render_string(&mut app, 120, 40);
+        let wide_norm = normalized_screen(&wide);
+        assert!(app.wide_layout);
+        assert!(
+            wide_norm.contains("Detail (Enter/Tab)"),
+            "wide detail title must use the wide wording: {wide}"
+        );
+        assert!(
+            !wide_norm.contains("Detail (Esc back)"),
+            "stale narrow title leaked into wide layout: {wide}"
+        );
+        assert!(
+            !wide_norm.contains("Alias detail"),
+            "header must not claim single-pane detail in wide layout: {wide}"
+        );
+        assert!(wide_norm.contains("Aliases"), "{wide}");
+
+        // Returning to narrow keeps the single-pane detail and its title.
+        let narrow_again = render_string(&mut app, 80, 24);
+        assert!(app.show_detail);
+        assert!(
+            normalized_screen(&narrow_again).contains("Detail (Esc back)"),
+            "{narrow_again}"
+        );
+        assert!(
+            normalized_screen(&narrow_again).contains("Alias detail"),
+            "{narrow_again}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn editor_title_marks_uncommitted_list_input_dirty() {
+        let (root, mut app) = test_app("n02-editor-title");
+        seed(&app, "gs", "tool");
+        app.reload();
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.set_field(crate::model::Field::FixedArgs);
+            editor.cursor = 0;
+            editor.list_input = Some(crate::input::TextInput::new("status-edited"));
+        }
+        let rendered = render_string(&mut app, 120, 40);
+        assert!(
+            normalized_screen(&rendered).contains("Edit gs *"),
+            "dirty list sub-editor must mark the editor title: {rendered}"
+        );
+        assert!(
+            rendered.contains("status-edited"),
+            "uncommitted list input must be visible: {rendered}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
