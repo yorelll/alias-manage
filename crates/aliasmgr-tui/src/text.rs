@@ -83,13 +83,18 @@ pub fn take_width(value: &str, width: usize) -> String {
     output
 }
 
-/// Replaces typographic dashes with ASCII `-` directly in a rendered frame
-/// buffer. Used when the theme is in ASCII mode so localized labels such as
-/// `Uninstall — choose mode` never emit U+2014/U+2013 to an ASCII terminal.
+/// Replaces typographic punctuation with ASCII in a rendered frame buffer.
+/// Used when the theme is in ASCII mode so localized labels such as
+/// `Uninstall — choose mode` or status text never emit U+2014/U+2013/U+2026
+/// (or smart quotes) to an ASCII terminal. Each replacement is one cell wide
+/// so the existing layout/truncation widths stay exact.
 pub fn fold_ascii_buffer(buffer: &mut ratatui::buffer::Buffer) {
     for cell in &mut buffer.content {
         let replacement = match cell.symbol() {
-            "\u{2014}" | "\u{2013}" => Some("-"),
+            "\u{2014}" | "\u{2013}" | "\u{2022}" => Some("-"),
+            "\u{2026}" => Some("."),
+            "\u{2018}" | "\u{2019}" => Some("'"),
+            "\u{201c}" | "\u{201d}" => Some("\""),
             _ => None,
         };
         if let Some(symbol) = replacement {

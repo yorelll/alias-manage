@@ -556,16 +556,21 @@ impl SettingsState {
             }
             _ => {}
         }
+        // Up/Down switch fields in every field type, including text
+        // counters (the single-line TextInput does not use Up/Down).
+        match key.code {
+            KeyCode::Up => {
+                self.next_field(true);
+                return SettingsOutcome::Dirty;
+            }
+            KeyCode::Down => {
+                self.next_field(false);
+                return SettingsOutcome::Dirty;
+            }
+            _ => {}
+        }
         if !self.field.is_text() {
             match key.code {
-                KeyCode::Up => {
-                    self.next_field(true);
-                    return SettingsOutcome::Dirty;
-                }
-                KeyCode::Down => {
-                    self.next_field(false);
-                    return SettingsOutcome::Dirty;
-                }
                 KeyCode::Home => {
                     self.scroll = 0;
                     self.select_field_index(0);
@@ -993,6 +998,36 @@ mod tests {
         let loaded = paths.load_config().unwrap();
         assert_eq!(loaded.backups.rc_keep, AppConfig::default().backups.rc_keep);
         drop(state);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn up_down_switches_fields_from_text_counters_too() {
+        let root = temp_root("text-nav");
+        fs::create_dir_all(&root).unwrap();
+        let mut state = SettingsState::new(&root).unwrap();
+        state.set_field(SettingsField::RcKeep);
+        state.input = TextInput::new("7");
+        assert_eq!(
+            state.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+            SettingsOutcome::Dirty
+        );
+        assert_eq!(state.field, SettingsField::AllowRelativePaths);
+        assert_eq!(state.draft.rc_keep, "7", "Up must commit the typed value");
+        assert_eq!(
+            state.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            SettingsOutcome::Dirty
+        );
+        assert_eq!(state.field, SettingsField::RcKeep);
+        assert_eq!(state.input.value(), "7");
+        state.set_field(SettingsField::GeneratedKeep);
+        state.input = TextInput::new("9");
+        assert_eq!(
+            state.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            SettingsOutcome::Dirty
+        );
+        assert_eq!(state.field, SettingsField::DbKeep);
+        assert_eq!(state.draft.generated_keep, "9");
         let _ = fs::remove_dir_all(root);
     }
 }

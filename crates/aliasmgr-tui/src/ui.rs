@@ -218,6 +218,12 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             state.scroll = state.scroll.min(metrics.max_scroll);
             app.export_metrics = metrics;
         }
+        Screen::Uninstall(state) => {
+            crate::uninstall_ui::prepare_metrics(state, body, theme);
+        }
+        Screen::ShellSetup(state) => {
+            crate::shell_setup_ui::prepare_scroll_metrics(state, body, true);
+        }
         Screen::Settings(state) => {
             let (lines, field_lines, _) = settings_lines(language, state, theme);
             let (inner_width, inner_height) = pane_inner(body);
@@ -278,7 +284,6 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             editor.side_max_scroll = side_metrics.max_scroll;
             editor.side_scroll = editor.side_scroll.min(side_metrics.max_scroll);
         }
-        _ => {}
     }
 
     if matches!(app.screen, Screen::Browse) {
@@ -565,7 +570,7 @@ fn screen_cursor_cell(
                 body.height.saturating_sub(2),
             );
             let (inner_width, inner_height) = pane_inner(panel);
-            let (lines, cursor_line) = state.cursor_lines(app.theme)?;
+            let (lines, cursor_line) = state.cursor_lines(app.theme, true)?;
             cursor_for_lines(
                 &lines,
                 cursor_line,
@@ -1516,7 +1521,7 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
 /// with grapheme and UnicodeWidthStr rules), so scroll bounds match what
 /// actually renders for grapheme clusters (ZWJ emoji), NBSP, indentation and
 /// long tokens. All wrapped panes use `Wrap { trim: false }`.
-fn wrapped_rows(lines: &[Line<'static>], width: usize) -> usize {
+pub(crate) fn wrapped_rows(lines: &[Line<'static>], width: usize) -> usize {
     if width == 0 {
         return lines.len().max(1);
     }
@@ -1567,9 +1572,10 @@ fn render_editor(frame: &mut Frame, area: Rect, app: &App, editor: &Editor) {
         fields,
     );
     let info = editor_side_lines(editor, language, app.theme);
+    let side_title = format!("{}  PgUp/PgDn", tr!(language, Key::DraftChecksTitle));
     frame.render_widget(
         Paragraph::new(Text::from(info))
-            .block(block(tr!(language, Key::DraftChecksTitle), app.theme))
+            .block(block(&side_title, app.theme))
             .wrap(Wrap { trim: false })
             .scroll((editor.side_scroll, 0)),
         side,
@@ -2807,11 +2813,17 @@ fn footer_line_count(app: &App, width: usize) -> usize {
 fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width as usize;
     let keys = keybar::render_groups(app.theme, &footer_groups(app), width, 2);
-    let (_, style) = match app.status.kind {
-        StatusKind::Info => ("[info]", app.theme.muted()),
-        StatusKind::Success => ("[ok]", app.theme.success()),
-        StatusKind::Warning => ("[warn]", app.theme.warning()),
-        StatusKind::Error => ("[error]", app.theme.error()),
+    // The embedded Shell setup status is always its own `[info]` text; style
+    // it with the info (muted) style regardless of the old App status kind.
+    let style = if matches!(app.screen, Screen::ShellSetup(_)) {
+        app.theme.muted()
+    } else {
+        match app.status.kind {
+            StatusKind::Info => app.theme.muted(),
+            StatusKind::Success => app.theme.success(),
+            StatusKind::Warning => app.theme.warning(),
+            StatusKind::Error => app.theme.error(),
+        }
     };
     let status = footer_status_text(app);
     let status_rows = footer_status_rows(app, width) as u16;
@@ -3056,6 +3068,13 @@ fn footer_groups_inner(app: &App) -> Vec<Group> {
                 ],
             ),
             key_group(
+                92,
+                vec![
+                    hint(language, "s", Key::KeySync),
+                    hint(language, "p", Key::KeyPreview),
+                ],
+            ),
+            key_group(
                 98,
                 vec![
                     hint(language, "n", Key::KeyNew),
@@ -3065,17 +3084,12 @@ fn footer_groups_inner(app: &App) -> Vec<Group> {
                     hint(language, "d", Key::KeyDeleteDestructive).destructive(),
                 ],
             ),
-            key_group(
-                92,
-                vec![
-                    hint(language, "s", Key::KeySync),
-                    hint(language, "p", Key::KeyPreview),
-                ],
-            ),
+            // Doctor is its own group so it survives the 80-column footer
+            // while the lower-priority config group is dropped whole.
+            key_group(91, vec![hint(language, "D", Key::KeyDoctor)]),
             key_group(
                 70,
                 vec![
-                    hint(language, "D", Key::KeyDoctor),
                     hint(language, "I", Key::KeyImport),
                     hint(language, "X", Key::KeyExport),
                     hint(language, "S", Key::KeySettings),
@@ -3114,7 +3128,13 @@ fn footer_groups_inner(app: &App) -> Vec<Group> {
                     hint(language, "J/K", Key::KeyReorder),
                 ],
             ),
-            key_group(85, vec![hint(language, "F3", Key::KeyAdvanced)]),
+            key_group(
+                85,
+                vec![
+                    hint(language, "F3", Key::KeyAdvanced),
+                    hint(language, "PgUp/PgDn", Key::KeyScroll),
+                ],
+            ),
         ],
         Screen::Preview(_) => vec![
             key_group(
@@ -3318,6 +3338,7 @@ fn footer_groups_inner(app: &App) -> Vec<Group> {
                     hint(language, "Esc", Key::KeyCancel),
                 ],
             ),
+            key_group(90, vec![hint(language, "PgUp/PgDn", Key::KeyScroll)]),
         ],
         Screen::ShellSetup(state) => state.key_groups_for_mode(),
     }
@@ -5734,7 +5755,7 @@ mod tests {
         seed(&app, "gs", "tool");
         app.reload();
         let groups = footer_groups(&app);
-        assert_eq!(groups.len(), 6);
+        assert_eq!(groups.len(), 7);
         let keys = |group: &Group| -> Vec<String> {
             group
                 .hints
@@ -5743,15 +5764,13 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(keys(&groups[0]), vec!["Up/Down", "Enter", "/"]);
-        assert_eq!(keys(&groups[1]), vec!["n", "e", "r", "Space", "d"]);
-        assert!(groups[1].hints.last().unwrap().destructive);
-        assert_eq!(keys(&groups[2]), vec!["s", "p"]);
-        assert_eq!(
-            keys(&groups[3]),
-            vec!["D", "I", "X", "S", "U", "L", "R", "v"]
-        );
-        assert_eq!(keys(&groups[4]), vec!["!"]);
-        assert_eq!(keys(&groups[5]), vec!["?", "q"]);
+        assert_eq!(keys(&groups[1]), vec!["s", "p"]);
+        assert_eq!(keys(&groups[2]), vec!["n", "e", "r", "Space", "d"]);
+        assert!(groups[2].hints.last().unwrap().destructive);
+        assert_eq!(keys(&groups[3]), vec!["D"]);
+        assert_eq!(keys(&groups[4]), vec!["I", "X", "S", "U", "L", "R", "v"]);
+        assert_eq!(keys(&groups[5]), vec!["!"]);
+        assert_eq!(keys(&groups[6]), vec!["?", "q"]);
 
         // 120 columns keeps every group; labels use `·` inside a group and
         // `│` only between groups (never between every command).
@@ -5809,6 +5828,7 @@ mod tests {
             "d delete (!)",
             "s sync",
             "p preview",
+            "D doctor",
             "? help/more",
             "! msg",
             "q quit",
@@ -5819,13 +5839,13 @@ mod tests {
             );
         }
         for token in [
-            "D doctor",
             "I import",
             "X export",
             "S settings",
             "U uninstall",
             "L lang",
             "R refresh",
+            "v select",
         ] {
             assert!(
                 !narrow_text.contains(token),
@@ -5855,6 +5875,10 @@ mod tests {
             assert!(rendered.contains("status stays visible"));
             assert!(rendered.contains("d delete (!)"), "{rendered}");
             assert!(rendered.contains("q quit"), "{rendered}");
+            assert!(
+                rendered.contains("D doctor"),
+                "D doctor must stay visible at {width}x{height}: {rendered}"
+            );
             assert_eq!(rendered.lines().count(), height as usize);
         }
         drop(app);
@@ -5865,12 +5889,12 @@ mod tests {
         seed(&zh_app, "gs", "tool");
         zh_app.reload();
         let zh_groups = footer_groups(&zh_app);
-        assert_eq!(
-            keys(&zh_groups[3]),
-            vec!["D", "I", "X", "S", "U", "L", "R", "v"]
-        );
-        assert_eq!(keys(&zh_groups[4]), vec!["!"]);
-        assert_eq!(keys(&zh_groups[5]), vec!["?", "q"]);
+        assert_eq!(keys(&zh_groups[1]), vec!["s", "p"]);
+        assert_eq!(keys(&zh_groups[2]), vec!["n", "e", "r", "Space", "d"]);
+        assert_eq!(keys(&zh_groups[3]), vec!["D"]);
+        assert_eq!(keys(&zh_groups[4]), vec!["I", "X", "S", "U", "L", "R", "v"]);
+        assert_eq!(keys(&zh_groups[5]), vec!["!"]);
+        assert_eq!(keys(&zh_groups[6]), vec!["?", "q"]);
         let zh_narrow = keybar::render_groups(Theme::mono(), &zh_groups, 80, 2);
         assert!(zh_narrow.len() <= 2, "{:?}", keybar::plain_text(&zh_narrow));
         let zh_text = keybar::plain_text(&zh_narrow).join("\n");
@@ -5888,13 +5912,14 @@ mod tests {
             "? 帮助/更多",
             "! 消息",
             "q 退出",
+            "D 诊断",
         ] {
             assert!(
                 zh_text.contains(token),
                 "essential zh token {token} must stay visible at 80x24: {zh_text}"
             );
         }
-        for token in ["D 诊断", "I 导入", "X 导出", "S 设置", "L 语言", "R 刷新"] {
+        for token in ["I 导入", "X 导出", "S 设置", "L 语言", "R 刷新"] {
             assert!(
                 !zh_text.contains(token),
                 "zh config group must be dropped whole, found {token}: {zh_text}"
@@ -8251,6 +8276,10 @@ mod tests {
             normalized_screen(&initial).contains("> runtime.default_shell"),
             "{initial}"
         );
+        assert!(
+            initial.contains("PgUp/PgDn scroll"),
+            "Settings footer must advertise the PgUp/PgDn scroll keys at 80x24: {initial}"
+        );
         assert_eq!(
             match &app.screen {
                 Screen::Settings(state) => state.scroll,
@@ -8399,6 +8428,14 @@ mod tests {
         press(&mut app, crossterm::event::KeyCode::Char('e'));
         let ok = render_string(&mut app, 80, 24);
         assert!(ok.contains("Draft checks"), "{ok}");
+        assert!(
+            ok.contains("Draft checks  PgUp/PgDn"),
+            "Draft checks title must advertise scroll keys: {ok}"
+        );
+        assert!(
+            ok.contains("PgUp/PgDn scroll"),
+            "Editor footer must advertise the Draft checks scroll keys: {ok}"
+        );
         assert!(
             ok.contains("[ok] core validate_alias accepts this draft"),
             "{ok}"
@@ -9113,6 +9150,9 @@ mod tests {
             "Import preview/results scroll: j/k PgUp/PgDn Home/End/g/G",
             "Sync results: j/k PgUp/PgDn Home/End/g/G scroll",
             "Ctrl+Home/End",
+            "otherwise they quit directly",
+            "non-text editor fields",
+            "text inputs keep ? as a character",
         ] {
             assert!(en.contains(token), "missing en help `{token}`:\n{en}");
         }
@@ -9123,6 +9163,9 @@ mod tests {
             "! 或 m 打开最近警告/错误的完整消息",
             "PgUp/PgDn/Home/End 滚动",
             "Ctrl+Home/End",
+            "否则直接退出",
+            "编辑器非文本字段",
+            "文本输入中 ? 仍作为字符输入",
         ] {
             assert!(zh.contains(token), "missing zh help `{token}`:\n{zh}");
         }
@@ -9326,6 +9369,10 @@ mod tests {
         assert!(!path.contains("e paths"), "{path}");
         assert!(!path.contains("c defaults"), "{path}");
         assert!(path.contains("Enter an absolute executable path"), "{path}");
+        assert!(
+            !path.contains("Tab switches fields"),
+            "embedded PathInput body must not duplicate the footer key sentence: {path}"
+        );
 
         // Needs-path choice mode.
         if let Screen::ShellSetup(state) = &mut app.screen {
@@ -9342,9 +9389,17 @@ mod tests {
         }
         let confirm = render_string(&mut app, 80, 24);
         assert!(confirm.contains("y apply"), "{confirm}");
-        assert!(confirm.contains("Up/Down scroll"), "{confirm}");
         assert!(confirm.contains("n/Esc cancel"), "{confirm}");
         assert!(!confirm.contains("e paths"), "{confirm}");
+        assert_eq!(
+            confirm.matches("Up/Down scroll").count(),
+            1,
+            "embedded Confirm must show scroll keys only in the footer: {confirm}"
+        );
+        assert!(
+            !confirm.contains("apply this exact set"),
+            "embedded Confirm body must not duplicate keys: {confirm}"
+        );
 
         // Result mode returns to the caller.
         if let Screen::ShellSetup(state) = &mut app.screen {
@@ -9352,6 +9407,15 @@ mod tests {
         }
         let result = render_string(&mut app, 80, 24);
         assert!(result.contains("Enter/Esc continue"), "{result}");
+        assert_eq!(
+            result.matches("Enter an absolute executable path").count(),
+            1,
+            "embedded Result summary must appear once (footer only): {result}"
+        );
+        assert!(
+            !result.contains("╭Status") && !result.contains("╭Keys"),
+            "{result}"
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -10291,6 +10355,183 @@ mod tests {
             rendered.contains("status-edited"),
             "uncommitted list input must be visible: {rendered}"
         );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn embedded_shell_setup_status_uses_info_style_and_not_stale_app_kind() {
+        let (root, mut app) = test_app("setup-status-style");
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(setup_rows_for_test());
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        app.theme = Theme::color();
+        app.set_status(StatusKind::Error, "old app failure");
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut found = false;
+        for y in 0..24 {
+            let mut text = String::new();
+            for x in 0..80 {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            assert!(
+                !text.contains("old app failure"),
+                "old App status leaked into setup footer: {text}"
+            );
+            if let Some(pos) = text.find("[info]") {
+                let cell = &buffer[(pos as u16, y)];
+                assert_eq!(
+                    cell.fg,
+                    ratatui::style::Color::Reset,
+                    "setup status must not use error colour: {text}"
+                );
+                assert!(
+                    cell.modifier.contains(Modifier::DIM),
+                    "setup status must use the muted/info style: {text}"
+                );
+                assert!(text.contains("Detecting shells"), "{text}");
+                found = true;
+            }
+        }
+        assert!(found, "embedded setup status line not found");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn embedded_failed_shell_setup_result_advertises_retry_and_close() {
+        let (root, mut app) = test_app("setup-failed-footer");
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(setup_rows_for_test());
+        setup.set_failure_result_for_test();
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        let rendered = render_string(&mut app, 80, 24);
+        assert!(rendered.contains("Enter retry"), "{rendered}");
+        assert!(rendered.contains("q/Esc close"), "{rendered}");
+        assert!(
+            !rendered.contains("Enter/Esc continue"),
+            "failed result must not advertise continue: {rendered}"
+        );
+        assert!(
+            rendered.contains("Some shells failed"),
+            "failure summary should remain visible in the footer: {rendered}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ascii_mode_screens_are_ascii_only_for_status_and_shell_setup() {
+        let (root, mut app) = test_app("ascii-full");
+        let _ = seed(&app, "gs", "tool");
+        app.reload();
+        app.theme = Theme::ascii_only();
+        app.set_status(
+            StatusKind::Info,
+            tr!(Language::En, Key::StatusSavingAlias, "long-alias-name"),
+        );
+        app.jobs.mark_running_for_test(crate::data::JobKind::Sync);
+        let browse = render_string(&mut app, 80, 24);
+        assert!(
+            browse.is_ascii(),
+            "ASCII browse frame contains non-ASCII text:\n{browse}"
+        );
+        assert!(
+            browse.contains("saving long-alias-name..."),
+            "busy status should use an ASCII ellipsis: {browse}"
+        );
+
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(vec![
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::Bash,
+                executable: Some(root.join("bash")),
+                detected: true,
+                source: aliasmgr_core::detection::ShellDetectionSource::Manual,
+                version: None,
+                wsl: false,
+            },
+            aliasmgr_core::detection::ShellInstallation {
+                kind: ShellKind::Zsh,
+                executable: None,
+                detected: false,
+                source: aliasmgr_core::detection::ShellDetectionSource::NotFound,
+                version: None,
+                wsl: false,
+            },
+        ]);
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        let setup_frame = render_string(&mut app, 80, 24);
+        assert!(
+            setup_frame.is_ascii(),
+            "ASCII shell setup frame contains non-ASCII text:\n{setup_frame}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn embedded_shell_setup_path_input_draws_only_the_focused_cursor() {
+        let (root, mut app) = test_app("setup-path-cursor");
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut setup = crate::shell_setup_ui::SetupApp::new_with_origin(
+            paths,
+            crate::shell_setup_ui::SetupOrigin::FirstRun,
+            &[],
+        )
+        .unwrap();
+        setup.inject_rows_for_test(setup_rows_for_test());
+        setup.set_path_input_for_test(ShellKind::Bash);
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        let reversed = |app: &mut App| -> Vec<(u16, u16)> {
+            let backend = TestBackend::new(80, 24);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| render(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut cells = Vec::new();
+            for y in 0..24 {
+                for x in 0..80 {
+                    if buffer[(x, y)]
+                        .modifier
+                        .contains(ratatui::style::Modifier::REVERSED)
+                    {
+                        cells.push((x, y));
+                    }
+                }
+            }
+            cells
+        };
+        let before = reversed(&mut app);
+        assert_eq!(before.len(), 1, "focused field only: {before:?}");
+        let executable_row = before[0].1;
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Tab,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let after = reversed(&mut app);
+        assert_eq!(after.len(), 1, "focused profile only: {after:?}");
+        assert_ne!(after[0].1, executable_row);
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

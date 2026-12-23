@@ -95,6 +95,14 @@ enum Mode {
     Result,
 }
 
+/// Wrapped-row geometry for scrollable setup panels (Confirm/LoaderConfirm).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SetupScrollMetrics {
+    pub height: usize,
+    pub rows: usize,
+    pub max_scroll: u16,
+}
+
 #[derive(Debug)]
 pub struct SetupApp {
     paths: AppPaths,
@@ -129,6 +137,8 @@ pub struct SetupApp {
     /// setup flow (disable, apply, loader actions) are refused while a
     /// background job is running so SQLite/lock waits never race a worker.
     jobs_busy: bool,
+    /// Renderer-computed scroll bounds for Confirm/LoaderConfirm panels.
+    scroll_metrics: SetupScrollMetrics,
 }
 
 impl SetupApp {
@@ -199,6 +209,7 @@ impl SetupApp {
             lang,
             too_small: false,
             jobs_busy: false,
+            scroll_metrics: SetupScrollMetrics::default(),
         };
         app.start_detection(false);
         Ok(app)
@@ -263,6 +274,8 @@ impl SetupApp {
                     vec![
                         Hint::new("y", tr!(language, Key::KeyApply)),
                         Hint::new("Up/Down", tr!(language, Key::KeyScroll)),
+                        Hint::new("PgUp/PgDn", tr!(language, Key::KeyPage)),
+                        Hint::new("Home/End", tr!(language, Key::KeyEnds)),
                     ],
                 ),
                 Group::new(90, vec![Hint::new("n/Esc", tr!(language, Key::KeyCancel))]),
@@ -272,6 +285,14 @@ impl SetupApp {
                     vec![
                         Group::new(100, vec![Hint::new("Enter", tr!(language, Key::KeyRescan))]),
                         Group::new(90, vec![Hint::new("q/Esc", tr!(language, Key::KeyQuit))]),
+                    ]
+                } else if self.has_failures() {
+                    vec![
+                        Group::new(
+                            100,
+                            vec![Hint::new("Enter", tr!(language, Key::KeyRetryAction))],
+                        ),
+                        Group::new(90, vec![Hint::new("q/Esc", tr!(language, Key::KeyClose))]),
                     ]
                 } else {
                     vec![Group::new(
@@ -330,7 +351,11 @@ impl SetupApp {
 
     /// Lines and focused-line index for the PathInput panel (used by the main
     /// TUI to place the terminal cursor over the active field).
-    pub(crate) fn cursor_lines(&self, theme: Theme) -> Option<(Vec<Line<'static>>, usize)> {
+    pub(crate) fn cursor_lines(
+        &self,
+        theme: Theme,
+        embedded: bool,
+    ) -> Option<(Vec<Line<'static>>, usize)> {
         match &self.mode {
             Mode::PathInput {
                 kind,
@@ -338,7 +363,7 @@ impl SetupApp {
                 profile,
                 focus,
             } => Some(path_input_lines(
-                self.lang, kind, executable, profile, focus, theme,
+                self.lang, kind, executable, profile, focus, theme, embedded,
             )),
             _ => None,
         }
@@ -395,6 +420,18 @@ impl SetupApp {
     #[cfg(test)]
     pub(crate) fn set_result_mode_for_test(&mut self) {
         self.mode = Mode::Result;
+        self.dirty = true;
+    }
+
+    /// Test hook: force a failed Result state with retry/close footer keys.
+    #[cfg(test)]
+    pub(crate) fn set_failure_result_for_test(&mut self) {
+        self.mode = Mode::Result;
+        self.apply_attempts = 1;
+        self.apply_successes = 0;
+        self.status = tr!(self.lang, Key::SetupSomeFailed).to_string();
+        self.summary = vec![self.status.clone()];
+        self.scroll_metrics = SetupScrollMetrics::default();
         self.dirty = true;
     }
 
@@ -744,6 +781,7 @@ impl SetupApp {
             previews,
             scroll: 0,
         };
+        self.scroll_metrics = SetupScrollMetrics::default();
         self.status = tr!(self.lang, Key::SetupReviewConfirm).to_string();
         self.dirty = true;
     }
@@ -1068,6 +1106,7 @@ impl SetupApp {
             plan: Box::new(plan),
             scroll: 0,
         };
+        self.scroll_metrics = SetupScrollMetrics::default();
         self.status = tr!(self.lang, Key::SetupLoaderActionReview).to_string();
         self.dirty = true;
     }
@@ -1318,64 +1357,150 @@ impl SetupApp {
                 }
                 _ => {}
             },
-            Mode::Confirm { mut scroll, .. } => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    scroll = scroll.saturating_sub(1);
-                    if let Mode::Confirm {
-                        scroll: current, ..
-                    } = &mut self.mode
-                    {
-                        *current = scroll;
+            Mode::Confirm { mut scroll, .. } => {
+                let metrics = self.scroll_metrics;
+                let page = metrics.height.max(1) as u16;
+                let max = metrics.max_scroll;
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        scroll = scroll.saturating_sub(1).min(max);
+                        if let Mode::Confirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = scroll;
+                        }
+                        self.dirty = true;
                     }
-                    self.dirty = true;
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    scroll = scroll.saturating_add(1);
-                    if let Mode::Confirm {
-                        scroll: current, ..
-                    } = &mut self.mode
-                    {
-                        *current = scroll;
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        scroll = scroll.saturating_add(1).min(max);
+                        if let Mode::Confirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = scroll;
+                        }
+                        self.dirty = true;
                     }
-                    self.dirty = true;
-                }
-                KeyCode::Char('y' | 'Y') => self.apply_confirmed(),
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
-                    self.mode = Mode::List;
-                    self.status = tr!(self.lang, Key::SetupCancelled).to_string();
-                    self.dirty = true;
-                }
-                _ => {}
-            },
-            Mode::LoaderConfirm { mut scroll, .. } => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    scroll = scroll.saturating_sub(1);
-                    if let Mode::LoaderConfirm {
-                        scroll: current, ..
-                    } = &mut self.mode
-                    {
-                        *current = scroll;
+                    KeyCode::PageUp => {
+                        scroll = scroll.saturating_sub(page).min(max);
+                        if let Mode::Confirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = scroll;
+                        }
+                        self.dirty = true;
                     }
-                    self.dirty = true;
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    scroll = scroll.saturating_add(1);
-                    if let Mode::LoaderConfirm {
-                        scroll: current, ..
-                    } = &mut self.mode
-                    {
-                        *current = scroll;
+                    KeyCode::PageDown => {
+                        scroll = scroll.saturating_add(page).min(max);
+                        if let Mode::Confirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = scroll;
+                        }
+                        self.dirty = true;
                     }
-                    self.dirty = true;
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        if let Mode::Confirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = 0;
+                        }
+                        self.dirty = true;
+                    }
+                    KeyCode::End | KeyCode::Char('G') => {
+                        if let Mode::Confirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = max;
+                        }
+                        self.dirty = true;
+                    }
+                    KeyCode::Char('y' | 'Y') => self.apply_confirmed(),
+                    KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                        self.mode = Mode::List;
+                        self.status = tr!(self.lang, Key::SetupCancelled).to_string();
+                        self.dirty = true;
+                    }
+                    _ => {}
                 }
-                KeyCode::Char('y' | 'Y') => self.apply_loader_confirmed(),
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
-                    self.mode = Mode::List;
-                    self.status = tr!(self.lang, Key::SetupCancelled).to_string();
-                    self.dirty = true;
+            }
+            Mode::LoaderConfirm { mut scroll, .. } => {
+                let metrics = self.scroll_metrics;
+                let page = metrics.height.max(1) as u16;
+                let max = metrics.max_scroll;
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        scroll = scroll.saturating_sub(1).min(max);
+                        if let Mode::LoaderConfirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = scroll;
+                        }
+                        self.dirty = true;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        scroll = scroll.saturating_add(1).min(max);
+                        if let Mode::LoaderConfirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = scroll;
+                        }
+                        self.dirty = true;
+                    }
+                    KeyCode::PageUp => {
+                        scroll = scroll.saturating_sub(page).min(max);
+                        if let Mode::LoaderConfirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = scroll;
+                        }
+                        self.dirty = true;
+                    }
+                    KeyCode::PageDown => {
+                        scroll = scroll.saturating_add(page).min(max);
+                        if let Mode::LoaderConfirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = scroll;
+                        }
+                        self.dirty = true;
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        if let Mode::LoaderConfirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = 0;
+                        }
+                        self.dirty = true;
+                    }
+                    KeyCode::End | KeyCode::Char('G') => {
+                        if let Mode::LoaderConfirm {
+                            scroll: current, ..
+                        } = &mut self.mode
+                        {
+                            *current = max;
+                        }
+                        self.dirty = true;
+                    }
+                    KeyCode::Char('y' | 'Y') => self.apply_loader_confirmed(),
+                    KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                        self.mode = Mode::List;
+                        self.status = tr!(self.lang, Key::SetupCancelled).to_string();
+                        self.dirty = true;
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Mode::Result => {
                 if self.origin == SetupOrigin::Doctor {
                     match key.code {
@@ -1417,6 +1542,7 @@ fn render(frame: &mut Frame, app: &mut SetupApp) {
         }
         return;
     }
+    prepare_scroll_metrics(app, area, false);
     render_in(frame, area, app, theme, false);
 }
 
@@ -1578,11 +1704,17 @@ fn path_input_lines(
     profile: &TextInput,
     focus: &PathFocus,
     theme: Theme,
+    embedded: bool,
 ) -> (Vec<Line<'static>>, usize) {
     let marker = |is_focus: bool| if is_focus { ">" } else { " " };
+    let body_key = if embedded {
+        Key::SetupPathInputBodyEmbedded
+    } else {
+        Key::SetupPathInputBody
+    };
     let base = tr!(
         language,
-        Key::SetupPathInputBody,
+        body_key,
         kind.label(),
         marker(*focus == PathFocus::Executable),
         "",
@@ -1595,19 +1727,183 @@ fn path_input_lines(
         .collect::<Vec<_>>();
     let mut cursor_line = 0;
     if lines.len() >= 3 {
-        lines[1]
-            .spans
-            .extend(crate::ui::input_spans(executable, theme));
-        lines[2]
-            .spans
-            .extend(crate::ui::input_spans(profile, theme));
-        cursor_line = if *focus == PathFocus::Executable {
-            1
-        } else {
-            2
-        };
+        match focus {
+            PathFocus::Executable => {
+                lines[1]
+                    .spans
+                    .extend(crate::ui::input_spans(executable, theme));
+                lines[2].spans.push(Span::styled(
+                    crate::text::one_line(profile.value()),
+                    Style::default(),
+                ));
+                cursor_line = 1;
+            }
+            PathFocus::Profile => {
+                lines[1].spans.push(Span::styled(
+                    crate::text::one_line(executable.value()),
+                    Style::default(),
+                ));
+                lines[2]
+                    .spans
+                    .extend(crate::ui::input_spans(profile, theme));
+                cursor_line = 2;
+            }
+        }
     }
     (lines, cursor_line)
+}
+
+fn wrapped_text_rows_count(text: &str, width: usize) -> usize {
+    if width == 0 {
+        return text.split('\n').count().max(1);
+    }
+    Paragraph::new(Text::from(text.to_string()))
+        .wrap(Wrap { trim: false })
+        .line_count(width.min(u16::MAX as usize) as u16)
+}
+
+fn confirm_panel_text(app: &SetupApp, embedded: bool) -> String {
+    let Mode::Confirm { previews, .. } = &app.mode else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for entry in previews {
+        text.push_str(&tr!(
+            app.lang,
+            Key::SetupConfirmHeading,
+            entry.kind.label(),
+            entry.preview.target.display(),
+            entry.preview.block.trim_end()
+        ));
+    }
+    if !embedded {
+        text.push_str(tr!(app.lang, Key::SetupConfirmKeys));
+    }
+    text
+}
+
+fn loader_confirm_panel_text(app: &SetupApp, embedded: bool) -> String {
+    let Mode::LoaderConfirm {
+        kind, action, plan, ..
+    } = &app.mode
+    else {
+        return String::new();
+    };
+    let target = plan
+        .target
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| tr!(app.lang, Key::SetupLoaderActionTargetNone).to_string());
+    let mut text = tr!(
+        app.lang,
+        Key::SetupLoaderActionHeading,
+        kind.label(),
+        loader_action_label(app.lang, *action),
+        target,
+        loader_block_state_label(app.lang, &plan.current),
+        loader_block_change_label(app.lang, plan.block_change),
+        loader_intent_label(app.lang, kind, plan.enabled_change),
+        loader_backup_label(app.lang, plan)
+    );
+    if !plan.shared_with.is_empty() {
+        let others = plan
+            .shared_with
+            .iter()
+            .map(|other| other.label())
+            .collect::<Vec<_>>()
+            .join(", ");
+        text.push_str(&tr!(app.lang, Key::SetupLoaderActionShared, others));
+    }
+    text.push_str(tr!(app.lang, Key::SetupLoaderActionDataUntouched));
+    text.push_str("\n\n");
+    if !embedded {
+        text.push_str(tr!(app.lang, Key::SetupLoaderActionConfirmKeys));
+        text.push_str("\n\n");
+    }
+    if let Some(current) = &plan.current_block {
+        if plan.action == LoaderAction::Uninstall || plan.block_change == LoaderBlockChange::Replace
+        {
+            text.push_str(&format!(
+                "{}\n{}\n\n",
+                tr!(app.lang, Key::SetupLoaderActionCurrentBlock),
+                current.trim_end()
+            ));
+        }
+    }
+    if plan.action == LoaderAction::InstallRepair {
+        if let Some(block) = &plan.block {
+            text.push_str(&format!(
+                "{}\n{}\n\n",
+                tr!(app.lang, Key::SetupLoaderActionBlockTitle),
+                block.trim_end()
+            ));
+        }
+    }
+    text
+}
+
+fn mode_scroll(app: &SetupApp) -> Option<u16> {
+    match &app.mode {
+        Mode::Confirm { scroll, .. } | Mode::LoaderConfirm { scroll, .. } => Some(*scroll),
+        _ => None,
+    }
+}
+
+fn panel_title_with_range(app: &SetupApp, base: &str) -> String {
+    if app.scroll_metrics.max_scroll > 0 {
+        if let Some(scroll) = mode_scroll(app) {
+            let scroll = scroll.min(app.scroll_metrics.max_scroll) as usize;
+            let first = (scroll + 1).min(app.scroll_metrics.rows);
+            let last = (scroll + app.scroll_metrics.height).min(app.scroll_metrics.rows);
+            return format!(
+                "{}  {}",
+                base,
+                tr!(
+                    app.lang,
+                    Key::RowsRange,
+                    first,
+                    last,
+                    app.scroll_metrics.rows
+                )
+            );
+        }
+    }
+    base.to_string()
+}
+
+/// Computes wrapped-row bounds for the Confirm/LoaderConfirm panels and clamps
+/// their scroll offsets. Called from the main TUI metrics pass (embedded) and
+/// standalone render before drawing.
+pub(crate) fn prepare_scroll_metrics(app: &mut SetupApp, area: Rect, embedded: bool) {
+    let panel_height = if embedded {
+        area.height.saturating_sub(2)
+    } else {
+        area.height.saturating_sub(6)
+    };
+    let inner_width = area.width.saturating_sub(2).max(1) as usize;
+    let inner_height = panel_height.saturating_sub(2).max(1) as usize;
+    let text = match &app.mode {
+        Mode::Confirm { .. } => Some(confirm_panel_text(app, embedded)),
+        Mode::LoaderConfirm { .. } => Some(loader_confirm_panel_text(app, embedded)),
+        _ => None,
+    };
+    let Some(text) = text else {
+        app.scroll_metrics = SetupScrollMetrics::default();
+        return;
+    };
+    let rows = wrapped_text_rows_count(&text, inner_width);
+    let max_scroll = rows.saturating_sub(inner_height).min(u16::MAX as usize) as u16;
+    app.scroll_metrics = SetupScrollMetrics {
+        height: inner_height,
+        rows,
+        max_scroll,
+    };
+    match &mut app.mode {
+        Mode::Confirm { scroll, .. } | Mode::LoaderConfirm { scroll, .. } => {
+            *scroll = (*scroll).min(max_scroll);
+        }
+        _ => {}
+    }
 }
 
 fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, embedded: bool) {
@@ -1695,7 +1991,7 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, emb
                             crate::text::truncate_display(
                                 &target.display().to_string(),
                                 width,
-                                false
+                                theme.ascii
                             )
                         )));
                     }
@@ -1749,7 +2045,8 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, emb
             profile,
             focus,
         } => {
-            let (lines, _) = path_input_lines(app.lang, kind, executable, profile, focus, theme);
+            let (lines, _) =
+                path_input_lines(app.lang, kind, executable, profile, focus, theme, embedded);
             Paragraph::new(Text::from(lines))
                 .block(styled_block(theme, tr!(app.lang, Key::SetupPathsTitle)))
                 .wrap(Wrap { trim: false })
@@ -1763,89 +2060,36 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, emb
         ))
         .block(styled_block(theme, tr!(app.lang, Key::SetupOptionsTitle)))
         .wrap(Wrap { trim: false }),
-        Mode::Confirm { previews, scroll } => {
-            let mut text = String::new();
-            for entry in previews {
-                text.push_str(&tr!(
-                    app.lang,
-                    Key::SetupConfirmHeading,
-                    entry.kind.label(),
-                    entry.preview.target.display(),
-                    entry.preview.block.trim_end()
-                ));
-            }
-            text.push_str(tr!(app.lang, Key::SetupConfirmKeys));
+        Mode::Confirm { scroll, .. } => {
+            let text = confirm_panel_text(app, embedded);
+            let scroll = (*scroll).min(app.scroll_metrics.max_scroll);
+            let title = panel_title_with_range(app, tr!(app.lang, Key::SetupPreviewTitle));
             Paragraph::new(text)
-                .block(styled_block(theme, tr!(app.lang, Key::SetupPreviewTitle)))
+                .block(styled_block(theme, &title))
                 .wrap(Wrap { trim: false })
-                .scroll((*scroll, 0))
+                .scroll((scroll, 0))
         }
-        Mode::LoaderConfirm {
-            kind,
-            action,
-            plan,
-            scroll,
-        } => {
-            let target = plan
-                .target
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| tr!(app.lang, Key::SetupLoaderActionTargetNone).to_string());
-            let mut text = tr!(
-                app.lang,
-                Key::SetupLoaderActionHeading,
-                kind.label(),
-                loader_action_label(app.lang, *action),
-                target,
-                loader_block_state_label(app.lang, &plan.current),
-                loader_block_change_label(app.lang, plan.block_change),
-                loader_intent_label(app.lang, kind, plan.enabled_change),
-                loader_backup_label(app.lang, plan)
-            );
-            if !plan.shared_with.is_empty() {
-                let others = plan
-                    .shared_with
-                    .iter()
-                    .map(|other| other.label())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                text.push_str(&tr!(app.lang, Key::SetupLoaderActionShared, others));
-            }
-            text.push_str(tr!(app.lang, Key::SetupLoaderActionDataUntouched));
-            text.push_str("\n\n");
-            text.push_str(tr!(app.lang, Key::SetupLoaderActionConfirmKeys));
-            text.push_str("\n\n");
-            if let Some(current) = &plan.current_block {
-                if plan.action == LoaderAction::Uninstall
-                    || plan.block_change == LoaderBlockChange::Replace
-                {
-                    text.push_str(&format!(
-                        "{}\n{}\n\n",
-                        tr!(app.lang, Key::SetupLoaderActionCurrentBlock),
-                        current.trim_end()
-                    ));
-                }
-            }
-            if plan.action == LoaderAction::InstallRepair {
-                if let Some(block) = &plan.block {
-                    text.push_str(&format!(
-                        "{}\n{}\n\n",
-                        tr!(app.lang, Key::SetupLoaderActionBlockTitle),
-                        block.trim_end()
-                    ));
-                }
-            }
+        Mode::LoaderConfirm { scroll, .. } => {
+            let text = loader_confirm_panel_text(app, embedded);
+            let scroll = (*scroll).min(app.scroll_metrics.max_scroll);
+            let title = panel_title_with_range(app, tr!(app.lang, Key::SetupLoaderActionTitle));
             Paragraph::new(text)
-                .block(styled_block(
-                    theme,
-                    tr!(app.lang, Key::SetupLoaderActionTitle),
-                ))
+                .block(styled_block(theme, &title))
                 .wrap(Wrap { trim: false })
-                .scroll((*scroll, 0))
+                .scroll((scroll, 0))
         }
-        Mode::Result => Paragraph::new(app.status.clone())
-            .block(styled_block(theme, tr!(app.lang, Key::SetupResultTitle)))
-            .wrap(Wrap { trim: false }),
+        Mode::Result => {
+            // Embedded mode surfaces the result summary once in the global
+            // status line; avoid duplicating it in the body.
+            let text = if embedded {
+                String::new()
+            } else {
+                app.status.clone()
+            };
+            Paragraph::new(text)
+                .block(styled_block(theme, tr!(app.lang, Key::SetupResultTitle)))
+                .wrap(Wrap { trim: false })
+        }
     };
     frame.render_widget(panel, chunks[1]);
     if !embedded {
@@ -1857,6 +2101,8 @@ fn status_widget(app: &SetupApp, theme: Theme) -> Paragraph<'_> {
     let status = if app.mode == Mode::Result {
         if app.origin == SetupOrigin::Doctor {
             tr!(app.lang, Key::SetupResultDoctorFooter).to_string()
+        } else if app.has_failures() {
+            tr!(app.lang, Key::SetupResultFailureFooter).to_string()
         } else {
             tr!(app.lang, Key::SetupResultFooter).to_string()
         }
@@ -1970,6 +2216,7 @@ mod tests {
             lang: Language::En,
             too_small: false,
             jobs_busy: false,
+            scroll_metrics: SetupScrollMetrics::default(),
         };
         assert_eq!(app.apply_kinds(), vec![ShellKind::Bash]);
     }
@@ -2043,6 +2290,7 @@ mod tests {
             lang: Language::En,
             too_small: false,
             jobs_busy: false,
+            scroll_metrics: SetupScrollMetrics::default(),
         };
         app.apply_confirmed();
         let summary = app.summary.join("\n");
@@ -2176,6 +2424,7 @@ mod tests {
             lang: Language::En,
             too_small: false,
             jobs_busy: false,
+            scroll_metrics: SetupScrollMetrics::default(),
         };
         app.confirm_ready_row();
         let preview_kinds = match &app.mode {
@@ -2246,6 +2495,7 @@ mod tests {
             lang: Language::En,
             too_small: false,
             jobs_busy: false,
+            scroll_metrics: SetupScrollMetrics::default(),
         };
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         match app.mode {
@@ -2306,6 +2556,7 @@ mod tests {
             lang: Language::En,
             too_small: false,
             jobs_busy: false,
+            scroll_metrics: SetupScrollMetrics::default(),
         };
         app.confirm_ready_row();
         assert!(matches!(app.mode, Mode::List));
@@ -3544,14 +3795,19 @@ mod tests {
         };
         app.dirty = false;
         let before = standalone_reversed_cells(&app, 80, 24);
-        assert!(!before.is_empty(), "reverse cursor must render standalone");
+        assert_eq!(
+            before.len(),
+            1,
+            "only the focused path field may draw a reverse cursor: {before:?}"
+        );
+        let executable_row = before[0].1;
         app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
         assert!(
             app.dirty,
             "cursor movement must request a redraw in standalone mode"
         );
         let after = standalone_reversed_cells(&app, 80, 24);
-        assert!(!after.is_empty());
+        assert_eq!(after.len(), 1, "{after:?}");
         assert_ne!(before, after, "reverse cursor must move left");
         assert_eq!(after[0].0 + 1, before[0].0);
         for code in [KeyCode::Home, KeyCode::End, KeyCode::Right] {
@@ -3559,6 +3815,12 @@ mod tests {
             app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
             assert!(app.dirty, "{code:?} must mark dirty in standalone mode");
         }
+        // Tab switches to the profile field; the cursor moves to its row and
+        // the executable field no longer renders a reverse block.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        let profile = standalone_reversed_cells(&app, 80, 24);
+        assert_eq!(profile.len(), 1, "{profile:?}");
+        assert_ne!(profile[0].1, executable_row);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3716,6 +3978,244 @@ mod tests {
             "disable must not write while a job runs"
         );
         assert!(app.status.contains("background job"), "{}", app.status);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn render_setup_string_embedded(
+        app: &SetupApp,
+        width: u16,
+        height: u16,
+        theme: Theme,
+    ) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_in(frame, area, app, theme, true);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut output = String::new();
+        for y in 0..height {
+            let mut continuation = 0usize;
+            for x in 0..width {
+                if continuation > 0 {
+                    continuation -= 1;
+                    continue;
+                }
+                let symbol = buffer[(x, y)].symbol();
+                output.push_str(symbol);
+                if symbol.chars().count() == 1 && crate::text::display_width(symbol) == 2 {
+                    continuation = 1;
+                }
+            }
+            output.push('\n');
+        }
+        output
+    }
+
+    #[test]
+    fn embedded_setup_body_omits_duplicate_key_hints_and_result_summary() {
+        let root = ui_root("embedded-body");
+        let mut app = settings_bash_app(&root);
+
+        // Confirm panel: standalone keeps the inline key sentence, embedded
+        // relies on the App footer.
+        app.set_confirm_mode_for_test();
+        let standalone = render_setup_string(&app, 80, 24, Theme::mono());
+        assert!(standalone.contains("apply this exact set"), "{standalone}");
+        let embedded = render_setup_string_embedded(&app, 80, 24, Theme::mono());
+        assert!(!embedded.contains("apply this exact set"), "{embedded}");
+        assert!(!embedded.contains("Up/Down scroll"), "{embedded}");
+        assert!(embedded.contains("Preview"), "{embedded}");
+
+        // PathInput: the inline "Tab switches fields ... Esc cancels" sentence
+        // is only for standalone.
+        app.set_path_input_for_test(ShellKind::Bash);
+        let standalone = render_setup_string(&app, 80, 24, Theme::mono());
+        assert!(standalone.contains("Tab switches fields"), "{standalone}");
+        assert!(standalone.contains("Esc cancels"), "{standalone}");
+        let embedded = render_setup_string_embedded(&app, 80, 24, Theme::mono());
+        assert!(!embedded.contains("Tab switches fields"), "{embedded}");
+        assert!(!embedded.contains("Esc cancels"), "{embedded}");
+        assert!(embedded.contains("Executable:"), "{embedded}");
+        assert!(embedded.contains("Profile/RC:"), "{embedded}");
+
+        // Loader confirm: key sentence removed embedded, consequence kept.
+        app.mode = Mode::List;
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert!(matches!(app.mode, Mode::LoaderConfirm { .. }));
+        let standalone = render_setup_string(&app, 80, 24, Theme::mono());
+        assert!(standalone.contains("y = confirm"), "{standalone}");
+        let embedded = render_setup_string_embedded(&app, 80, 24, Theme::mono());
+        assert!(!embedded.contains("y = confirm"), "{embedded}");
+        assert!(!embedded.contains("Up/Down scroll"), "{embedded}");
+        assert!(embedded.contains("not deleted"), "{embedded}");
+
+        // Result: embedded leaves the summary to the global footer.
+        app.set_failure_result_for_test();
+        let standalone = render_setup_string(&app, 80, 24, Theme::mono());
+        assert!(standalone.contains("Some shells failed"), "{standalone}");
+        let embedded = render_setup_string_embedded(&app, 80, 24, Theme::mono());
+        assert!(!embedded.contains("Some shells failed"), "{embedded}");
+        assert!(embedded.contains("Result"), "{embedded}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_setup_result_footer_retries_or_closes_and_success_continues() {
+        let root = ui_root("failed-result-footer");
+        let mut app = settings_bash_app(&root);
+        app.set_failure_result_for_test();
+        let labels = |app: &SetupApp| -> Vec<String> {
+            app.key_groups_for_mode()
+                .into_iter()
+                .flat_map(|group| group.hints)
+                .map(|hint| hint.label)
+                .collect()
+        };
+        let failed = labels(&app);
+        assert!(failed.iter().any(|label| label == "retry"), "{failed:?}");
+        assert!(failed.iter().any(|label| label == "close"), "{failed:?}");
+        assert!(
+            !failed.iter().any(|label| label == "continue"),
+            "{failed:?}"
+        );
+        let rendered = render_setup_string(&app, 80, 24, Theme::mono());
+        assert!(rendered.contains("retry"), "{rendered}");
+        assert!(rendered.contains("q/Esc"), "{rendered}");
+        app.quit = false;
+        app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert!(app.quit);
+
+        app.quit = false;
+        app.apply_attempts = 1;
+        app.apply_successes = 1;
+        app.mode = Mode::Result;
+        let succeeded = labels(&app);
+        assert!(
+            succeeded.iter().any(|label| label == "continue"),
+            "{succeeded:?}"
+        );
+        assert!(
+            !succeeded.iter().any(|label| label == "retry"),
+            "{succeeded:?}"
+        );
+        let rendered = render_setup_string(&app, 80, 24, Theme::mono());
+        assert!(rendered.contains("Press any key to return"), "{rendered}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn confirm_and_loader_confirm_scroll_bounds_and_ranges_are_clamped() {
+        let root = ui_root("panel-scroll");
+        let mut app = settings_bash_app(&root);
+        app.mode = Mode::Confirm {
+            previews: (0..12)
+                .map(|index| PreviewEntry {
+                    kind: ShellKind::Bash,
+                    preview: LoaderPreview {
+                        target: PathBuf::from(format!("/tmp/target-{index}")),
+                        powershell: false,
+                        block: format!("block line {index}\n").repeat(8),
+                    },
+                })
+                .collect(),
+            scroll: 0,
+        };
+        prepare_scroll_metrics(&mut app, Rect::new(0, 0, 80, 24), false);
+        let metrics = app.scroll_metrics;
+        assert!(metrics.max_scroll > 0, "{metrics:?}");
+        assert!(metrics.rows > metrics.height, "{metrics:?}");
+
+        let press = |app: &mut SetupApp, code: KeyCode| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        let scroll = |app: &SetupApp| match app.mode {
+            Mode::Confirm { scroll, .. } => scroll,
+            _ => panic!("confirm mode"),
+        };
+        press(&mut app, KeyCode::Home);
+        assert_eq!(scroll(&app), 0);
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(scroll(&app), metrics.height as u16);
+        press(&mut app, KeyCode::End);
+        assert_eq!(scroll(&app), metrics.max_scroll);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(scroll(&app), metrics.max_scroll, "Down must clamp at end");
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(scroll(&app), metrics.max_scroll);
+        press(&mut app, KeyCode::PageUp);
+        assert_eq!(
+            scroll(&app),
+            metrics.max_scroll.saturating_sub(metrics.height as u16)
+        );
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(scroll(&app), 0);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(scroll(&app), 0, "Up must clamp at start");
+
+        let top = render_setup_string(&app, 80, 24, Theme::mono());
+        assert!(
+            top.contains(&format!("rows 1-{}/{}", metrics.height, metrics.rows)),
+            "{top}"
+        );
+        press(&mut app, KeyCode::End);
+        let bottom = render_setup_string(&app, 80, 24, Theme::mono());
+        assert!(
+            bottom.contains(&format!(
+                "rows {}-{}/{}",
+                metrics.max_scroll as usize + 1,
+                metrics.rows,
+                metrics.rows
+            )),
+            "{bottom}"
+        );
+
+        // LoaderConfirm uses the same bounds and range in its title.
+        let loader_root = ui_root("panel-scroll-loader");
+        let mut loader = settings_bash_app(&loader_root);
+        loader.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        let Mode::LoaderConfirm { plan, .. } = &mut loader.mode else {
+            panic!("loader confirm expected");
+        };
+        plan.block = Some("loader block line\n".repeat(40));
+        prepare_scroll_metrics(&mut loader, Rect::new(0, 0, 80, 24), false);
+        let metrics = loader.scroll_metrics;
+        assert!(metrics.max_scroll > 0, "{metrics:?}");
+        let loader_scroll = |app: &SetupApp| match app.mode {
+            Mode::LoaderConfirm { scroll, .. } => scroll,
+            _ => panic!("loader confirm mode"),
+        };
+        press(&mut loader, KeyCode::End);
+        assert_eq!(loader_scroll(&loader), metrics.max_scroll);
+        press(&mut loader, KeyCode::Down);
+        assert_eq!(loader_scroll(&loader), metrics.max_scroll);
+        press(&mut loader, KeyCode::Home);
+        assert_eq!(loader_scroll(&loader), 0);
+        press(&mut loader, KeyCode::PageDown);
+        assert_eq!(loader_scroll(&loader), metrics.height as u16);
+        let rendered = render_setup_string(&loader, 80, 24, Theme::mono());
+        assert!(
+            rendered.contains(&format!("rows {}-", metrics.height + 1)),
+            "{rendered}"
+        );
+        let _ = std::fs::remove_dir_all(&loader_root);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn standalone_ascii_truncation_uses_ascii_ellipsis() {
+        let root = ui_root(&"ascii-truncate-".repeat(8));
+        let app = settings_bash_app(&root);
+        let rendered = render_setup_string(&app, 80, 24, Theme::ascii_only());
+        assert!(
+            rendered.is_ascii(),
+            "ASCII setup screen leaked non-ASCII:\n{rendered}"
+        );
+        assert!(rendered.contains("loader:"), "{rendered}");
+        assert!(rendered.contains("..."), "{rendered}");
         let _ = std::fs::remove_dir_all(root);
     }
 }

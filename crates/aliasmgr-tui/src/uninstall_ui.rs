@@ -60,6 +60,10 @@ pub struct UninstallState {
     pub error: Option<String>,
     pub scroll: u16,
     pub lang: Language,
+    /// Renderer-computed wrapped-row bounds for the impact/result pane.
+    pub height: usize,
+    pub rows: usize,
+    pub max_scroll: u16,
 }
 
 impl UninstallState {
@@ -82,6 +86,9 @@ impl UninstallState {
             error: None,
             scroll: 0,
             lang,
+            height: 0,
+            rows: 0,
+            max_scroll: 0,
         }
     }
 
@@ -114,12 +121,18 @@ impl UninstallState {
         );
         self.scroll = 0;
         self.error = None;
+        self.height = 0;
+        self.rows = 0;
+        self.max_scroll = 0;
     }
 
     pub fn begin_running(&mut self) {
         self.phase = UninstallPhase::Running;
         self.error = None;
         self.scroll = 0;
+        self.height = 0;
+        self.rows = 0;
+        self.max_scroll = 0;
     }
 
     pub fn on_result(&mut self, report: UninstallReport) {
@@ -127,6 +140,9 @@ impl UninstallState {
         self.report = Some(report);
         self.error = None;
         self.scroll = 0;
+        self.height = 0;
+        self.rows = 0;
+        self.max_scroll = 0;
     }
 
     /// The background worker returned an error (for example the profile
@@ -136,6 +152,9 @@ impl UninstallState {
         self.report = None;
         self.error = Some(message);
         self.scroll = 0;
+        self.height = 0;
+        self.rows = 0;
+        self.max_scroll = 0;
     }
 
     /// The background job could not be started; stay on the current
@@ -161,22 +180,26 @@ impl UninstallState {
     }
 
     fn scroll(&mut self, key: &KeyEvent) {
+        let max = self.max_scroll;
+        let page = self.height.max(1) as u16;
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
-                self.scroll = self.scroll.saturating_add(1);
+                self.scroll = self.scroll.saturating_add(1).min(max);
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                self.scroll = self.scroll.saturating_sub(1);
+                self.scroll = self.scroll.saturating_sub(1).min(max);
             }
             KeyCode::PageDown => {
-                self.scroll = self.scroll.saturating_add(10);
+                self.scroll = self.scroll.saturating_add(page).min(max);
             }
             KeyCode::PageUp => {
-                self.scroll = self.scroll.saturating_sub(10);
+                self.scroll = self.scroll.saturating_sub(page).min(max);
             }
             KeyCode::Home | KeyCode::Char('g') => self.scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => self.scroll = max,
             _ => {}
         }
+        self.scroll = self.scroll.min(max);
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, root: &Path) -> UninstallAction {
@@ -344,7 +367,13 @@ pub(crate) fn key_groups(state: &UninstallState, language: Language) -> Vec<Grou
                     Hint::new("Esc", Key::KeyCancel.text(language)),
                 ],
             ),
-            Group::new(90, vec![Hint::new("j/k", Key::KeyScroll.text(language))]),
+            Group::new(
+                90,
+                vec![
+                    Hint::new("j/k PgUp/PgDn", Key::KeyScroll.text(language)),
+                    Hint::new("Home/End", Key::KeyEnds.text(language)),
+                ],
+            ),
         ],
         UninstallPhase::Confirm => {
             let confirm_label = if state.mode.is_purge() {
@@ -360,7 +389,13 @@ pub(crate) fn key_groups(state: &UninstallState, language: Language) -> Vec<Grou
                         Hint::new("n/Esc", Key::KeyCancel.text(language)),
                     ],
                 ),
-                Group::new(90, vec![Hint::new("j/k", Key::KeyScroll.text(language))]),
+                Group::new(
+                    90,
+                    vec![
+                        Hint::new("j/k PgUp/PgDn", Key::KeyScroll.text(language)),
+                        Hint::new("Home/End", Key::KeyEnds.text(language)),
+                    ],
+                ),
             ]
         }
         UninstallPhase::ConfirmPurge => vec![
@@ -371,14 +406,26 @@ pub(crate) fn key_groups(state: &UninstallState, language: Language) -> Vec<Grou
                     Hint::new("n/Esc", Key::KeyCancel.text(language)),
                 ],
             ),
-            Group::new(90, vec![Hint::new("j/k", Key::KeyScroll.text(language))]),
+            Group::new(
+                90,
+                vec![
+                    Hint::new("j/k PgUp/PgDn", Key::KeyScroll.text(language)),
+                    Hint::new("Home/End", Key::KeyEnds.text(language)),
+                ],
+            ),
         ],
         UninstallPhase::Running => vec![Group::new(
             100,
             vec![Hint::note(Key::FooterUninstallBusyNote.text(language))],
         )],
         UninstallPhase::Result => vec![
-            Group::new(100, vec![Hint::new("j/k", Key::KeyScroll.text(language))]),
+            Group::new(
+                100,
+                vec![
+                    Hint::new("j/k PgUp/PgDn", Key::KeyScroll.text(language)),
+                    Hint::new("Home/End", Key::KeyEnds.text(language)),
+                ],
+            ),
             Group::new(
                 95,
                 vec![
@@ -768,6 +815,26 @@ fn report_lines(state: &UninstallState, theme: Theme) -> Vec<Line<'static>> {
     lines
 }
 
+fn uninstall_lines(state: &UninstallState, theme: Theme) -> Vec<Line<'static>> {
+    match state.phase {
+        UninstallPhase::Result => report_lines(state, theme),
+        _ => plan_lines(state, theme),
+    }
+}
+
+/// Computes wrapped-row scroll bounds for the uninstall pane (impact preview,
+/// confirmations and result) so key handling clamps to real content.
+pub(crate) fn prepare_metrics(state: &mut UninstallState, area: Rect, theme: Theme) {
+    let lines = uninstall_lines(state, theme);
+    let inner_width = area.width.saturating_sub(2).max(1) as usize;
+    let inner_height = area.height.saturating_sub(2).max(1) as usize;
+    let rows = crate::ui::wrapped_rows(&lines, inner_width);
+    state.height = inner_height;
+    state.rows = rows;
+    state.max_scroll = rows.saturating_sub(inner_height).min(u16::MAX as usize) as u16;
+    state.scroll = state.scroll.min(state.max_scroll);
+}
+
 pub(crate) fn render_in(frame: &mut Frame, area: Rect, state: &UninstallState, theme: Theme) {
     let language = state.lang;
     let title_key = match state.phase {
@@ -777,15 +844,25 @@ pub(crate) fn render_in(frame: &mut Frame, area: Rect, state: &UninstallState, t
         UninstallPhase::Running => Key::UninstallTitleRunning,
         UninstallPhase::Result => Key::UninstallTitleResult,
     };
-    let lines = match state.phase {
-        UninstallPhase::Result => report_lines(state, theme),
-        _ => plan_lines(state, theme),
+    let lines = uninstall_lines(state, theme);
+    let scroll = state.scroll.min(state.max_scroll);
+    let base_title = title_key.text(language);
+    let title = if state.max_scroll > 0 {
+        let first = (scroll as usize + 1).min(state.rows);
+        let last = (scroll as usize + state.height).min(state.rows);
+        format!(
+            "{}  {}",
+            base_title,
+            tr!(language, Key::RowsRange, first, last, state.rows)
+        )
+    } else {
+        base_title.to_string()
     };
     frame.render_widget(
         Paragraph::new(Text::from(lines))
-            .block(block(title_key.text(language), theme))
+            .block(block(&title, theme))
             .wrap(Wrap { trim: false })
-            .scroll((state.scroll, 0)),
+            .scroll((scroll, 0)),
         area,
     );
 }
@@ -999,6 +1076,8 @@ mod tests {
         .unwrap();
         state.on_result(report);
         assert_eq!(state.phase, UninstallPhase::Result);
+        prepare_metrics(&mut state, Rect::new(0, 0, 80, 12), Theme::mono());
+        assert!(state.max_scroll > 0);
         assert_eq!(
             state.handle_key(key(KeyCode::Char('j')), &root),
             UninstallAction::None
@@ -1061,6 +1140,83 @@ mod tests {
         );
         assert_eq!(Key::ScreenUninstall.text(Language::Zh), "卸载");
         assert_eq!(Key::FocusUninstall.text(Language::En), "uninstall");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scroll_bounds_clamp_with_pages_home_end_and_title_rows_range() {
+        let _home = crate::test_support::HomeGuard::new("uninstall-ui-scroll");
+        let root = isolated_root("scroll-bounds");
+        seed(&root);
+        let mut state = UninstallState::new(&root, Language::En);
+        state.on_job_error("long failure detail ".repeat(80));
+        prepare_metrics(&mut state, Rect::new(0, 0, 80, 16), Theme::mono());
+        let metrics = (state.height, state.rows, state.max_scroll);
+        assert!(metrics.2 > 0, "{metrics:?}");
+        assert!(metrics.1 > metrics.0, "{metrics:?}");
+
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('j')), &root),
+            UninstallAction::None
+        );
+        assert_eq!(state.scroll, 1);
+        assert_eq!(
+            state.handle_key(key(KeyCode::End), &root),
+            UninstallAction::None
+        );
+        assert_eq!(state.scroll, state.max_scroll);
+        for code in [KeyCode::Char('j'), KeyCode::Down, KeyCode::PageDown] {
+            state.handle_key(key(code), &root);
+            assert_eq!(state.scroll, state.max_scroll, "{code:?} must clamp");
+        }
+        state.handle_key(key(KeyCode::PageUp), &root);
+        assert_eq!(
+            state.scroll,
+            state.max_scroll.saturating_sub(state.height as u16)
+        );
+        state.handle_key(key(KeyCode::Char('G')), &root);
+        assert_eq!(state.scroll, state.max_scroll);
+        state.handle_key(key(KeyCode::Home), &root);
+        assert_eq!(state.scroll, 0);
+        for code in [KeyCode::Char('k'), KeyCode::Up, KeyCode::PageUp] {
+            state.handle_key(key(code), &root);
+            assert_eq!(state.scroll, 0, "{code:?} must clamp at start");
+        }
+        state.handle_key(key(KeyCode::Char('g')), &root);
+        assert_eq!(state.scroll, 0);
+
+        let render_text = |state: &UninstallState| -> String {
+            let backend = ratatui::backend::TestBackend::new(80, 16);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| render_in(frame, frame.area(), state, Theme::mono()))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut output = String::new();
+            for y in 0..16 {
+                for x in 0..80 {
+                    output.push_str(buffer[(x, y)].symbol());
+                }
+                output.push('\n');
+            }
+            output
+        };
+        let top = render_text(&state);
+        assert!(
+            top.contains(&format!("rows 1-{}/{}", state.height, state.rows)),
+            "{top}"
+        );
+        state.handle_key(key(KeyCode::End), &root);
+        let bottom = render_text(&state);
+        assert!(
+            bottom.contains(&format!(
+                "rows {}-{}/{}",
+                state.scroll as usize + 1,
+                state.rows,
+                state.rows
+            )),
+            "{bottom}"
+        );
         let _ = fs::remove_dir_all(root);
     }
 }

@@ -1356,10 +1356,31 @@ impl App {
     /// list sub-inputs own their keys). On every other screen `?` opens Help
     /// and Esc returns to it unchanged.
     fn help_shortcut_blocked(&self) -> bool {
-        self.modal.is_some() || matches!(self.screen, Screen::Editor(_)) || self.text_input_active()
+        if self.modal.is_some() {
+            return true;
+        }
+        match &self.screen {
+            Screen::Editor(editor) => {
+                editor.saving || editor.field.is_text() || editor.list_input.is_some()
+            }
+            _ => self.text_input_active(),
+        }
     }
 
     fn open_status_messages(&mut self) {
+        if let Screen::ShellSetup(state) = &self.screen {
+            // The embedded setup owns its visible status; never show the old
+            // App status/history behind it.
+            let lines = vec![format!("[info] {}", text::one_line(state.status_text()))];
+            self.modal = Some(Modal::Message {
+                title: tr!(self.lang, Key::StatusHistoryTitle).to_string(),
+                lines,
+                scroll: 0,
+            });
+            self.modal_scroll = 0;
+            self.dirty = true;
+            return;
+        }
         let mut lines: Vec<String> = Vec::new();
         let mut push = |kind: StatusKind, text: &str| {
             let prefix = match kind {
@@ -12611,6 +12632,135 @@ mod tests {
         );
         let after = render_app_string(&mut app, 80, 24);
         assert!(!after.contains("busy:"), "busy indicator stuck: {after}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn embedded_shell_setup_message_view_uses_setup_status_not_stale_app_status() {
+        let (root, mut app) = app_with_two();
+        app.set_status(StatusKind::Error, "old app failure");
+        app.status_history.push(Status {
+            kind: StatusKind::Error,
+            text: "old history failure".into(),
+        });
+        let paths = AppPaths { root: root.clone() };
+        let mut setup = SetupApp::new_with_origin(paths, SetupOrigin::FirstRun, &[]).unwrap();
+        setup.inject_rows_for_test(Vec::new());
+        let setup_status = setup.status_text().to_string();
+        assert!(!setup_status.is_empty());
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        app.handle_key(key(KeyCode::Char('m')));
+        match &app.modal {
+            Some(Modal::Message { lines, .. }) => {
+                assert_eq!(lines.len(), 1, "{lines:?}");
+                assert!(lines[0].starts_with("[info] "), "{lines:?}");
+                assert!(lines[0].contains(&setup_status), "{lines:?}");
+                assert!(!lines[0].contains("old app failure"), "{lines:?}");
+                assert!(
+                    !lines
+                        .iter()
+                        .any(|line| line.contains("old history failure")),
+                    "hidden App status history must not leak: {lines:?}"
+                );
+            }
+            other => panic!("setup message modal expected, got {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn editor_non_text_fields_route_help_but_text_and_list_inputs_keep_question_mark() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('e')));
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.set_field(Field::FixedArgs);
+        }
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(
+            matches!(app.screen, Screen::Help(_)),
+            "non-text editor field must open Help"
+        );
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Editor(editor) => assert_eq!(editor.field, Field::FixedArgs),
+            other => panic!("Esc must restore the editor: {other:?}"),
+        }
+
+        // A list sub-editor owns `?` as text.
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.list_input = Some(TextInput::new("value"));
+        }
+        app.handle_key(key(KeyCode::Char('?')));
+        match &app.screen {
+            Screen::Editor(editor) => {
+                assert_eq!(
+                    editor.list_input.as_ref().map(|input| input.value()),
+                    Some("value?")
+                );
+            }
+            other => panic!("list input must keep `?`: {other:?}"),
+        }
+
+        // A text field also keeps `?` as a character.
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.list_input = None;
+            editor.set_field(Field::Name);
+        }
+        app.handle_key(key(KeyCode::Char('?')));
+        match &app.screen {
+            Screen::Editor(editor) => assert!(editor.input.value().ends_with('?')),
+            other => panic!("text field must keep `?`: {other:?}"),
+        }
+
+        // A saving non-text editor keeps its keys (no Help while saving).
+        if let Screen::Editor(editor) = &mut app.screen {
+            editor.set_field(Field::FixedArgs);
+            editor.saving = true;
+        }
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Editor(_)));
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn app_propagates_busy_jobs_to_shell_setup_confirmation() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('S')));
+        let Screen::Settings(state) = &mut app.screen else {
+            panic!("settings expected");
+        };
+        state.set_field(crate::settings::SettingsField::ShellIntegration);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.screen, Screen::ShellSetup(_)));
+        if let Screen::ShellSetup(state) = &mut app.screen {
+            state.set_confirm_mode_for_test();
+        }
+        app.jobs.mark_running_for_test(JobKind::Sync);
+        app.handle_key(key(KeyCode::Char('y')));
+        match &app.screen {
+            Screen::ShellSetup(state) => {
+                assert!(
+                    state.status_text().contains("background job"),
+                    "{}",
+                    state.status_text()
+                );
+                let labels: Vec<String> = state
+                    .key_groups_for_mode()
+                    .into_iter()
+                    .flat_map(|group| group.hints)
+                    .map(|hint| hint.label)
+                    .collect();
+                assert!(
+                    labels.iter().any(|label| label == "apply"),
+                    "blocked confirm must remain in Confirm mode: {labels:?}"
+                );
+            }
+            other => panic!("shell setup expected, got {other:?}"),
+        }
+        assert!(app.jobs.is_busy());
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }
