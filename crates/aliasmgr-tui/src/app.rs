@@ -411,6 +411,13 @@ pub struct App {
     /// Screen replaced by the shell setup panel (editor or settings), restored
     /// when the panel closes so drafts are never discarded.
     suspended: Option<Box<Screen>>,
+    /// Screen suspended while Help is open (`?`), restored on Esc with its
+    /// draft, scroll offset and sub-state intact.
+    help_return: Option<Box<Screen>>,
+    /// Set when Esc abandons a read-only background job (Import preview /
+    /// Doctor); its late result must clear state without popping a result or
+    /// touching the current screen.
+    abandoned_read_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -578,6 +585,8 @@ impl App {
             pending_shell_notices: Vec::new(),
             shell_notices_ignored: Vec::new(),
             suspended: None,
+            help_return: None,
+            abandoned_read_only: false,
         };
         app.recompute_visible();
         match recovery {
@@ -1131,6 +1140,9 @@ impl App {
         if let Some(screen) = &mut self.suspended {
             Self::apply_language_to_screen(screen, language);
         }
+        if let Some(screen) = &mut self.help_return {
+            Self::apply_language_to_screen(screen, language);
+        }
         Self::apply_language_to_screen(&mut self.screen, language);
     }
 
@@ -1303,6 +1315,26 @@ impl App {
         }
     }
 
+    /// True when `?` belongs to the current context instead of opening Help:
+    /// active text inputs (filter, editor fields/sub-inputs, settings text
+    /// fields, import/export path input, shell path input) and modals. On
+    /// every other screen `?` opens Help and Esc returns to it unchanged.
+    fn help_shortcut_blocked(&self) -> bool {
+        if self.filter.active || self.modal.is_some() {
+            return true;
+        }
+        match &self.screen {
+            // The editor's fields and list sub-inputs own every key; `?` is
+            // never taken from it.
+            Screen::Editor(_) => true,
+            Screen::Settings(state) => state.field.is_text(),
+            Screen::Import(state) => state.phase == ImportPhase::Input && !state.busy,
+            Screen::Export(state) => state.phase == ExportPhase::Input && !state.busy,
+            Screen::ShellSetup(state) => state.accepts_text_input(),
+            _ => false,
+        }
+    }
+
     fn open_status_messages(&mut self) {
         let mut lines: Vec<String> = Vec::new();
         let mut push = |kind: StatusKind, text: &str| {
@@ -1389,6 +1421,17 @@ impl App {
             && matches!(key.code, KeyCode::Char('!') | KeyCode::Char('m'))
         {
             self.open_status_messages();
+            return;
+        }
+        // `?` opens Help from every non-text-input screen and remembers the
+        // originating screen so Esc returns to it with its state preserved.
+        // Text inputs (including modal text fields) keep `?` as a character.
+        if !self.help_shortcut_blocked()
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('?'))
+        {
+            self.open_help();
             return;
         }
         match &mut self.screen {
@@ -1542,6 +1585,7 @@ impl App {
             }
         }
         dirty(&self.screen)
+            || self.help_return.as_deref().is_some_and(dirty)
             || self.sync_report_return.as_deref().is_some_and(dirty)
             || self.suspended.as_deref().is_some_and(dirty)
     }
@@ -1580,6 +1624,19 @@ impl App {
             }
         }
         None
+    }
+
+    /// Marks the running read-only job as abandoned so its late result is
+    /// discarded instead of popping a result over the current screen.
+    fn abandon_read_only_job(&mut self) -> bool {
+        let abandon = self
+            .jobs
+            .running()
+            .is_some_and(|kind| matches!(kind, JobKind::ImportPreview { .. } | JobKind::Doctor));
+        if abandon {
+            self.abandoned_read_only = true;
+        }
+        abandon
     }
 
     /// Current job label and whether it is read-only (safe to abandon).
@@ -2110,11 +2167,25 @@ impl App {
     }
 
     fn open_help(&mut self) {
-        self.screen = Screen::Help(ScrollState {
+        if matches!(self.screen, Screen::Help(_)) {
+            return;
+        }
+        let help = Screen::Help(ScrollState {
             title: tr!(self.lang, Key::HelpTitle).to_string(),
             lines: help_lines_in(self.lang),
             scroll: 0,
         });
+        let previous = std::mem::replace(&mut self.screen, help);
+        self.help_return = Some(Box::new(previous));
+        self.dirty = true;
+    }
+
+    fn close_help(&mut self) {
+        self.screen = self
+            .help_return
+            .take()
+            .map(|screen| *screen)
+            .unwrap_or(Screen::Browse);
         self.dirty = true;
     }
 
@@ -2517,6 +2588,27 @@ impl App {
     }
 
     fn handle_import_key(&mut self, key: KeyEvent) {
+        // A running read-only preview can be abandoned with Esc: leave the
+        // screen and ignore its late result. A confirming import writes data
+        // and stays non-cancellable (state.handle_key ignores keys while busy).
+        if is_actionable(&key)
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && key.code == KeyCode::Esc
+        {
+            if let Screen::Import(state) = &self.screen {
+                if state.busy && state.phase == ImportPhase::Preview {
+                    self.abandon_read_only_job();
+                    self.screen = Screen::Browse;
+                    self.set_status(
+                        StatusKind::Info,
+                        tr!(self.lang, Key::ImportPreviewAbandoned),
+                    );
+                    self.dirty = true;
+                    return;
+                }
+            }
+        }
         let action = match &mut self.screen {
             Screen::Import(state) => state.handle_key(key),
             _ => return,
@@ -2767,6 +2859,8 @@ impl App {
 
     fn handle_doctor_key(&mut self, key: KeyEvent) {
         let mut action = None;
+        let busy = matches!(&self.screen, Screen::Doctor(state) if state.busy);
+        let mut abandon = false;
         let metrics = self.doctor_metrics();
         let ranges = self.doctor_finding_rows.clone();
         let page = metrics.height.max(1) as u16;
@@ -2776,7 +2870,10 @@ impl App {
                 return;
             };
             match key.code {
-                KeyCode::Esc => action = Some(DoctorAction::Back),
+                KeyCode::Esc => {
+                    abandon = busy;
+                    action = Some(DoctorAction::Back);
+                }
                 KeyCode::Char('q') => action = Some(DoctorAction::Quit),
                 KeyCode::Char('s') => action = Some(DoctorAction::Sync),
                 KeyCode::Char('r') => action = Some(DoctorAction::Rescan),
@@ -2814,7 +2911,17 @@ impl App {
             state.scroll = state.scroll.min(end);
         }
         match action {
-            Some(DoctorAction::Back) => self.screen = Screen::Browse,
+            Some(DoctorAction::Back) => {
+                if abandon {
+                    // Leaving a running read-only scan abandons it: its late
+                    // result is discarded and never touches the new screen.
+                    self.abandon_read_only_job();
+                    self.screen = Screen::Browse;
+                    self.set_status(StatusKind::Info, tr!(self.lang, Key::DoctorRunAbandoned));
+                } else {
+                    self.screen = Screen::Browse;
+                }
+            }
             Some(DoctorAction::Quit) => self.request_quit(),
             Some(DoctorAction::Sync) => self.start_sync(),
             Some(DoctorAction::Rescan) => self.start_doctor(),
@@ -2936,7 +3043,11 @@ impl App {
             _ => return,
         }
         if back {
-            self.screen = Screen::Browse;
+            if matches!(self.screen, Screen::Help(_)) {
+                self.close_help();
+            } else {
+                self.screen = Screen::Browse;
+            }
         } else if quit {
             self.request_quit();
         }
@@ -3757,7 +3868,33 @@ impl App {
         }
     }
 
+    /// Applies a worker outcome. When Help is open the originating screen is
+    /// kept behind it: the result updates that screen in place and Help stays
+    /// on top, so a background job never yanks the user out of Help.
     fn apply_job_outcome(&mut self, outcome: data::JobOutcome) {
+        if matches!(self.screen, Screen::Help(_)) {
+            if let Some(underlying) = self.help_return.take() {
+                let help = std::mem::replace(&mut self.screen, *underlying);
+                self.apply_job_outcome_inner(outcome);
+                self.help_return = Some(Box::new(std::mem::replace(&mut self.screen, help)));
+                return;
+            }
+        }
+        self.apply_job_outcome_inner(outcome);
+    }
+
+    fn apply_job_outcome_inner(&mut self, outcome: data::JobOutcome) {
+        // An abandoned read-only job (Esc on Import preview / Doctor) must
+        // neither pop a result nor overwrite the current screen or status.
+        let abandoned = std::mem::take(&mut self.abandoned_read_only);
+        if abandoned
+            && matches!(
+                &outcome.kind,
+                JobKind::ImportPreview { .. } | JobKind::Doctor
+            )
+        {
+            return;
+        }
         let retried = matches!(&outcome.kind, JobKind::SyncRetry(_));
         let auto_reason = match &outcome.kind {
             JobKind::AutoSync { reason, .. } | JobKind::AutoSyncAll { reason } => {
@@ -3977,60 +4114,104 @@ impl App {
                     );
                 }
             }
-            JobResult::Doctor(Ok(findings)) => {
-                if let Screen::Doctor(state) = &mut self.screen {
-                    state.findings = findings;
-                    state.selected = 0;
-                    state.scroll = 0;
-                    state.busy = false;
-                    state.error = None;
+            JobResult::Doctor(result) => {
+                let on_origin = matches!(self.screen, Screen::Doctor(_));
+                if !on_origin {
+                    // The user moved away (F6/stashed report). Clear the
+                    // suspended screen's busy flag without popping a result
+                    // over the active screen.
+                    if let Some(Screen::Doctor(state)) = self.sync_report_return.as_deref_mut() {
+                        state.busy = false;
+                    } else if let Some(Screen::Doctor(state)) = self.help_return.as_deref_mut() {
+                        state.busy = false;
+                    }
+                    return;
                 }
-                let count = match &self.screen {
-                    Screen::Doctor(state) => state.findings.len(),
-                    _ => 0,
+                match result {
+                    Ok(findings) => {
+                        if let Screen::Doctor(state) = &mut self.screen {
+                            state.findings = findings;
+                            state.selected = 0;
+                            state.scroll = 0;
+                            state.busy = false;
+                            state.error = None;
+                        }
+                        let count = match &self.screen {
+                            Screen::Doctor(state) => state.findings.len(),
+                            _ => 0,
+                        };
+                        self.set_status(
+                            StatusKind::Info,
+                            tr!(self.lang, Key::DoctorFinished, count),
+                        );
+                    }
+                    Err(error) => {
+                        if let Screen::Doctor(state) = &mut self.screen {
+                            state.busy = false;
+                            state.error = Some(error.clone());
+                        }
+                        self.set_status(
+                            StatusKind::Error,
+                            tr!(self.lang, Key::DoctorFailedStatus, error),
+                        );
+                    }
+                }
+            }
+            JobResult::ImportPreview(result) => {
+                let counts = match &result {
+                    Ok(report) => Some((
+                        report.imported.len(),
+                        report.skipped.len(),
+                        report.unsupported.len(),
+                        report.warnings.len(),
+                    )),
+                    Err(_) => None,
                 };
-                self.set_status(StatusKind::Info, tr!(self.lang, Key::DoctorFinished, count));
-            }
-            JobResult::Doctor(Err(error)) => {
-                if let Screen::Doctor(state) = &mut self.screen {
-                    state.busy = false;
-                    state.error = Some(error.clone());
+                let on_origin = matches!(self.screen, Screen::Import(_));
+                if !on_origin {
+                    // Clear the suspended Import screen's busy state without
+                    // switching or overwriting the active screen/status.
+                    if let Some(Screen::Import(state)) = self.sync_report_return.as_deref_mut() {
+                        match result {
+                            Ok(report) => state.on_preview(report),
+                            Err(error) => state.on_error(error),
+                        }
+                    } else if let Some(Screen::Import(state)) = self.help_return.as_deref_mut() {
+                        match result {
+                            Ok(report) => state.on_preview(report),
+                            Err(error) => state.on_error(error),
+                        }
+                    }
+                    return;
                 }
-                self.set_status(
-                    StatusKind::Error,
-                    tr!(self.lang, Key::DoctorFailedStatus, error),
-                );
-            }
-            JobResult::ImportPreview(Ok(report)) => {
-                let counts = (
-                    report.imported.len(),
-                    report.skipped.len(),
-                    report.unsupported.len(),
-                    report.warnings.len(),
-                );
-                if let Screen::Import(state) = &mut self.screen {
-                    state.on_preview(report);
+                match result {
+                    Ok(report) => {
+                        if let Screen::Import(state) = &mut self.screen {
+                            state.on_preview(report);
+                        }
+                        let counts = counts.expect("ok counts");
+                        self.set_status(
+                            StatusKind::Info,
+                            tr!(
+                                self.lang,
+                                Key::ImportPreviewCounts,
+                                counts.0,
+                                counts.1,
+                                counts.2,
+                                counts.3
+                            ),
+                        );
+                    }
+                    Err(error) => {
+                        if let Screen::Import(state) = &mut self.screen {
+                            state.on_error(error.clone());
+                        }
+                        self.set_status(
+                            StatusKind::Error,
+                            tr!(self.lang, Key::ImportPreviewFailed, error),
+                        );
+                    }
                 }
-                self.set_status(
-                    StatusKind::Info,
-                    tr!(
-                        self.lang,
-                        Key::ImportPreviewCounts,
-                        counts.0,
-                        counts.1,
-                        counts.2,
-                        counts.3
-                    ),
-                );
-            }
-            JobResult::ImportPreview(Err(error)) => {
-                if let Screen::Import(state) = &mut self.screen {
-                    state.on_error(error.clone());
-                }
-                self.set_status(
-                    StatusKind::Error,
-                    tr!(self.lang, Key::ImportPreviewFailed, error),
-                );
             }
             JobResult::ImportConfirm(Ok(report)) => {
                 let counts = (
@@ -4694,6 +4875,9 @@ pub fn help_lines_in(language: Language) -> Vec<String> {
         tr!(language, Key::HelpLineNotes4).to_string(),
         tr!(language, Key::HelpLineNotes5).to_string(),
         tr!(language, Key::HelpLineNotes6).to_string(),
+        tr!(language, Key::HelpLineNotes7).to_string(),
+        tr!(language, Key::HelpLineNotes8).to_string(),
+        tr!(language, Key::HelpLineNotes9).to_string(),
         String::new(),
         tr!(language, Key::HelpLineUninstall).to_string(),
         tr!(language, Key::HelpLineUninstall1).to_string(),
@@ -10277,6 +10461,720 @@ mod tests {
             panic!("editor restored");
         };
         assert!(!editor.saving, "save failure must clear editor.saving");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn help_opens_from_non_text_screens_and_esc_restores_state() {
+        let (root, mut app) = app_with_two();
+        let alias = app
+            .snapshot
+            .aliases
+            .iter()
+            .find(|alias| alias.name == "gs")
+            .cloned()
+            .unwrap();
+
+        // Settings on a non-text field keeps draft, field and scroll.
+        app.handle_key(key(KeyCode::Char('S')));
+        {
+            let Screen::Settings(state) = &mut app.screen else {
+                panic!("settings screen");
+            };
+            state.draft.allow_relative_paths = !state.draft.allow_relative_paths;
+            state.set_field(SettingsField::DefaultShell);
+            state.scroll = 4;
+        }
+        let draft_before = match &app.screen {
+            Screen::Settings(state) => state.draft.clone(),
+            _ => unreachable!(),
+        };
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(
+            matches!(app.screen, Screen::Help(_)),
+            "? must open Help from Settings"
+        );
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Settings(state) => {
+                assert_eq!(state.draft, draft_before);
+                assert_eq!(state.field, SettingsField::DefaultShell);
+                assert_eq!(state.scroll, 4);
+            }
+            other => panic!("Esc must return to Settings: {other:?}"),
+        }
+
+        // Preview
+        app.screen = Screen::Preview(PreviewState {
+            alias: Box::new(alias.clone()),
+            shells: vec![ShellKind::Bash],
+            index: 0,
+            body: "body".into(),
+            error: None,
+            scroll: 7,
+            mode: PreviewMode::Alias,
+        });
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Preview(state) => {
+                assert_eq!(state.scroll, 7);
+                assert_eq!(state.alias.name, "gs");
+            }
+            other => panic!("Esc must return to Preview: {other:?}"),
+        }
+
+        // Doctor
+        app.screen = Screen::Doctor(DoctorState {
+            findings: Vec::new(),
+            selected: 0,
+            scroll: 3,
+            busy: false,
+            error: None,
+        });
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Doctor(state) => assert_eq!(state.scroll, 3),
+            other => panic!("Esc must return to Doctor: {other:?}"),
+        }
+
+        // Sync report (retains its own return stack underneath Help)
+        app.screen = Screen::SyncReport(SyncReportState {
+            run: SyncRun {
+                revision: 3,
+                results: Vec::new(),
+            },
+            scroll: 2,
+            retry: true,
+            auto: None,
+        });
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::SyncReport(state) => {
+                assert_eq!(state.scroll, 2);
+                assert!(state.retry);
+                assert_eq!(state.run.revision, 3);
+            }
+            other => panic!("Esc must return to SyncReport: {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // Bulk result
+        app.screen = Screen::BulkResult(BulkResultState {
+            operation: BulkOperation::Delete,
+            results: Vec::new(),
+            sync: "off".into(),
+            scroll: 1,
+        });
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::BulkResult(state) => assert_eq!(state.scroll, 1),
+            other => panic!("Esc must return to BulkResult: {other:?}"),
+        }
+
+        // Import preview (non-input phase)
+        app.screen = Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(PathBuf::from("in.json")),
+            strategy: aliasmgr_core::transfer::ConflictStrategy::Ask,
+            phase: ImportPhase::Preview,
+            report: None,
+            error: None,
+            busy: false,
+            scroll: 3,
+            height: 0,
+            max_scroll: 10,
+            lang: Language::En,
+        });
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Import(state) => {
+                assert_eq!(state.phase, ImportPhase::Preview);
+                assert_eq!(state.scroll, 3);
+                assert_eq!(state.path, Some(PathBuf::from("in.json")));
+            }
+            other => panic!("Esc must return to Import: {other:?}"),
+        }
+
+        // Export overwrite confirmation
+        app.screen = Screen::Export(ExportState {
+            path_input: TextInput::new("out.json"),
+            path: Some(PathBuf::from("out.json")),
+            phase: ExportPhase::ConfirmOverwrite,
+            summary: None,
+            error: None,
+            busy: false,
+            scroll: 2,
+            height: 0,
+            max_scroll: 5,
+            lang: Language::En,
+        });
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Export(state) => {
+                assert_eq!(state.phase, ExportPhase::ConfirmOverwrite);
+                assert_eq!(state.scroll, 2);
+                assert_eq!(state.path, Some(PathBuf::from("out.json")));
+            }
+            other => panic!("Esc must return to Export: {other:?}"),
+        }
+
+        // Uninstall
+        let mut uninstall = UninstallState::new(&root, Language::En);
+        uninstall.phase = UninstallPhase::Confirm;
+        uninstall.scroll = 2;
+        app.screen = Screen::Uninstall(Box::new(uninstall));
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Uninstall(state) => {
+                assert_eq!(state.phase, UninstallPhase::Confirm);
+                assert_eq!(state.scroll, 2);
+            }
+            other => panic!("Esc must return to Uninstall: {other:?}"),
+        }
+
+        // Shell setup (non-text mode)
+        let paths = AppPaths { root: root.clone() };
+        let mut setup = SetupApp::new_with_origin(paths, SetupOrigin::FirstRun, &[]).unwrap();
+        setup.inject_rows_for_test(vec![ShellInstallation {
+            kind: ShellKind::Bash,
+            executable: None,
+            detected: false,
+            source: detection::ShellDetectionSource::NotFound,
+            version: None,
+            wsl: false,
+        }]);
+        setup.set_confirm_mode_for_test();
+        let labels_before = |setup: &SetupApp| -> Vec<String> {
+            setup
+                .key_groups_for_mode()
+                .into_iter()
+                .flat_map(|group| group.hints)
+                .map(|hint| hint.label)
+                .collect()
+        };
+        let before = labels_before(&setup);
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::ShellSetup(state) => assert_eq!(labels_before(state), before),
+            other => panic!("Esc must return to ShellSetup: {other:?}"),
+        }
+        assert!(app.help_return.is_none());
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn help_keeps_an_unsaved_settings_draft_protected_on_ctrl_c() {
+        let (root, mut app) = app_with_two();
+        app.handle_key(key(KeyCode::Char('S')));
+        if let Screen::Settings(state) = &mut app.screen {
+            state.draft.allow_relative_paths = !state.draft.allow_relative_paths;
+            state.set_field(SettingsField::DefaultShell);
+        }
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(
+            matches!(app.modal, Some(Modal::ConfirmQuit)),
+            "an unsaved Settings draft behind Help must prompt before quitting"
+        );
+        assert!(!app.should_quit);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn help_shortcut_stays_a_character_in_text_inputs_and_modals() {
+        let (root, mut app) = app_with_two();
+
+        // Filter editing keeps `?` as a search character.
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(app.filter.active);
+        assert_eq!(app.filter.input.value(), "?");
+        assert!(matches!(app.screen, Screen::Browse));
+        app.handle_key(key(KeyCode::Esc));
+
+        // Editor text field.
+        app.handle_key(key(KeyCode::Char('e')));
+        app.handle_key(key(KeyCode::Char('?')));
+        match &app.screen {
+            Screen::Editor(editor) => assert!(editor.input.value().ends_with('?')),
+            other => panic!("editor must keep `?` as text: {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+        if matches!(app.modal, Some(Modal::ConfirmDiscard)) {
+            app.handle_key(key(KeyCode::Char('y')));
+        }
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // Import and export path inputs.
+        app.handle_key(key(KeyCode::Char('I')));
+        app.handle_key(key(KeyCode::Char('?')));
+        match &app.screen {
+            Screen::Import(state) => {
+                assert_eq!(state.phase, ImportPhase::Input);
+                assert_eq!(state.path_input.value(), "?");
+            }
+            other => panic!("import input must keep `?`: {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Char('X')));
+        app.handle_key(key(KeyCode::Char('?')));
+        match &app.screen {
+            Screen::Export(state) => {
+                assert_eq!(state.phase, ExportPhase::Input);
+                assert_eq!(state.path_input.value(), "?");
+            }
+            other => panic!("export input must keep `?`: {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+
+        // Settings text field.
+        app.handle_key(key(KeyCode::Char('S')));
+        if let Screen::Settings(state) = &mut app.screen {
+            state.set_field(SettingsField::RcKeep);
+            state.input = TextInput::default();
+        }
+        app.handle_key(key(KeyCode::Char('?')));
+        match &app.screen {
+            Screen::Settings(state) => {
+                assert_eq!(state.field, SettingsField::RcKeep);
+                assert_eq!(state.input.value(), "?");
+            }
+            other => panic!("settings text field must keep `?`: {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+        if matches!(app.modal, Some(Modal::ConfirmDiscard)) {
+            app.handle_key(key(KeyCode::Char('y')));
+        }
+        assert!(matches!(app.screen, Screen::Browse));
+
+        // Rename modal text field.
+        app.handle_key(key(KeyCode::Char('r')));
+        app.handle_key(key(KeyCode::Char('?')));
+        match &app.modal {
+            Some(Modal::Rename { input, .. }) => assert!(input.value().ends_with('?')),
+            other => panic!("rename modal must keep `?`: {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Esc));
+
+        // A non-text modal never turns `?` into Help and stays open.
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.modal, Some(Modal::ConfirmDelete { .. })));
+        assert!(matches!(app.screen, Screen::Browse));
+        app.handle_key(key(KeyCode::Esc));
+
+        // Shell setup path input.
+        let paths = AppPaths { root: root.clone() };
+        let mut setup = SetupApp::new_with_origin(paths, SetupOrigin::FirstRun, &[]).unwrap();
+        setup.inject_rows_for_test(Vec::new());
+        setup.set_path_input_for_test(ShellKind::Bash);
+        app.screen = Screen::ShellSetup(Box::new(setup));
+        app.handle_key(key(KeyCode::Char('?')));
+        match &app.screen {
+            Screen::ShellSetup(state) => {
+                assert_eq!(state.path_input_values_for_test().unwrap().0, "?");
+            }
+            other => panic!("shell path input must keep `?`: {other:?}"),
+        }
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_only_esc_abandons_preview_or_doctor_and_late_results_are_ignored() {
+        // Import preview succeeds late: ignored entirely.
+        let (root, mut app) = app_with_two();
+        let path = PathBuf::from("in.json");
+        let strategy = aliasmgr_core::transfer::ConflictStrategy::Ask;
+        app.screen = Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(path.clone()),
+            strategy,
+            phase: ImportPhase::Preview,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.mark_running_for_test(JobKind::ImportPreview {
+            path: path.clone(),
+            strategy,
+        });
+        app.handle_key(key(KeyCode::Esc));
+        assert!(
+            matches!(app.screen, Screen::Browse),
+            "Esc abandons the read-only preview and leaves the screen"
+        );
+        assert!(app.abandoned_read_only);
+        assert!(app.status.text.contains("abandoned"), "{}", app.status.text);
+        let status_before = app.status.text.clone();
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportPreview {
+                path: path.clone(),
+                strategy,
+            },
+            result: JobResult::ImportPreview(Ok(crate::data::ImportReportSummary {
+                imported: vec!["late".into()],
+                skipped: vec![],
+                unsupported: vec![],
+                warnings: vec![],
+                strategy,
+                path: path.clone(),
+                format: "JSON",
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Browse));
+        assert_eq!(
+            app.status.text, status_before,
+            "late preview result must not pop a status or switch screens"
+        );
+        assert!(!app.jobs.is_busy());
+        assert!(!app.abandoned_read_only);
+        assert!(app.modal.is_none());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Import preview failure late: also ignored.
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(path.clone()),
+            strategy,
+            phase: ImportPhase::Preview,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.mark_running_for_test(JobKind::ImportPreview {
+            path: path.clone(),
+            strategy,
+        });
+        app.handle_key(key(KeyCode::Esc));
+        let status_before = app.status.text.clone();
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportPreview {
+                path: path.clone(),
+                strategy,
+            },
+            result: JobResult::ImportPreview(Err("late preview failure".into())),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Browse));
+        assert_eq!(app.status.text, status_before);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Doctor scan abandoned with Esc: late findings never appear.
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::Doctor(DoctorState {
+            findings: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            busy: true,
+            error: None,
+        });
+        app.jobs.mark_running_for_test(JobKind::Doctor);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(app.abandoned_read_only);
+        assert!(app.status.text.contains("abandoned"), "{}", app.status.text);
+        let status_before = app.status.text.clone();
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Doctor,
+            result: JobResult::Doctor(Ok(vec![DoctorFinding {
+                shell: Some(ShellKind::Bash),
+                severity: "warning",
+                code: "sync_failed",
+                message: "late finding".into(),
+                action: None,
+                detail: None,
+            }])),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Browse));
+        assert_eq!(app.status.text, status_before);
+        assert!(!app.jobs.is_busy());
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn write_jobs_ignore_esc_and_are_never_abandoned() {
+        let (root, mut app) = app_with_two();
+        let path = PathBuf::from("in.json");
+        let strategy = aliasmgr_core::transfer::ConflictStrategy::Ask;
+
+        // Import confirming is a write job and cannot be cancelled with Esc.
+        app.screen = Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(path.clone()),
+            strategy,
+            phase: ImportPhase::Confirming,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.mark_running_for_test(JobKind::ImportConfirm {
+            path: path.clone(),
+            strategy,
+            overwrite_existing: Default::default(),
+            file_fingerprint: Default::default(),
+        });
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Import(state) => {
+                assert!(state.busy);
+                assert_eq!(state.phase, ImportPhase::Confirming);
+            }
+            other => panic!("Esc must not abandon import confirmation: {other:?}"),
+        }
+        assert!(!app.abandoned_read_only);
+        assert!(app.jobs.is_busy());
+
+        // Export while busy stays put.
+        app.screen = Screen::Export(ExportState {
+            path_input: TextInput::new("out.json"),
+            path: Some(PathBuf::from("out.json")),
+            phase: ExportPhase::Input,
+            summary: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.mark_running_for_test(JobKind::Export {
+            path: PathBuf::from("out.json"),
+            overwrite: false,
+        });
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Export(state) => assert!(state.busy),
+            other => panic!("Esc must not abandon export: {other:?}"),
+        }
+        assert!(!app.abandoned_read_only);
+        assert!(app.jobs.is_busy());
+
+        // Uninstall running stays running.
+        let mut uninstall = UninstallState::new(&root, Language::En);
+        uninstall.begin_running();
+        app.screen = Screen::Uninstall(Box::new(uninstall));
+        app.jobs.mark_running_for_test(JobKind::Uninstall {
+            mode: aliasmgr_core::uninstall::UninstallMode::Retain,
+        });
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Uninstall(state) => assert!(state.is_running()),
+            other => panic!("Esc must not abandon running uninstall: {other:?}"),
+        }
+        assert!(!app.abandoned_read_only);
+        assert!(app.jobs.is_busy());
+
+        // A background alias write on Browse is equally non-cancellable.
+        app.screen = Screen::Browse;
+        let alias = app.snapshot.aliases[0].clone();
+        let seq = app.write_seq;
+        app.jobs.mark_running_for_test(JobKind::WriteToggle {
+            seq,
+            alias: Box::new(alias),
+            enabled: true,
+        });
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.screen, Screen::Browse));
+        assert!(!app.abandoned_read_only);
+        assert!(app.jobs.is_busy());
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn help_over_a_running_read_only_job_keeps_help_and_applies_the_result_behind_it() {
+        // Doctor result arrives while Help is open over the busy Doctor screen.
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::Doctor(DoctorState {
+            findings: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            busy: true,
+            error: None,
+        });
+        app.jobs.mark_running_for_test(JobKind::Doctor);
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Doctor,
+            result: JobResult::Doctor(Ok(vec![DoctorFinding {
+                shell: Some(ShellKind::Bash),
+                severity: "warning",
+                code: "sync_failed",
+                message: "finding behind help".into(),
+                action: None,
+                detail: None,
+            }])),
+        });
+        app.poll_jobs();
+        assert!(
+            matches!(app.screen, Screen::Help(_)),
+            "a late job result must not yank the user out of Help"
+        );
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Doctor(state) => {
+                assert_eq!(state.findings.len(), 1);
+                assert!(!state.busy);
+            }
+            other => panic!("Esc must return to the Doctor screen with results: {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+
+        // Import preview result arrives while Help is open over Import preview.
+        let (root, mut app) = app_with_two();
+        let path = PathBuf::from("in.json");
+        let strategy = aliasmgr_core::transfer::ConflictStrategy::Ask;
+        app.screen = Screen::Import(ImportState {
+            path_input: TextInput::new("in.json"),
+            path: Some(path.clone()),
+            strategy,
+            phase: ImportPhase::Preview,
+            report: None,
+            error: None,
+            busy: true,
+            scroll: 0,
+            height: 0,
+            max_scroll: 0,
+            lang: Language::En,
+        });
+        app.jobs.mark_running_for_test(JobKind::ImportPreview {
+            path: path.clone(),
+            strategy,
+        });
+        app.handle_key(key(KeyCode::Char('?')));
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::ImportPreview {
+                path: path.clone(),
+                strategy,
+            },
+            result: JobResult::ImportPreview(Ok(crate::data::ImportReportSummary {
+                imported: vec!["behind-help".into()],
+                skipped: vec![],
+                unsupported: vec![],
+                warnings: vec![],
+                strategy,
+                path,
+                format: "JSON",
+                overwrite_existing: Default::default(),
+                file_fingerprint: Default::default(),
+            })),
+        });
+        app.poll_jobs();
+        assert!(matches!(app.screen, Screen::Help(_)));
+        app.handle_key(key(KeyCode::Esc));
+        match &app.screen {
+            Screen::Import(state) => {
+                assert_eq!(state.phase, ImportPhase::Preview);
+                assert!(!state.busy);
+                assert_eq!(
+                    state.report.as_ref().map(|report| report.imported.clone()),
+                    Some(vec!["behind-help".to_string()])
+                );
+            }
+            other => panic!("Esc must return to Import with the preview: {other:?}"),
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn late_read_only_result_for_a_suspended_screen_never_switches_or_overwrites() {
+        let (root, mut app) = app_with_two();
+        app.screen = Screen::Doctor(DoctorState {
+            findings: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            busy: true,
+            error: None,
+        });
+        let doctor_screen = std::mem::replace(
+            &mut app.screen,
+            Screen::SyncReport(SyncReportState {
+                run: SyncRun {
+                    revision: 1,
+                    results: Vec::new(),
+                },
+                scroll: 0,
+                retry: false,
+                auto: None,
+            }),
+        );
+        app.sync_report_return = Some(Box::new(doctor_screen));
+        app.jobs.mark_running_for_test(JobKind::Doctor);
+        let status_before = app.status.text.clone();
+        app.jobs.inject(data::JobOutcome {
+            kind: JobKind::Doctor,
+            result: JobResult::Doctor(Ok(vec![DoctorFinding {
+                shell: Some(ShellKind::Bash),
+                severity: "warning",
+                code: "sync_failed",
+                message: "late finding".into(),
+                action: None,
+                detail: None,
+            }])),
+        });
+        app.poll_jobs();
+        assert!(
+            matches!(app.screen, Screen::SyncReport(_)),
+            "a late read-only result must not switch the active screen"
+        );
+        assert_eq!(
+            app.status.text, status_before,
+            "a late read-only result must not pop a status over another screen"
+        );
+        assert!(matches!(
+            app.sync_report_return.as_deref(),
+            Some(Screen::Doctor(state)) if !state.busy
+        ));
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

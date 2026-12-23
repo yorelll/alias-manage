@@ -628,6 +628,7 @@ text_keys! {
     AnotherJobImportPreviewNotStarted => ("another background job is running; import preview was not started", "另一个后台任务正在运行；未启动导入预览"),
     BackgroundJobRunning => ("a background job is already running", "已有后台任务正在运行"),
     ReadingImportFile => ("reading and validating the import file...", "正在读取并校验导入文件..."),
+    ImportPreviewAbandoned => ("import preview abandoned; its result will be ignored", "已放弃导入预览；其结果将被忽略"),
     ImportPreviewWorkerFailed => ("could not start the import preview worker", "无法启动导入预览工作线程"),
     ImportWorkerFailed => ("could not start the import worker", "无法启动导入工作线程"),
     ImportingRecords => ("importing accepted records in one transaction...", "正在一个事务中导入已接受的记录..."),
@@ -748,6 +749,7 @@ text_keys! {
     RetryingFailedShells => ("retrying {} failed shell(s): {}", "正在重试 {} 个失败 Shell：{}"),
     RetryWorkerFailed => ("could not start the retry worker", "无法启动重试工作线程"),
     RunningDiagnostics => ("running read-only diagnostics...", "正在运行只读诊断..."),
+    DoctorRunAbandoned => ("diagnostics abandoned; their result will be ignored", "已放弃诊断；其结果将被忽略"),
     DoctorWorkerFailed => ("could not start the doctor worker", "无法启动诊断工作线程"),
     AutoSyncAfterReasonFailed => ("auto-sync after {} finished with failures; the database save is committed; press s to retry", "{}后的自动同步完成但存在失败；数据库保存已提交；按 s 重试"),
     AutoSyncAfterReasonLoaderMissing => ("auto-sync after {} wrote {} shell(s), but no loader is installed for {}; new terminals will not load aliases", "{}后的自动同步写入了 {} 个 Shell，但以下 Shell 未安装加载器：{}；新终端将无法加载别名"),
@@ -896,6 +898,9 @@ text_keys! {
     HelpLineNotes4 => ("  No mouse, clipboard, Nerd Font or emoji dependency; ASCII fallback via ALIASMGR_TUI_ASCII=1.", "  不依赖鼠标、剪贴板、Nerd Font 或 emoji；通过 ALIASMGR_TUI_ASCII=1 启用 ASCII 回退。"),
     HelpLineNotes5 => ("  Ctrl+C quits (asks before discarding an unsaved editor draft).", "  Ctrl+C 退出（放弃未保存的编辑器草稿前会询问）。"),
     HelpLineNotes6 => ("  ! or m opens full recent warning/error messages (j/k PgUp/PgDn Home/End scroll); warnings/errors may use two status lines.", "  ! 或 m 打开最近警告/错误的完整消息（j/k PgUp/PgDn Home/End 滚动）；警告/错误状态最多占两行。"),
+    HelpLineNotes7 => ("  ? opens Help from non-text screens (settings, import/export preview, uninstall, preview, doctor, results, shell setup); Esc returns to the same screen with its state kept. Text inputs keep ? as a character.", "  在非文本输入界面（设置、导入/导出预览、卸载、预览、诊断、结果、Shell 集成）按 ? 打开帮助；Esc 返回原界面并保留其状态。文本输入中 ? 仍作为字符输入。"),
+    HelpLineNotes8 => ("  Esc abandons a running read-only Import preview or Doctor scan; its late result is ignored. Write jobs (import confirm, export, sync, uninstall, saves) cannot be cancelled; q/Ctrl+C confirms or waits.", "  导入预览或诊断扫描等只读后台任务运行中按 Esc 可放弃等待并离开当前屏，晚到结果会被忽略。写入任务（导入确认、导出、同步、卸载、保存等）不可取消；q/Ctrl+C 会确认或等待完成。"),
+    HelpLineNotes9 => ("  TUI is an interactive full-screen terminal UI; for screen readers, linear output, scripts or automation use the CLI commands. TERM=dumb drops colour/Unicode borders but still uses alternate screen and raw mode; external termination (SIGTERM etc.) may not restore the terminal.", "  TUI 面向交互式全屏终端；屏幕阅读器、线性输出、脚本与自动化请使用 CLI 命令。TERM=dumb 仅降级颜色/Unicode 边框，仍使用 alternate screen 与 raw mode；外部强制终止（SIGTERM 等）不保证恢复终端。"),
 
     // ── Uninstall (R2.4) ─────────────────────────────────────────────
     UninstallTitleChoose => ("Uninstall — choose mode", "卸载 — 选择模式"),

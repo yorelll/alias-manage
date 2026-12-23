@@ -356,6 +356,18 @@ impl SetupApp {
         self.dirty = true;
     }
 
+    /// Test hook: enter the editable path-input mode with empty fields.
+    #[cfg(test)]
+    pub(crate) fn set_path_input_for_test(&mut self, kind: ShellKind) {
+        self.mode = Mode::PathInput {
+            kind,
+            executable: TextInput::default(),
+            profile: TextInput::default(),
+            focus: PathFocus::Executable,
+        };
+        self.dirty = true;
+    }
+
     /// Test hook: force the needs-path choice mode.
     #[cfg(test)]
     pub(crate) fn set_needs_path_choice_for_test(&mut self, kind: ShellKind) {
