@@ -667,12 +667,23 @@ pub struct LoaderInstallDto {
 /// Tauri command: install the marked loader block for one shell.
 ///
 /// Delegates path resolution and profile editing to
-/// `aliasmgr_core::integration`, which is the same code the CLI uses.
+/// `aliasmgr_core::integration`, which is the same code the CLI uses. The
+/// install is rollback-protected: if the profile write fails after a backup
+/// was created (or after older backups were rotated), the profile bytes and
+/// the backup directory are restored before the stable error code is returned.
 #[tauri::command(async)]
 pub fn shell_install(shell: String) -> Result<LoaderInstallDto, String> {
     let paths = AppPaths::discover(None);
-    let outcome = aliasmgr_core::integration::install_loader(&paths, &shell)
-        .map_err(|error| loader_error_code(&error))?;
+    // Doctor's loader install has no enable-intent follow-up (enabling is a
+    // separate shell setup action), so the closure is a no-op; wrapping it
+    // still gives the loader write the rollback guarantee for backup/profile
+    // failures.
+    let (outcome, ()) = aliasmgr_core::integration::install_loader_with_rollback(
+        &paths,
+        &shell,
+        |_config, _outcome| Ok::<(), aliasmgr_core::error::AliasError>(()),
+    )
+    .map_err(|error| loader_error_code(&error))?;
     Ok(LoaderInstallDto {
         shell: outcome.shell,
         target: outcome.target.to_string_lossy().into_owned(),
@@ -803,10 +814,12 @@ pub fn shell_loader_plan(shell: String, action: String) -> Result<LoaderActionPl
 /// and (when uninstall disables a detected shell) `shells.seen` change; the
 /// database, generated files and user targets are untouched.
 ///
-/// If the profile write/removal succeeds but saving `shells.enabled` fails,
-/// this returns a stable error while the profile change remains applied; the
-/// frontend keeps the dialog error and refreshes `shell_status` so that partial
-/// state stays visible.
+/// Install/repair is rollback-protected: if saving `shells.enabled` fails,
+/// the profile and any backup created or rotated by this call are restored.
+/// Uninstall still cannot roll back a completed loader removal when the
+/// following disable write fails; in that case this returns a stable error
+/// while the removal remains applied, and the frontend keeps the dialog error
+/// and refreshes `shell_status` so the partial state stays visible.
 #[tauri::command(async)]
 pub fn shell_loader_apply(shell: String, action: String) -> Result<LoaderActionOutcomeDto, String> {
     let kind = shell_from_str(&shell)?;
@@ -3885,6 +3898,59 @@ mod tests {
 
         let second = shell_install("bash".into()).unwrap();
         assert!(!second.changed, "re-install must be idempotent");
+    }
+
+    #[test]
+    fn shell_install_rolls_back_profile_and_rotated_backups_on_write_failure() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("shell-install-rollback");
+        configure_powershell_profiles(&config.root);
+        let paths = AppPaths {
+            root: config.root.clone(),
+        };
+        let mut app_config = paths.load_config().unwrap();
+        app_config.backups.rc_keep = 1;
+        app_config.save(&paths).unwrap();
+        let profile = config.root.join("bashrc");
+        let original = "user content
+";
+        std::fs::write(&profile, original).unwrap();
+        let backup_dir = config.root.join("backups/rc");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        let old_backup = backup_dir.join("rc-old.bak");
+        std::fs::write(&old_backup, b"older backup
+").unwrap();
+
+        // A read-only profile accepts the backup copy, then fails the write;
+        // rotation has already pruned the old backup by that point.
+        let mut permissions = std::fs::metadata(&profile).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&profile, permissions).unwrap();
+
+        let error = shell_install("bash".into()).unwrap_err();
+        assert!(error.starts_with("loader_"), "unexpected error: {error}");
+
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), original);
+        let mut entries: Vec<_> = std::fs::read_dir(&backup_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec![std::ffi::OsString::from("rc-old.bak")],
+            "the fresh backup must be removed and the rotated old backup restored"
+        );
+        assert_eq!(std::fs::read(&old_backup).unwrap(), b"older backup
+");
+
+        let mut permissions = std::fs::metadata(&profile).unwrap().permissions();
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&profile, permissions).unwrap();
+        let installed = shell_install("bash".into()).unwrap();
+        assert!(installed.changed && installed.installed);
     }
 
     #[test]
