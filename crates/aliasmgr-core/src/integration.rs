@@ -837,6 +837,9 @@ struct ProfileRollback {
     existed: bool,
     original: Option<Vec<u8>>,
     backups: ProfileBackupState,
+    /// Ancestor directories that did not exist before the install, nearest
+    /// first. Only these (and only while empty) may be removed on rollback.
+    missing_ancestors: Vec<PathBuf>,
 }
 
 impl ProfileRollback {
@@ -848,11 +851,27 @@ impl ProfileRollback {
             None
         };
         let backups = ProfileBackupState::capture(target)?;
+        let mut missing_ancestors = Vec::new();
+        let mut current = target
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        while let Some(directory) = current {
+            if directory.exists() {
+                break;
+            }
+            missing_ancestors.push(directory.clone());
+            current = directory
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(Path::to_path_buf);
+        }
         Ok(Self {
             target: target.to_path_buf(),
             existed,
             original,
             backups,
+            missing_ancestors,
         })
     }
 
@@ -865,6 +884,15 @@ impl ProfileRollback {
             None => {
                 if !self.existed {
                     let _ = fs::remove_file(&self.target);
+                    // Remove profile parent directories this failed install
+                    // created, nearest first and only while empty; the first
+                    // failure (existing directory, sibling content, permission
+                    // error) stops the walk.
+                    for directory in &self.missing_ancestors {
+                        if fs::remove_dir(directory).is_err() {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -1824,7 +1852,60 @@ mod tests {
             !backup_dir.parent().unwrap().exists(),
             "a newly created backups directory is removed"
         );
+        assert!(
+            !root.join("Documents").exists(),
+            "newly created empty profile parent directories are removed"
+        );
+        assert!(root.exists(), "pre-existing ancestors are never removed");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rollback_removes_nested_new_ancestors_but_keeps_existing_parents() {
+        // Several missing levels: none existed before, so all are cleaned up.
+        let root = temp_root("rollback-nested");
+        let paths = AppPaths { root: root.clone() };
+        let nested = root
+            .join("Documents")
+            .join("WindowsPowerShell")
+            .join("profile.ps1");
+        let mut config = AppConfig::default();
+        config.shells.powershell5_profile_path = Some(nested.clone());
+        config.save(&paths).unwrap();
+        let result = install_loader_with_rollback(&paths, "powershell5", |_config, _outcome| {
+            Err::<(), _>(AliasError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "cannot save config",
+            )))
+        });
+        assert!(result.is_err());
+        assert!(!nested.exists());
+        assert!(!root.join("Documents").join("WindowsPowerShell").exists());
+        assert!(!root.join("Documents").exists());
+        let _ = fs::remove_dir_all(&root);
+
+        // A pre-existing ancestor with sibling content stays; only the new
+        // empty directory below it is removed.
+        let root = temp_root("rollback-partial-parent");
+        let paths = AppPaths { root: root.clone() };
+        let documents = root.join("Documents");
+        fs::create_dir_all(&documents).unwrap();
+        fs::write(documents.join("keep.txt"), b"user data").unwrap();
+        let nested = documents.join("WindowsPowerShell").join("profile.ps1");
+        let mut config = AppConfig::default();
+        config.shells.powershell5_profile_path = Some(nested.clone());
+        config.save(&paths).unwrap();
+        let result = install_loader_with_rollback(&paths, "powershell5", |_config, _outcome| {
+            Err::<(), _>(AliasError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "cannot save config",
+            )))
+        });
+        assert!(result.is_err());
+        assert!(!nested.exists());
+        assert!(!documents.join("WindowsPowerShell").exists());
+        assert_eq!(fs::read(documents.join("keep.txt")).unwrap(), b"user data");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
