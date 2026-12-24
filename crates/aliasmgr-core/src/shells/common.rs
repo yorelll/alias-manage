@@ -136,10 +136,39 @@ const PREVIEW_MASK: &str = crate::transfer::SENSITIVE_ENVIRONMENT_MASK;
 /// Only the value inside matching assignments is replaced with `***` in the
 /// same quoting style; headers, fingerprints, checksums, quoting of everything
 /// else and non-sensitive values are preserved byte-for-byte.
+///
+/// This fallback form has no database context, so it conservatively scans every
+/// quoted assignment-looking token after `command env` until the first token
+/// without `=`, and treats a token as sensitive when either the prefix before
+/// the first `=` or the whole decoded token matches the sensitive substring
+/// rule (so an environment key containing `=` can never leak its value). The
+/// trade-off is that an executable path containing `=` cannot be recognized as
+/// the command boundary and a later fixed argument that looks like a sensitive
+/// assignment may be over-masked. Callers that can read the shared database
+/// should use [`mask_generated_environment_with_keys`], which knows the exact
+/// environment entries and therefore the command boundary.
 pub fn mask_generated_environment(content: &str, shell: &ShellKind) -> String {
     match shell {
         ShellKind::PowerShell5 | ShellKind::PowerShell7 => mask_powershell_environment(content),
-        _ => mask_posix_environment(content),
+        _ => mask_posix_environment(content, None),
+    }
+}
+
+/// Like [`mask_generated_environment`], but uses the environment keys known for
+/// the rendered shell records (normally read from the shared database) to
+/// identify exactly which `command env` tokens are environment entries. This
+/// preserves the full key even when it contains `=` and stops at the real
+/// executable token, so an executable path containing `=` never causes later
+/// fixed arguments to be masked. PowerShell masking does not need the key list
+/// (its assignments are explicit calls) but shares the same sensitive-key rule.
+pub fn mask_generated_environment_with_keys(
+    content: &str,
+    shell: &ShellKind,
+    environment_keys: &[String],
+) -> String {
+    match shell {
+        ShellKind::PowerShell5 | ShellKind::PowerShell7 => mask_powershell_environment(content),
+        _ => mask_posix_environment(content, Some(environment_keys)),
     }
 }
 
@@ -169,8 +198,30 @@ fn parse_posix_single_quoted(chars: &[char], start: usize) -> (String, usize) {
     (decoded, index)
 }
 
+/// Finds the longest known environment key that prefixes `decoded` followed by
+/// the `=` separator. Longest-first handles keys that themselves contain `=`
+/// (for example `FOO=TOKEN`) alongside shorter prefixes.
+fn known_environment_key<'a>(decoded: &str, keys: &'a [String]) -> Option<&'a str> {
+    keys.iter()
+        .filter(|key| {
+            decoded
+                .strip_prefix(key.as_str())
+                .is_some_and(|rest| rest.starts_with('='))
+        })
+        .max_by_key(|key| key.len())
+        .map(String::as_str)
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    crate::transfer::is_sensitive_environment_key(key)
+}
+
 /// Bash and Zsh render environment entries as `command env 'KEY=value' ...`.
-fn mask_posix_environment(content: &str) -> String {
+/// When `environment_keys` is supplied, only tokens matching a known key are
+/// treated as environment entries and the first non-matching token ends the
+/// environment list; without it, assignment-looking tokens are scanned
+/// conservatively until the first token without `=`.
+fn mask_posix_environment(content: &str, environment_keys: Option<&[String]>) -> String {
     let needle: Vec<char> = "command env ".chars().collect();
     let chars: Vec<char> = content.chars().collect();
     let mut out = String::with_capacity(content.len());
@@ -194,11 +245,43 @@ fn mask_posix_environment(content: &str) -> String {
                 break;
             }
             let (decoded, token_end) = parse_posix_single_quoted(&chars, cursor);
-            match decoded.split_once('=') {
-                Some((key, _)) => {
-                    out.extend(chars[space_start..cursor].iter());
-                    if crate::transfer::is_sensitive_environment_key(key) {
+            if let Some(keys) = environment_keys {
+                out.extend(chars[space_start..cursor].iter());
+                if let Some(key) = known_environment_key(&decoded, keys) {
+                    if is_sensitive_key(key) {
                         out.push_str(&quote_posix(&format!("{key}={PREVIEW_MASK}")));
+                    } else {
+                        out.extend(chars[cursor..token_end].iter());
+                    }
+                    cursor = token_end;
+                    continue;
+                }
+                // The first token that is not a known environment entry is
+                // the executable. Copy it (masking it only if it itself looks
+                // like a sensitive assignment from a stale file) and stop so
+                // fixed arguments stay untouched.
+                let looks_sensitive = decoded
+                    .split_once('=')
+                    .is_some_and(|(prefix, _)| is_sensitive_key(prefix))
+                    || is_sensitive_key(&decoded);
+                if looks_sensitive {
+                    let prefix = decoded
+                        .split_once('=')
+                        .map(|(prefix, _)| prefix)
+                        .unwrap_or("");
+                    out.push_str(&quote_posix(&format!("{prefix}={PREVIEW_MASK}")));
+                } else {
+                    out.extend(chars[cursor..token_end].iter());
+                }
+                index = token_end;
+                break;
+            }
+            match decoded.split_once('=') {
+                Some((prefix, _)) => {
+                    out.extend(chars[space_start..cursor].iter());
+                    let sensitive = is_sensitive_key(prefix) || is_sensitive_key(&decoded);
+                    if sensitive {
+                        out.push_str(&quote_posix(&format!("{prefix}={PREVIEW_MASK}")));
                     } else {
                         out.extend(chars[cursor..token_end].iter());
                     }
@@ -569,6 +652,99 @@ mod tests {
                 "{masked}"
             );
         }
+    }
+
+    #[test]
+    fn generated_preview_masker_handles_equals_in_keys_and_executable_paths() {
+        let marker = "SENSITIVE_MARKER_EQUALS";
+        let root = std::env::temp_dir().join(format!(
+            "aliasmgr-mask-equals-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        let executable_path = root.join("a=b").join("cmd");
+        fs::create_dir_all(executable_path.parent().unwrap()).unwrap();
+        fs::write(&executable_path, b"stub").unwrap();
+        let executable = executable_path.to_string_lossy().into_owned();
+        let executable_token = quote_posix(&executable);
+        let mut alias = AliasRecord {
+            name: "eq".into(),
+            executable,
+            fixed_args: vec!["PASSWORD=literal-arg".into()],
+            ..Default::default()
+        };
+        alias.environment.insert("FOO=TOKEN".into(), marker.into());
+        alias.environment.insert("PASSWORD".into(), marker.into());
+        alias.environment.insert("NORMAL".into(), "ok".into());
+        let keys: Vec<String> = alias.environment.keys().cloned().collect();
+        let names = ManagedNameSet {
+            current: Vec::new(),
+            retired: Vec::new(),
+        };
+
+        for shell in [ShellKind::Bash, ShellKind::Zsh] {
+            let rendered = if shell == ShellKind::Bash {
+                crate::shells::bash::render(&alias, &names).unwrap()
+            } else {
+                crate::shells::zsh::render(&alias, &names).unwrap()
+            };
+            let content = format!(
+                "# Alias Manager
+{rendered}"
+            );
+
+            let masked = mask_generated_environment_with_keys(&content, &shell, &keys);
+            assert!(!masked.contains(marker), "{shell:?} leaked: {masked}");
+            assert!(
+                masked.contains("'FOO=TOKEN=***'"),
+                "{shell:?} must preserve and mask the full '=' key: {masked}"
+            );
+            assert!(masked.contains("'PASSWORD=***'"), "{masked}");
+            assert!(masked.contains("'NORMAL=ok'"), "{masked}");
+            assert!(
+                masked.contains(&executable_token),
+                "{shell:?} executable path must stay intact: {masked}"
+            );
+            assert!(
+                masked.contains("'PASSWORD=literal-arg'"),
+                "{shell:?} fixed argument must not be masked after an '=' executable: {masked}"
+            );
+
+            // Without the key list the fallback stays conservative (no leak).
+            let fallback_content =
+                "demo() { ( command env 'FOO=TOKEN=LEAK_MARKER' 'NORMAL=ok' 'cmd' ); }
+";
+            let fallback = mask_generated_environment(fallback_content, &shell);
+            assert!(!fallback.contains("LEAK_MARKER"), "{fallback}");
+            assert!(fallback.contains("'NORMAL=ok'"), "{fallback}");
+        }
+
+        for shell in [ShellKind::PowerShell5, ShellKind::PowerShell7] {
+            let rendered =
+                crate::shells::powershell::render(&alias, shell.clone(), &names).unwrap();
+            let content = format!(
+                "# Alias Manager
+{rendered}"
+            );
+            for masked in [
+                mask_generated_environment(&content, &shell),
+                mask_generated_environment_with_keys(&content, &shell, &keys),
+            ] {
+                assert!(!masked.contains(marker), "{shell:?} leaked: {masked}");
+                assert!(
+                    masked.contains("[Environment]::SetEnvironmentVariable('FOO=TOKEN', '***')"),
+                    "{shell:?} must mask the full '=' key: {masked}"
+                );
+                assert!(masked.contains("[Environment]::SetEnvironmentVariable('PASSWORD', '***')"));
+                assert!(masked.contains("[Environment]::SetEnvironmentVariable('NORMAL', 'ok')"));
+                assert!(masked.contains(&executable_token), "{masked}");
+                assert!(masked.contains("'PASSWORD=literal-arg'"), "{masked}");
+            }
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

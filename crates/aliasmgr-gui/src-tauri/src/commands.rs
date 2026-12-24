@@ -561,13 +561,32 @@ fn generated_read_error_code(kind: std::io::ErrorKind) -> &'static str {
     }
 }
 
+/// Environment keys of the database records rendered for `kind`. Generated
+/// POSIX files encode environment entries and the executable as adjacent
+/// quoted tokens, so knowing the exact keys lets the masker find the command
+/// boundary even when a path contains `=` or a key itself contains `=`.
+/// Missing or unreadable databases return `None` and callers fall back to the
+/// conservative content masker.
+fn generated_environment_keys(paths: &AppPaths, kind: &ShellKind) -> Option<Vec<String>> {
+    let database = Database::open_read_only(paths.root.join("aliases.db")).ok()?;
+    let aliases = database.list_aliases().ok()?;
+    let mut keys = std::collections::BTreeSet::new();
+    for alias in aliases {
+        if alias.shells.contains(kind) {
+            keys.extend(alias.environment.into_keys());
+        }
+    }
+    Some(keys.into_iter().collect())
+}
+
 #[tauri::command(async)]
 pub fn generated_preview(shell: String) -> Result<String, String> {
     let kind = shell_from_str(&shell)?;
     if matches!(kind, ShellKind::Fish | ShellKind::PosixSh) {
         return Err("generated_unsupported_shell".into());
     }
-    let path = AppPaths::discover(None).generated_path(shell_kind_to_str(&kind));
+    let paths = AppPaths::discover(None);
+    let path = paths.generated_path(shell_kind_to_str(&kind));
     match std::fs::read(&path) {
         Ok(bytes) => {
             let content =
@@ -576,9 +595,18 @@ pub fn generated_preview(shell: String) -> Result<String, String> {
             // masked in place while headers, checksum, quoting and
             // non-sensitive values stay byte-for-byte identical. The generated
             // file on disk is never rewritten.
-            Ok(aliasmgr_core::shells::common::mask_generated_environment(
-                &content, &kind,
-            ))
+            let keys = generated_environment_keys(&paths, &kind).unwrap_or_default();
+            if keys.is_empty() {
+                Ok(aliasmgr_core::shells::common::mask_generated_environment(
+                    &content, &kind,
+                ))
+            } else {
+                Ok(
+                    aliasmgr_core::shells::common::mask_generated_environment_with_keys(
+                        &content, &kind, &keys,
+                    ),
+                )
+            }
         }
         Err(error) => {
             // Return a stable code instead of the raw OS error ("os error 3").
@@ -3897,6 +3925,52 @@ function global:demo {{
             "{ps_preview}"
         );
         assert_eq!(std::fs::read_to_string(&ps_file).unwrap(), ps_content);
+    }
+
+    #[test]
+    fn generated_preview_handles_equals_keys_and_equals_executables_using_db_keys() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("preview-equals");
+        let generated = config.root.join("generated");
+        std::fs::create_dir_all(&generated).unwrap();
+        let marker = "X05_MARKER_EQUALS_PREVIEW";
+        let mut alias = AliasRecord {
+            name: "demo".into(),
+            executable: "C:/tools/a=b/cmd".into(),
+            fixed_args: vec!["PASSWORD=literal-arg".into()],
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        alias.environment.insert("FOO=TOKEN".into(), marker.into());
+        alias.environment.insert("NORMAL".into(), "ok".into());
+        alias.environment.insert("PASSWORD".into(), marker.into());
+        let database = Database::open(config.root.join("aliases.db")).unwrap();
+        database.insert_alias(&alias).unwrap();
+        drop(database);
+
+        let bash_file = generated.join("bash.sh");
+        std::fs::write(
+            &bash_file,
+            format!(
+                "# Alias Manager
+demo() {{ ( command env 'FOO=TOKEN={marker}' 'NORMAL=ok' 'PASSWORD={marker}' 'C:/tools/a=b/cmd' 'PASSWORD=literal-arg' ); }}
+"
+            ),
+        )
+        .unwrap();
+
+        let preview = generated_preview("bash".into()).unwrap();
+        assert!(!preview.contains(marker), "{preview}");
+        assert!(preview.contains("'FOO=TOKEN=***'"), "{preview}");
+        assert!(preview.contains("'PASSWORD=***'"), "{preview}");
+        assert!(preview.contains("'NORMAL=ok'"), "{preview}");
+        assert!(preview.contains("'C:/tools/a=b/cmd'"), "{preview}");
+        assert!(
+            preview.contains("'PASSWORD=literal-arg'"),
+            "a fixed argument after an executable path containing '=' stays untouched: {preview}"
+        );
     }
 
     #[test]
