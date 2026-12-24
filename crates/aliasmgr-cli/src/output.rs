@@ -30,7 +30,9 @@ pub fn row(alias: &aliasmgr_core::model::AliasRecord) -> AliasRow {
         fixed_args: alias.fixed_args.clone(),
         pass_args: alias.pass_args,
         working_directory: alias.working_directory.clone(),
-        environment: alias.environment.clone(),
+        // Display rows (including `list/find --format json`) mask sensitive
+        // values with the same rule as `get` and export filtering.
+        environment: aliasmgr_core::transfer::redacted_environment_for_display(&alias.environment),
         shells: alias
             .shells
             .iter()
@@ -127,6 +129,38 @@ mod tests {
             "NAME\tTARGET\tDESCRIPTION\tTAGS\tENABLED\ngs\tgit\t\t\ttrue\n"
         );
         assert!(json(&rows).unwrap().contains("\"name\""));
+    }
+
+    #[test]
+    fn row_masks_sensitive_environment_values_and_preserves_non_sensitive_ones() {
+        let marker = "SENSITIVE_MARKER_ROW";
+        let mut alias = aliasmgr_core::model::AliasRecord {
+            name: "x05".into(),
+            executable: "cmd".into(),
+            shells: vec![aliasmgr_core::model::ShellKind::Bash],
+            ..Default::default()
+        };
+        for key in ["PASSWORD", "token", "DB_SECRET", "api_key", "APIKEY_FILE"] {
+            alias.environment.insert(key.into(), marker.into());
+        }
+        alias.environment.insert("FOO".into(), "bar".into());
+        let row = row(&alias);
+        for key in ["PASSWORD", "token", "DB_SECRET", "api_key", "APIKEY_FILE"] {
+            assert_eq!(
+                row.environment.get(key).map(String::as_str),
+                Some("***"),
+                "{key} must be masked in JSON rows"
+            );
+        }
+        assert_eq!(row.environment.get("FOO").map(String::as_str), Some("bar"));
+        let json = json(&row).unwrap();
+        assert!(!json.contains(marker), "{json}");
+        assert!(json.contains("\"FOO\": \"bar\""), "{json}");
+        // Building a row never mutates the stored record.
+        assert_eq!(
+            alias.environment.get("PASSWORD").map(String::as_str),
+            Some(marker)
+        );
     }
 
     #[test]

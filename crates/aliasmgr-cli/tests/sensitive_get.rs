@@ -134,6 +134,53 @@ fn get_masks_sensitive_environment_values_and_keeps_non_sensitive_ones() {
     assert!(list.status.success(), "list failed: {}", stderr(&list));
     assert!(!stdout(&list).contains(MARKER), "{}", stdout(&list));
 
+    // JSON list/find rows use the same display mask as `get` and export.
+    for args in [
+        vec!["list", "--format", "json"],
+        vec!["find", "x05", "--format", "json"],
+    ] {
+        let output = run(&config, &args);
+        assert!(
+            output.status.success(),
+            "{args:?} failed: {}",
+            stderr(&output)
+        );
+        let text = stdout(&output);
+        assert!(!text.contains(MARKER), "{args:?} leaked: {text}");
+        assert!(!stderr(&output).contains(MARKER), "{args:?} stderr leaked");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = &value.as_array().unwrap()[0];
+        let environment = row["environment"].as_object().unwrap();
+        for key in SENSITIVE_KEYS {
+            assert_eq!(
+                environment.get(key).and_then(|v| v.as_str()),
+                Some("***"),
+                "{args:?} must mask {key}: {environment:?}"
+            );
+        }
+        assert_eq!(
+            environment.get("TOKENIZER_NAME").and_then(|v| v.as_str()),
+            Some("***"),
+            "{args:?} substring key: {environment:?}"
+        );
+        assert_eq!(
+            environment.get("EMPTY_SECRET").and_then(|v| v.as_str()),
+            Some("***"),
+            "{args:?} empty sensitive key: {environment:?}"
+        );
+        assert_eq!(
+            environment.get("FOO").and_then(|v| v.as_str()),
+            Some("bar"),
+            "{args:?} non-sensitive value: {environment:?}"
+        );
+        assert_eq!(
+            environment.get("PATH_LIKE").and_then(|v| v.as_str()),
+            Some("C:/work"),
+            "{args:?} non-sensitive value: {environment:?}"
+        );
+        assert_eq!(row["name"].as_str(), Some("x05"), "{args:?}");
+    }
+
     let _ = std::fs::remove_dir_all(root);
 }
 

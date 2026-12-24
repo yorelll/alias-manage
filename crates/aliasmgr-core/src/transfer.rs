@@ -72,17 +72,33 @@ pub fn is_sensitive_environment_key(key: &str) -> bool {
         .any(|part| upper.contains(part))
 }
 
+/// Clones an environment map for display output, replacing every sensitive
+/// value with [`SENSITIVE_ENVIRONMENT_MASK`] while preserving keys, ordering
+/// and non-sensitive values. Shared by CLI rows/`get` and GUI previews so every
+/// display surface uses the same sensitive-key rule.
+pub fn redacted_environment_for_display(
+    environment: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    environment
+        .iter()
+        .map(|(key, value)| {
+            let displayed = if is_sensitive_environment_key(key) {
+                SENSITIVE_ENVIRONMENT_MASK.to_string()
+            } else {
+                value.clone()
+            };
+            (key.clone(), displayed)
+        })
+        .collect()
+}
+
 /// Clones `alias` for display output, replacing every sensitive environment
 /// value with [`SENSITIVE_ENVIRONMENT_MASK`] while leaving non-sensitive
 /// entries, key order and every other field untouched. The stored record and
 /// its checksum are never modified; this is a presentation-only copy.
 pub fn redacted_for_display(alias: &AliasRecord) -> AliasRecord {
     let mut redacted = alias.clone();
-    for (key, value) in redacted.environment.iter_mut() {
-        if is_sensitive_environment_key(key) {
-            *value = SENSITIVE_ENVIRONMENT_MASK.to_string();
-        }
-    }
+    redacted.environment = redacted_environment_for_display(&alias.environment);
     redacted
 }
 
