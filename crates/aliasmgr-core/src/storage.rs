@@ -2280,4 +2280,27 @@ mod tests {
             AliasError::Database(_)
         ));
     }
+
+    #[test]
+    fn map_constraint_maps_a_real_sqlite_unique_violation_to_alias_conflict() {
+        let database = Database::open_in_memory().unwrap();
+        database
+            .conn
+            .execute_batch(
+                "CREATE TABLE unique_probe (name TEXT UNIQUE);
+                 INSERT INTO unique_probe (name) VALUES ('dup');",
+            )
+            .unwrap();
+        // Bypass insert_alias's friendly name pre-check so SQLite itself emits
+        // the UNIQUE constraint error that map_constraint classifies.
+        let error = database
+            .conn
+            .execute("INSERT INTO unique_probe (name) VALUES ('dup')", [])
+            .unwrap_err();
+        let mapped = map_constraint(error);
+        assert!(
+            matches!(&mapped, AliasError::AliasConflict(message) if message.contains("UNIQUE constraint failed")),
+            "{mapped}"
+        );
+    }
 }

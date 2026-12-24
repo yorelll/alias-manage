@@ -157,31 +157,34 @@ fn exclusive_sqlite_lock_maps_add_and_sync_to_exit_8() {
 fn genuine_constraint_conflicts_keep_exit_code_3() {
     let root = temp_root("constraint");
     let config = root.join("config");
-    for name in ["dup", "dup"] {
-        let output = run(
-            &config,
-            &[
-                "add",
-                name,
-                "--exec",
-                "cmd",
-                "--shell",
-                "bash",
-                "--allow-missing-loader",
-                "--no-sync",
-            ],
-        );
-        if name == "dup" && output.status.success() {
-            continue;
-        }
-        // The second add must remain a conflict, not a timeout.
-        assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
-        assert!(
-            stderr(&output).contains("already exists"),
-            "{}",
-            stderr(&output)
-        );
-    }
+    let add_args = [
+        "add",
+        "dup",
+        "--exec",
+        "cmd",
+        "--shell",
+        "bash",
+        "--allow-missing-loader",
+        "--no-sync",
+    ];
+    let first = run(&config, &add_args);
+    assert!(
+        first.status.success(),
+        "first add failed: {}",
+        stderr(&first)
+    );
+    let duplicate = run(&config, &add_args);
+    assert_eq!(
+        duplicate.status.code(),
+        Some(3),
+        "duplicate add must remain a conflict: {}",
+        stderr(&duplicate)
+    );
+    assert!(
+        stderr(&duplicate).contains("already exists"),
+        "{}",
+        stderr(&duplicate)
+    );
     // PowerShell case-fold conflicts are conflicts too (exit 3).
     let _ = run(
         &config,
