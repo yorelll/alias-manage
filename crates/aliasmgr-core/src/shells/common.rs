@@ -145,8 +145,10 @@ const PREVIEW_MASK: &str = crate::transfer::SENSITIVE_ENVIRONMENT_MASK;
 /// trade-off is that an executable path containing `=` cannot be recognized as
 /// the command boundary and a later fixed argument that looks like a sensitive
 /// assignment may be over-masked. Callers that can read the shared database
-/// should use [`mask_generated_environment_with_keys`], which knows the exact
-/// environment entries and therefore the command boundary.
+/// should use [`mask_generated_environment_with_context`] with both the known
+/// environment keys and executable tokens; the key-only
+/// [`mask_generated_environment_with_keys`] wrapper has no command tokens and
+/// keeps the same conservative fixed-argument trade-off after an `=` executable.
 pub fn mask_generated_environment(content: &str, shell: &ShellKind) -> String {
     match shell {
         ShellKind::PowerShell5 | ShellKind::PowerShell7 => mask_powershell_environment(content),
@@ -154,13 +156,18 @@ pub fn mask_generated_environment(content: &str, shell: &ShellKind) -> String {
     }
 }
 
-/// Like [`mask_generated_environment`], but uses the environment keys known for
-/// the rendered shell records (normally read from the shared database) to
-/// identify exactly which `command env` tokens are environment entries. This
-/// preserves the full key even when it contains `=` and stops at the real
-/// executable token, so an executable path containing `=` never causes later
-/// fixed arguments to be masked. PowerShell masking does not need the key list
-/// (its assignments are explicit calls) but shares the same sensitive-key rule.
+/// Key-aware convenience wrapper equivalent to
+/// [`mask_generated_environment_with_context`] with an empty `command_tokens`
+/// list. It uses the environment keys known for the rendered shell records
+/// (normally read from the shared database) to identify `command env`
+/// assignments and preserve full keys even when they contain `=`. Without
+/// executable tokens it cannot tell an executable path containing `=` from an
+/// assignment, so it switches to conservative scanning after such a token and
+/// may mask later fixed arguments that look like sensitive assignments. Callers
+/// that know the executable tokens should use
+/// [`mask_generated_environment_with_context`] instead. PowerShell masking does
+/// not need either list (its assignments are explicit calls) but shares the
+/// same sensitive-key rule.
 pub fn mask_generated_environment_with_keys(
     content: &str,
     shell: &ShellKind,
@@ -169,12 +176,14 @@ pub fn mask_generated_environment_with_keys(
     mask_generated_environment_with_context(content, shell, environment_keys, &[])
 }
 
-/// Key-aware form that also accepts the executable/fixed-argument tokens known
-/// for the rendered shell records. A known command token ends the environment
-/// list even if the executable path contains `=`, and after any unknown token
-/// (a stale generated file whose database keys changed) scanning switches to
-/// the conservative rule for the rest of that `command env` block so later
-/// sensitive assignments are still masked.
+/// Key-aware form that also accepts the executable tokens known for the
+/// rendered shell records (pass executable tokens only, never fixed arguments:
+/// a stale environment entry could equal a fixed argument and end screening
+/// early). A known executable token ends the environment list even if its path
+/// contains `=`, and after any unknown token (a stale generated file whose
+/// database keys changed) scanning switches to the conservative rule for the
+/// rest of that `command env` block so later sensitive assignments are still
+/// masked.
 pub fn mask_generated_environment_with_context(
     content: &str,
     shell: &ShellKind,
@@ -824,21 +833,24 @@ mod tests {
                 content,
                 &shell,
                 &["PASSWORD".to_string()],
-                &[
-                    "/opt/a=b/cmd".to_string(),
-                    "PASSWORD=literal-arg".to_string(),
-                ],
+                &["/opt/a=b/cmd".to_string()],
             );
             assert!(!masked.contains("STALE_SECRET"), "{shell:?}: {masked}");
             assert!(masked.contains("'PASSWORD=***'"), "{masked}");
             assert!(masked.contains("'/opt/a=b/cmd'"), "{masked}");
             assert!(masked.contains("'PASSWORD=literal-arg'"), "{masked}");
 
-            // The older key-only wrapper stays leak-free on the same stale file.
+            // The key-only wrapper stays leak-free on the same stale file, but
+            // without executable tokens it cannot find the '=' command
+            // boundary and conservatively masks the fixed argument too.
             let masked =
                 mask_generated_environment_with_keys(content, &shell, &["PASSWORD".to_string()]);
             assert!(!masked.contains("STALE_SECRET"), "{shell:?}: {masked}");
             assert!(masked.contains("'PASSWORD=***'"), "{masked}");
+            assert!(
+                !masked.contains("'PASSWORD=literal-arg'"),
+                "{shell:?} key-only wrapper must conservatively mask the fixed arg: {masked}"
+            );
         }
     }
 
@@ -868,11 +880,13 @@ mod tests {
                 assert!(masked.contains("'PASSWORD=literal-arg'"), "{masked}");
                 assert!(!masked.contains("'=***'"), "{masked}");
 
-                // Even without the command token list the executable is never
-                // replaced by an empty-prefix '=***'.
+                // Without '=' in the executable, even the key-only wrapper
+                // stops at the non-'=' command token and preserves both the
+                // executable and the fixed argument.
                 let masked =
                     mask_generated_environment_with_keys(&content, &shell, &["FOO".to_string()]);
                 assert!(masked.contains(&quote_posix(executable)), "{masked}");
+                assert!(masked.contains("'PASSWORD=literal-arg'"), "{masked}");
                 assert!(!masked.contains("'=***'"), "{masked}");
             }
 
@@ -894,9 +908,23 @@ mod tests {
                 "{shell:?}: {masked}"
             );
             assert!(masked.contains("'PASSWORD=literal-arg'"), "{masked}");
+            // The key-only wrapper has no executable token, so it falls back
+            // to conservative masking after the '=' executable: it does not
+            // emit '=***', but it does mask the later sensitive-looking fixed
+            // argument (which is why GUI callers pass executable tokens).
             let fallback =
                 mask_generated_environment_with_keys(&content, &shell, &["FOO".to_string()]);
             assert!(!fallback.contains("'=***'"), "{fallback}");
+            assert!(!fallback.contains(&quote_posix(executable)), "{fallback}");
+            assert!(
+                fallback.contains("'C:/tools/token-cli/a=***'"),
+                "{fallback}"
+            );
+            assert!(fallback.contains("'PASSWORD=***'"), "{fallback}");
+            assert!(
+                !fallback.contains("'PASSWORD=literal-arg'"),
+                "key-only wrapper conservatively masks fixed args after an '=' executable: {fallback}"
+            );
         }
     }
 

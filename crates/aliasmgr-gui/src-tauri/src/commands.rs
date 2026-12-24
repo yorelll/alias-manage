@@ -561,13 +561,15 @@ fn generated_read_error_code(kind: std::io::ErrorKind) -> &'static str {
     }
 }
 
-/// Environment keys and command/argument tokens of the database records
-/// rendered for `kind`. Generated POSIX files encode environment entries and
-/// the executable as adjacent quoted tokens, so knowing the exact keys and
-/// command tokens lets the masker find the real command boundary even when a
-/// path contains `=` or a key itself contains `=`, and lets it fall back safely
-/// when a stale file no longer matches the database. Missing or unreadable
-/// databases return `None` and callers use the conservative content masker.
+/// Environment keys and executable tokens of the database records rendered for
+/// `kind`. Generated POSIX files encode environment entries and the executable
+/// as adjacent quoted tokens, so knowing the exact keys and executable tokens
+/// lets the masker find the real command boundary even when a path contains `=`
+/// or a key itself contains `=`, and lets it fall back safely when a stale file
+/// no longer matches the database. Only executable tokens are collected (never
+/// fixed arguments, which are not needed to find the boundary). Missing or
+/// unreadable databases return `None` and callers use the conservative content
+/// masker.
 fn generated_mask_context(paths: &AppPaths, kind: &ShellKind) -> Option<(Vec<String>, Vec<String>)> {
     let database = Database::open_read_only(paths.root.join("aliases.db")).ok()?;
     let aliases = database.list_aliases().ok()?;
