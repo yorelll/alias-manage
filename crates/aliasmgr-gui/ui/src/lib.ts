@@ -394,6 +394,16 @@ export function setTauriInvoke(invoke: (command: string, args?: Record<string, u
   tauriInvoke = invoke;
 }
 
+/**
+ * True when running inside the Tauri webview. Tauri injects `window.isTauri`
+ * (and `__TAURI_INTERNALS__`) before the app scripts run; a plain browser
+ * fallback has neither and keeps the native <input type=file> picker path.
+ */
+export function isTauriRuntime(): boolean {
+  const scope = globalThis as { isTauri?: unknown; __TAURI_INTERNALS__?: unknown };
+  return Boolean(scope.isTauri) || Boolean(scope.__TAURI_INTERNALS__);
+}
+
 // ── GUI phase helpers ──────────────────────────────────────────────
 // Pure, dependency-free helpers shared by the wizard and panels. They are
 // covered by src/gui.test.ts and keep backend-shape handling defensive.
@@ -1936,6 +1946,22 @@ export function isImportableFilename(filename: string): boolean {
 
 export function importContentArgs(content: string, filename: string): { content: string; filename: string } {
   return { content, filename };
+}
+
+export interface PickedImportFile {
+  name: string;
+  content: string;
+}
+
+/**
+ * Defensive adapter for the native `import_pick_file` command response.
+ * `null` means the user cancelled the dialog; malformed payloads are treated
+ * as "nothing picked" and never reach preview/confirm.
+ */
+export function normalizePickedImportFile(value: unknown): PickedImportFile | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.name !== "string" || typeof value.content !== "string") return null;
+  return { name: value.name, content: value.content };
 }
 
 export interface DoctorFinding {

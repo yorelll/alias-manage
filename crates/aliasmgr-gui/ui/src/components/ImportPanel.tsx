@@ -7,8 +7,10 @@ import {
   importReportCounts,
   importSkipEntries,
   isImportableFilename,
+  isTauriRuntime,
   localized,
   normalizeImportReport,
+  normalizePickedImportFile,
   resolveBusyTrigger,
   tauriInvoke,
 } from "../lib";
@@ -63,6 +65,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState<"preview" | "confirm" | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const chooseButtonRef = useRef<HTMLButtonElement | null>(null);
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const summaryRef = useRef<HTMLParagraphElement | null>(null);
   const errorRef = useRef<HTMLParagraphElement | null>(null);
@@ -83,6 +86,31 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     if (inputRef.current) inputRef.current.value = "";
   };
 
+  // Both the native Rust dialog and the browser file input converge here so
+  // validation, preview invocation and error display stay identical.
+  const previewPickedFile = async (name: string, content: string, token: number) => {
+    try {
+      if (!isImportableFilename(name)) {
+        setFile(null);
+        setError(localized((_lang, translate) => translate("import.invalidFile")));
+        return;
+      }
+      setFile({ name, content });
+      const result = await tauriInvoke("import_preview_content", importContentArgs(content, name));
+      if (requestToken.current !== token) return;
+      setReport(normalizeImportReport(result));
+    } catch (reason) {
+      if (requestToken.current === token) {
+        setReport(null);
+        setError(localized(() => String(reason)));
+      }
+    } finally {
+      if (requestToken.current === token) setBusy(null);
+    }
+  };
+
+  // Fallback for a plain browser (no Tauri runtime): the hidden file input
+  // still works natively there.
   const selectFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const selected = event.target.files?.[0];
     if (!selected) return;
@@ -102,20 +130,53 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
       fallback: () => summaryRef.current ?? errorRef.current ?? confirmButtonRef.current,
     };
     setBusy("preview");
+    let content: string;
     try {
-      const content = await selected.text();
-      if (requestToken.current !== token) return;
-      setFile({ name: selected.name, content });
-      const result = await tauriInvoke("import_preview_content", importContentArgs(content, selected.name));
-      if (requestToken.current !== token) return;
-      setReport(normalizeImportReport(result));
+      content = await selected.text();
     } catch (reason) {
       if (requestToken.current === token) {
         setReport(null);
         setError(localized(() => String(reason)));
+        setBusy(null);
       }
-    } finally {
-      if (requestToken.current === token) setBusy(null);
+      return;
+    }
+    if (requestToken.current !== token) return;
+    await previewPickedFile(selected.name, content, token);
+  };
+
+  // Inside Tauri, WebView2 does not open a file chooser for a hidden
+  // <input type=file>.click(); ask the Rust side to show the native system
+  // dialog and read the chosen .json/.toml file instead.
+  const chooseFile = async () => {
+    if (!isTauriRuntime()) {
+      inputRef.current?.click();
+      return;
+    }
+    if (busy) return;
+    const token = ++requestToken.current;
+    setReport(null);
+    setConfirmed(false);
+    setError(null);
+    focusRef.current = {
+      target: chooseButtonRef.current,
+      fallback: () => summaryRef.current ?? errorRef.current ?? chooseButtonRef.current,
+    };
+    setBusy("preview");
+    try {
+      const picked = normalizePickedImportFile(await tauriInvoke("import_pick_file"));
+      if (requestToken.current !== token) return;
+      if (!picked) {
+        setBusy(null);
+        return;
+      }
+      await previewPickedFile(picked.name, picked.content, token);
+    } catch (reason) {
+      if (requestToken.current === token) {
+        setReport(null);
+        setError(localized(() => String(reason)));
+        setBusy(null);
+      }
     }
   };
 
@@ -154,10 +215,11 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
       <div className="field file-picker">
         <span className="field-label" id="import-file-label">{t("import.fileLabel")}</span>
         <div className="file-picker-control">
-          {/* The native picker input stays in the DOM (visually hidden) so a
-              click on the real button can open the OS file dialog from a
-              user gesture; the button itself is the focusable, labeled
-              control for keyboard, screen readers and UIA automation. */}
+          {/* In Tauri the button asks Rust for the native dialog (WebView2
+              does not open a chooser for this hidden input); the hidden input
+              stays as the browser fallback and keeps the existing test/handler
+              path for environments without Tauri. The button itself is the
+              focusable, labeled control for keyboard, screen readers and UIA. */}
           <input
             ref={inputRef}
             id="import-file-input"
@@ -172,10 +234,11 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
             disabled={busy !== null}
           />
           <button
+            ref={chooseButtonRef}
             id="import-file-choose"
             type="button"
             className={`btn-secondary file-picker-button${busy !== null ? " is-disabled" : ""}`}
-            onClick={() => inputRef.current?.click()}
+            onClick={() => void chooseFile()}
             disabled={busy !== null}
             aria-describedby="import-file-label import-file-name"
           >

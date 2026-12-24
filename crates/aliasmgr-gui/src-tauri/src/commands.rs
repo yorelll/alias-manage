@@ -1582,6 +1582,83 @@ pub fn import_confirm_content(
     Ok(import_dto(report.into_public(), auto_sync))
 }
 
+/// Maximum size of a file selected through the native import picker. 16 MiB
+/// is far above normal alias exports while bounding memory for accidental
+/// picks.
+const MAX_IMPORT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Serializable file content returned by the native import picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PickedImportFileDto {
+    pub name: String,
+    pub content: String,
+}
+
+fn is_importable_file_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.ends_with(".json") || lower.ends_with(".toml")
+}
+
+fn read_picked_import_file_with_limit(
+    path: &std::path::Path,
+    max_bytes: u64,
+) -> Result<PickedImportFileDto, String> {
+    use std::io::Read;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| "import_unreadable: invalid file name".to_string())?;
+    if !is_importable_file_name(&name) {
+        return Err(format!("import_invalid_file:{name}"));
+    }
+    let file =
+        std::fs::File::open(path).map_err(|error| format!("import_unreadable:{name}: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("import_unreadable:{name}: {error}"))?;
+    if !metadata.is_file() {
+        return Err(format!("import_unreadable:{name}: not a regular file"));
+    }
+    if metadata.len() > max_bytes {
+        return Err(format!("import_too_large:{name}"));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len().min(max_bytes) as usize);
+    let mut limited = file.take(max_bytes + 1);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("import_unreadable:{name}: {error}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!("import_too_large:{name}"));
+    }
+    let content = String::from_utf8(bytes)
+        .map_err(|_| format!("import_unreadable:{name}: file is not valid UTF-8"))?;
+    Ok(PickedImportFileDto { name, content })
+}
+
+fn read_picked_import_file(path: &std::path::Path) -> Result<PickedImportFileDto, String> {
+    read_picked_import_file_with_limit(path, MAX_IMPORT_FILE_BYTES)
+}
+
+/// Tauri command: open the native file dialog for an import file and read it.
+///
+/// WebView2 does not show a system file chooser for a hidden
+/// `<input type=file>.click()` from a button, so the dialog lives in Rust
+/// (`rfd`). Returns `None` when the user cancels. The selected file is read
+/// with the same extension/size/UTF-8 checks as the browser fallback and then
+/// goes through the existing `import_preview_content` / `import_confirm_content`
+/// validation, sensitive-environment filtering and conflict handling.
+#[tauri::command(async)]
+pub fn import_pick_file(window: tauri::Window) -> Result<Option<PickedImportFileDto>, String> {
+    let dialog = rfd::FileDialog::new()
+        .add_filter("Alias Manager import (JSON, TOML)", &["json", "toml"])
+        .set_parent(&window);
+    match dialog.pick_file() {
+        Some(path) => read_picked_import_file(&path).map(Some),
+        None => Ok(None),
+    }
+}
+
 fn import_dto(
     report: aliasmgr_core::transfer::ImportReport,
     auto_sync: AutoSyncDto,
@@ -4176,7 +4253,8 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
 
         // A read-only profile accepts the backup copy, then fails the write;
         // rotation has already pruned the old backup by that point.
-        let mut permissions = std::fs::metadata(&profile).unwrap().permissions();
+        let original_permissions = std::fs::metadata(&profile).unwrap().permissions();
+        let mut permissions = original_permissions.clone();
         permissions.set_readonly(true);
         std::fs::set_permissions(&profile, permissions).unwrap();
 
@@ -4200,9 +4278,7 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
 "
         );
 
-        let mut permissions = std::fs::metadata(&profile).unwrap().permissions();
-        permissions.set_readonly(false);
-        std::fs::set_permissions(&profile, permissions).unwrap();
+        std::fs::set_permissions(&profile, original_permissions).unwrap();
         let installed = shell_install("bash".into()).unwrap();
         assert!(installed.changed && installed.installed);
     }
@@ -5530,5 +5606,92 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
             assert!(!temp.root.join("bashrc").exists());
             assert!(enabled_state(&paths).is_empty());
         }
+    }
+
+    fn picked_import_temp_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "aliasmgr-picked-import-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn picked_import_file_reads_utf8_json_and_toml_with_extension_checks() {
+        let root = picked_import_temp_root("read");
+        let json = root.join("aliases.json");
+        let json_content = "{\"format_version\":1,\"aliases\":[{\"name\":\"你好\"}]}";
+        std::fs::write(&json, json_content).unwrap();
+        let picked = read_picked_import_file(&json).unwrap();
+        assert_eq!(picked.name, "aliases.json");
+        assert_eq!(picked.content, json_content);
+
+        let toml = root.join("EXPORT.TOML");
+        std::fs::write(&toml, "format_version = 1\n").unwrap();
+        let picked = read_picked_import_file(&toml).unwrap();
+        assert_eq!(picked.name, "EXPORT.TOML");
+        assert_eq!(picked.content, "format_version = 1\n");
+
+        let empty = root.join("empty.json");
+        std::fs::write(&empty, "").unwrap();
+        let picked = read_picked_import_file(&empty).unwrap();
+        assert_eq!(picked.content, "");
+        assert_eq!(
+            MAX_IMPORT_FILE_BYTES,
+            16 * 1024 * 1024,
+            "the documented import size limit stays 16 MiB"
+        );
+
+        let text = root.join("notes.txt");
+        std::fs::write(&text, "not an import").unwrap();
+        assert_eq!(
+            read_picked_import_file(&text).unwrap_err(),
+            "import_invalid_file:notes.txt"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn picked_import_file_enforces_size_utf8_and_regular_file_bounds() {
+        let root = picked_import_temp_root("bounds");
+        let boundary = root.join("boundary.json");
+        std::fs::write(&boundary, b"abcd").unwrap();
+        assert_eq!(
+            read_picked_import_file_with_limit(&boundary, 4)
+                .unwrap()
+                .content,
+            "abcd"
+        );
+        let too_large = root.join("big.json");
+        std::fs::write(&too_large, b"abcde").unwrap();
+        assert_eq!(
+            read_picked_import_file_with_limit(&too_large, 4).unwrap_err(),
+            "import_too_large:big.json"
+        );
+
+        let bad_utf8 = root.join("bad.json");
+        std::fs::write(&bad_utf8, [0xFFu8, 0xFE, 0x00, 0x80]).unwrap();
+        let error = read_picked_import_file(&bad_utf8).unwrap_err();
+        assert!(error.starts_with("import_unreadable:bad.json"), "{error}");
+        assert!(error.contains("UTF-8"), "{error}");
+
+        let missing = root.join("missing.json");
+        let error = read_picked_import_file(&missing).unwrap_err();
+        assert!(
+            error.starts_with("import_unreadable:missing.json"),
+            "{error}"
+        );
+        assert!(!error.is_empty());
+
+        let directory = root.join("dir.json");
+        std::fs::create_dir_all(&directory).unwrap();
+        let error = read_picked_import_file(&directory).unwrap_err();
+        assert!(error.starts_with("import_unreadable:dir.json"), "{error}");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -33,6 +33,7 @@ import {
   importSkipEntries,
   isAbsolutePath,
   isImeComposing,
+  isTauriRuntime,
   isSensitiveEnvironmentKey,
   isImportableFilename,
   latestPreviewResponse,
@@ -46,6 +47,7 @@ import {
   normalizeFixedArgs,
   normalizeImportReport,
   normalizeOverriddenDefinitions,
+  normalizePickedImportFile,
   normalizePreviewSnippets,
   normalizeRestriction,
   normalizeSettings,
@@ -2543,7 +2545,7 @@ test("C4: ImportPanel styles a visible picker button around the real file input"
   for (const fragment of [
     'id="import-file-input"', 'type="file"', 'accept=".json,.toml"', 'className="visually-hidden"',
     "file-picker-control", "file-picker-button", 'id="import-file-choose"', 'type="button"',
-    "onClick={() => inputRef.current?.click()}", "disabled={busy !== null}",
+    "onClick={() => void chooseFile()}", "ref={chooseButtonRef}", "disabled={busy !== null}",
     "tabIndex={-1}", 'aria-hidden="true"',
     't("import.chooseFile")', 't("import.noFile")', '<Icon name="upload" size={16} />',
     'id="import-file-name"', 'data-testid="import-file-name"', 'aria-describedby="import-file-label import-file-name"',
@@ -2558,8 +2560,8 @@ test("C4: ImportPanel styles a visible picker button around the real file input"
   const chooseButton = importer.slice(importer.lastIndexOf("<button", chooseStart), importer.indexOf("</button>", chooseStart));
   assert.ok(chooseButton.includes('t("import.chooseFile")'),
     "the Choose file button must keep its visible, readable label");
-  assert.ok(chooseButton.includes("inputRef.current?.click()"),
-    "activating Choose file must open the hidden file input's native dialog");
+  assert.ok(chooseButton.includes("chooseFile()"),
+    "activating Choose file must run the native picker handler");
   const css = await stylesText();
   assert.match(ruleBody(css, ".file-picker-control {"), /display:\s*flex;/);
   assert.match(css, /\.file-picker-control:focus-within \.file-picker-button \{ outline: 3px solid var\(--focus-ring\); outline-offset: 2px; \}/);
@@ -2567,6 +2569,81 @@ test("C4: ImportPanel styles a visible picker button around the real file input"
   assert.match(disabled, /cursor:\s*not-allowed;/);
   assert.match(disabled, /background:\s*var\(--disabled-bg\);/);
 });
+test("Import Choose file uses the native Tauri picker with a browser input fallback", async () => {
+  const importer = await source("ImportPanel");
+  for (const fragment of [
+    "isTauriRuntime",
+    "normalizePickedImportFile",
+    'tauriInvoke("import_pick_file")',
+    "if (!isTauriRuntime()) {",
+    "inputRef.current?.click();",
+    "previewPickedFile(selected.name, content, token)",
+    "previewPickedFile(picked.name, picked.content, token)",
+    "const chooseButtonRef = useRef<HTMLButtonElement | null>(null);",
+    "target: chooseButtonRef.current,",
+    "focusRef.current = {",
+    'setBusy("preview");',
+  ]) {
+    assert.ok(importer.includes(fragment), `ImportPanel native picker wiring is missing ${fragment}`);
+  }
+  const chooseStart = importer.indexOf("const chooseFile = async");
+  assert.ok(chooseStart > 0);
+  const chooseBody = importer.slice(chooseStart, importer.indexOf("const confirm = async", chooseStart));
+  const fallbackAt = chooseBody.indexOf("if (!isTauriRuntime()) {");
+  const inputClickAt = chooseBody.indexOf("inputRef.current?.click();");
+  const nativeAt = chooseBody.indexOf('tauriInvoke("import_pick_file")');
+  assert.ok(fallbackAt >= 0 && inputClickAt > fallbackAt && nativeAt > inputClickAt,
+    "browser fallback clicks the hidden input; Tauri uses the native command");
+  assert.ok(chooseBody.slice(fallbackAt, fallbackAt + 140).includes("return;"),
+    "the browser fallback returns before calling the native command");
+  assert.ok(chooseBody.indexOf('setBusy("preview");') < nativeAt,
+    "busy state is set before awaiting the native dialog");
+  const selectStart = importer.indexOf("const selectFile = async");
+  const selectBody = importer.slice(selectStart, chooseStart);
+  assert.ok(selectBody.includes("await selected.text()"),
+    "the hidden input fallback still reads the browser File");
+  assert.ok(selectBody.includes("previewPickedFile(selected.name, content, token)"),
+    "both pickers share the same preview/validation flow");
+
+  const main = await readFile(new URL("../../src-tauri/src/main.rs", import.meta.url), "utf8");
+  assert.ok(main.includes("commands::import_pick_file"), "import_pick_file must be registered");
+  const commands = await readFile(new URL("../../src-tauri/src/commands.rs", import.meta.url), "utf8");
+  const normalizedCommands = commands.replaceAll(String.fromCharCode(13), "");
+  assert.ok(
+    normalizedCommands.includes(
+      "#[tauri::command(async)]" + String.fromCharCode(10) + "pub fn import_pick_file",
+    ),
+    "import_pick_file runs off the UI thread",
+  );
+  assert.ok(commands.includes("rfd::FileDialog::new()") && commands.includes("read_picked_import_file"),
+    "the native command uses rfd and the validated file reader");
+});
+
+test("Tauri runtime detection and picked import response normalize defensively", () => {
+  const scope = globalThis as Record<string, unknown>;
+  const savedIsTauri = scope.isTauri;
+  const savedInternals = scope.__TAURI_INTERNALS__;
+  try {
+    delete scope.isTauri;
+    delete scope.__TAURI_INTERNALS__;
+    assert.equal(isTauriRuntime(), false, "plain browsers use the input fallback");
+    scope.isTauri = true;
+    assert.equal(isTauriRuntime(), true);
+    delete scope.isTauri;
+    scope.__TAURI_INTERNALS__ = {};
+    assert.equal(isTauriRuntime(), true);
+  } finally {
+    if (savedIsTauri === undefined) delete scope.isTauri; else scope.isTauri = savedIsTauri;
+    if (savedInternals === undefined) delete scope.__TAURI_INTERNALS__; else scope.__TAURI_INTERNALS__ = savedInternals;
+  }
+  assert.equal(normalizePickedImportFile(null), null);
+  assert.equal(normalizePickedImportFile(undefined), null);
+  assert.equal(normalizePickedImportFile("path"), null);
+  assert.equal(normalizePickedImportFile({ name: "a.json" }), null);
+  assert.equal(normalizePickedImportFile({ name: "a.json", content: 1 }), null);
+  assert.deepEqual(normalizePickedImportFile({ name: "a.json", content: "{}", extra: true }), { name: "a.json", content: "{}" });
+});
+
 test("C11: Settings page exposes sticky in-page section links without remounting panels", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   for (const fragment of [

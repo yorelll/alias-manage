@@ -43,6 +43,7 @@ fn main() {
             commands::import_confirm,
             commands::import_preview_content,
             commands::import_confirm_content,
+            commands::import_pick_file,
             commands::config_get,
             commands::config_save,
             commands::uninstall_preview,
