@@ -570,7 +570,10 @@ fn generated_read_error_code(kind: std::io::ErrorKind) -> &'static str {
 /// fixed arguments, which are not needed to find the boundary). Missing or
 /// unreadable databases return `None` and callers use the conservative content
 /// masker.
-fn generated_mask_context(paths: &AppPaths, kind: &ShellKind) -> Option<(Vec<String>, Vec<String>)> {
+fn generated_mask_context(
+    paths: &AppPaths,
+    kind: &ShellKind,
+) -> Option<(Vec<String>, Vec<String>)> {
     let database = Database::open_read_only(paths.root.join("aliases.db")).ok()?;
     let aliases = database.list_aliases().ok()?;
     let mut keys = std::collections::BTreeSet::new();
@@ -606,11 +609,11 @@ pub fn generated_preview(shell: String) -> Result<String, String> {
             // non-sensitive values stay byte-for-byte identical. The generated
             // file on disk is never rewritten.
             match generated_mask_context(&paths, &kind) {
-                Some((keys, commands)) => {
-                    Ok(aliasmgr_core::shells::common::mask_generated_environment_with_context(
+                Some((keys, commands)) => Ok(
+                    aliasmgr_core::shells::common::mask_generated_environment_with_context(
                         &content, &kind, &keys, &commands,
-                    ))
-                }
+                    ),
+                ),
                 None => Ok(aliasmgr_core::shells::common::mask_generated_environment(
                     &content, &kind,
                 )),
@@ -3897,7 +3900,10 @@ demo() {{ ( command env 'API_KEY={marker}' 'FOO=bar' 'db_password={marker}' 'cmd
         assert!(bash_preview.contains("'API_KEY=***'"), "{bash_preview}");
         assert!(bash_preview.contains("'db_password=***'"), "{bash_preview}");
         assert!(bash_preview.contains("'FOO=bar'"), "{bash_preview}");
-        assert!(bash_preview.contains("# file_checksum: abc"), "{bash_preview}");
+        assert!(
+            bash_preview.contains("# file_checksum: abc"),
+            "{bash_preview}"
+        );
         assert_eq!(
             std::fs::read_to_string(&bash_file).unwrap(),
             bash_content,
@@ -3929,7 +3935,9 @@ function global:demo {{
             "{ps_preview}"
         );
         assert!(
-            ps_preview.contains("[Environment]::SetEnvironmentVariable('TOKEN', $__aliasmgr_environment['TOKEN'])"),
+            ps_preview.contains(
+                "[Environment]::SetEnvironmentVariable('TOKEN', $__aliasmgr_environment['TOKEN'])"
+            ),
             "{ps_preview}"
         );
         assert_eq!(std::fs::read_to_string(&ps_file).unwrap(), ps_content);
@@ -4159,8 +4167,12 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
         let backup_dir = config.root.join("backups/rc");
         std::fs::create_dir_all(&backup_dir).unwrap();
         let old_backup = backup_dir.join("rc-old.bak");
-        std::fs::write(&old_backup, b"older backup
-").unwrap();
+        std::fs::write(
+            &old_backup,
+            b"older backup
+",
+        )
+        .unwrap();
 
         // A read-only profile accepts the backup copy, then fails the write;
         // rotation has already pruned the old backup by that point.
@@ -4182,8 +4194,11 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
             vec![std::ffi::OsString::from("rc-old.bak")],
             "the fresh backup must be removed and the rotated old backup restored"
         );
-        assert_eq!(std::fs::read(&old_backup).unwrap(), b"older backup
-");
+        assert_eq!(
+            std::fs::read(&old_backup).unwrap(),
+            b"older backup
+"
+        );
 
         let mut permissions = std::fs::metadata(&profile).unwrap().permissions();
         permissions.set_readonly(false);
