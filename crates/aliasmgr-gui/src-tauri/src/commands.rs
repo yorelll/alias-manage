@@ -1645,9 +1645,12 @@ fn read_picked_import_file(path: &std::path::Path) -> Result<PickedImportFileDto
 /// WebView2 does not show a system file chooser for a hidden
 /// `<input type=file>.click()` from a button, so the dialog lives in Rust
 /// (`rfd`). Returns `None` when the user cancels. The selected file is read
-/// with the same extension/size/UTF-8 checks as the browser fallback and then
-/// goes through the existing `import_preview_content` / `import_confirm_content`
-/// validation, sensitive-environment filtering and conflict handling.
+/// with extension, regular-file, 16 MiB size and strict UTF-8 checks. These are
+/// stricter than the browser fallback (whose `File.text()` has no size cap and
+/// replaces invalid UTF-8 instead of rejecting it); extension validation is
+/// shared. Accepted content then goes through the existing
+/// `import_preview_content` / `import_confirm_content` validation,
+/// sensitive-environment filtering and conflict handling.
 #[tauri::command(async)]
 pub fn import_pick_file(window: tauri::Window) -> Result<Option<PickedImportFileDto>, String> {
     let dialog = rfd::FileDialog::new()

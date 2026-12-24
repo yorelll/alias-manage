@@ -1439,6 +1439,30 @@ export function generatedPreviewErrorMessage(reason: unknown, language: Language
   }
 }
 
+/**
+ * Localized message for a failure from the native `import_pick_file` command.
+ * The backend prefixes are internal codes; only the localized copy is shown
+ * (the file name is never echoed from these codes, so no path leaks).
+ */
+export function pickedImportErrorMessage(
+  reason: unknown,
+  language: Language = DEFAULT_LANGUAGE,
+): string {
+  const text = typeof reason === "string" ? reason : String(reason);
+  const separator = text.indexOf(":");
+  const code = separator >= 0 ? text.slice(0, separator) : text;
+  switch (code) {
+    case "import_invalid_file":
+      return t(language, "import.invalidFile");
+    case "import_too_large":
+      return t(language, "import.tooLarge");
+    case "import_unreadable":
+      return t(language, "import.unreadable");
+    default:
+      return text;
+  }
+}
+
 /** Localized headline for a per-shell sync failure code. */
 export function syncFailureMessage(code: string | null | undefined, language: Language = DEFAULT_LANGUAGE): string {
   switch (code) {
@@ -1962,6 +1986,52 @@ export function normalizePickedImportFile(value: unknown): PickedImportFile | nu
   if (!isRecord(value)) return null;
   if (typeof value.name !== "string" || typeof value.content !== "string") return null;
   return { name: value.name, content: value.content };
+}
+
+export interface ImportSelectionState {
+  file: PickedImportFile | null;
+  report: ImportReport | null;
+  confirmed: boolean;
+}
+
+export const EMPTY_IMPORT_SELECTION: ImportSelectionState = {
+  file: null,
+  report: null,
+  confirmed: false,
+};
+
+export type ImportSelectionAction =
+  | { type: "reset" }
+  | { type: "preview-start"; file: PickedImportFile }
+  | { type: "preview-success"; report: ImportReport }
+  | { type: "preview-failed" }
+  | { type: "confirmed"; report: ImportReport };
+
+/**
+ * Selection/report state transitions shared by the native picker and the
+ * browser file input. A new selection clears the previous preview and
+ * confirmation together; a failed preview keeps only the newly chosen file
+ * (Confirm stays disabled without a report); a fatal pick/read failure resets
+ * file and report together so stale file stats never outlive a cleared report.
+ * Cancelling the native dialog dispatches nothing, preserving the previous
+ * file, report and confirmation unchanged.
+ */
+export function reduceImportSelection(
+  state: ImportSelectionState,
+  action: ImportSelectionAction,
+): ImportSelectionState {
+  switch (action.type) {
+    case "reset":
+      return EMPTY_IMPORT_SELECTION;
+    case "preview-start":
+      return { file: action.file, report: null, confirmed: false };
+    case "preview-success":
+      return { ...state, report: action.report };
+    case "preview-failed":
+      return { ...state, report: null };
+    case "confirmed":
+      return { ...state, report: action.report, confirmed: true };
+  }
 }
 
 export interface DoctorFinding {

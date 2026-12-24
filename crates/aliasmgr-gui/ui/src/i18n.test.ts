@@ -12,7 +12,7 @@ import {
   translationKeys,
   untranslatedKeys,
 } from "./i18n.ts";
-import { decideExternalLanguage, normalizeSettings, shouldAdoptExternalSettings } from "./lib.ts";
+import { decideExternalLanguage, normalizeSettings, pickedImportErrorMessage, shouldAdoptExternalSettings } from "./lib.ts";
 
 test("English is the default language and unknown values fall back to it", () => {
   assert.equal(DEFAULT_LANGUAGE, "en");
@@ -39,6 +39,21 @@ test("the language selector offers Chinese and English", () => {
   assert.deepEqual(LANGUAGES.map((option) => option.value), ["zh", "en"]);
   assert.equal(t("zh", LANGUAGES[0].labelKey), "中文");
   assert.equal(t("en", LANGUAGES[1].labelKey), "English");
+});
+
+test("native import picker errors are localized in English and Chinese", () => {
+  assert.equal(pickedImportErrorMessage("import_invalid_file:notes.txt", "en"), t("en", "import.invalidFile"));
+  assert.equal(pickedImportErrorMessage("import_invalid_file:notes.txt", "zh"), t("zh", "import.invalidFile"));
+  assert.match(pickedImportErrorMessage("import_too_large:big.json", "en"), /16 MiB/);
+  assert.match(pickedImportErrorMessage("import_too_large:big.json", "zh"), /16 MiB/);
+  assert.match(pickedImportErrorMessage("import_unreadable:bad.json: invalid UTF-8", "en"), /UTF-8/);
+  assert.match(pickedImportErrorMessage("import_unreadable:bad.json: invalid UTF-8", "zh"), /UTF-8/);
+  assert.notEqual(t("en", "import.tooLarge"), t("zh", "import.tooLarge"));
+  assert.notEqual(t("en", "import.unreadable"), t("zh", "import.unreadable"));
+  assert.notEqual(
+    pickedImportErrorMessage("import_too_large:big.json", "en"),
+    pickedImportErrorMessage("import_too_large:big.json", "zh"),
+  );
 });
 
 test("representative GUI strings switch with the selected language", () => {

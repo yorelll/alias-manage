@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useReducer, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import type { ImportReport, ImportSkipEntry, LocalizedMessage } from "../lib";
 import {
+  EMPTY_IMPORT_SELECTION,
   autoSyncNotice,
   importContentArgs,
   importReportCounts,
@@ -11,6 +12,8 @@ import {
   localized,
   normalizeImportReport,
   normalizePickedImportFile,
+  pickedImportErrorMessage,
+  reduceImportSelection,
   resolveBusyTrigger,
   tauriInvoke,
 } from "../lib";
@@ -18,11 +21,6 @@ import { useI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 import { Icon } from "./Icon";
-
-interface SelectedFile {
-  name: string;
-  content: string;
-}
 
 function ReportList({ title, items }: { title: string; items: string[] }) {
   const { t } = useI18n();
@@ -59,9 +57,8 @@ function SkipList({ entries }: { entries: ImportSkipEntry[] }) {
 
 export function ImportPanel({ onImported }: { onImported?: () => void }) {
   const { language, t } = useI18n();
-  const [file, setFile] = useState<SelectedFile | null>(null);
-  const [report, setReport] = useState<ImportReport | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
+  const [selection, dispatchSelection] = useReducer(reduceImportSelection, EMPTY_IMPORT_SELECTION);
+  const { file, report, confirmed } = selection;
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState<"preview" | "confirm" | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -78,30 +75,30 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
 
   const reset = () => {
     requestToken.current += 1;
-    setFile(null);
-    setReport(null);
-    setConfirmed(false);
+    dispatchSelection({ type: "reset" });
     setError(null);
     setBusy(null);
     if (inputRef.current) inputRef.current.value = "";
   };
 
   // Both the native Rust dialog and the browser file input converge here so
-  // validation, preview invocation and error display stay identical.
+  // validation, preview invocation and error display stay identical. The
+  // previous report/confirmation is only cleared once a new file is accepted.
   const previewPickedFile = async (name: string, content: string, token: number) => {
     try {
       if (!isImportableFilename(name)) {
-        setFile(null);
+        dispatchSelection({ type: "reset" });
         setError(localized((_lang, translate) => translate("import.invalidFile")));
         return;
       }
-      setFile({ name, content });
+      dispatchSelection({ type: "preview-start", file: { name, content } });
+      setError(null);
       const result = await tauriInvoke("import_preview_content", importContentArgs(content, name));
       if (requestToken.current !== token) return;
-      setReport(normalizeImportReport(result));
+      dispatchSelection({ type: "preview-success", report: normalizeImportReport(result) });
     } catch (reason) {
       if (requestToken.current === token) {
-        setReport(null);
+        dispatchSelection({ type: "preview-failed" });
         setError(localized(() => String(reason)));
       }
     } finally {
@@ -115,13 +112,10 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     const selected = event.target.files?.[0];
     if (!selected) return;
     const token = ++requestToken.current;
-    setReport(null);
-    setConfirmed(false);
-    setError(null);
     if (!isImportableFilename(selected.name)) {
-      setFile(null);
-      setBusy(null);
+      dispatchSelection({ type: "reset" });
       setError(localized((_lang, translate) => translate("import.invalidFile")));
+      setBusy(null);
       event.target.value = "";
       return;
     }
@@ -135,7 +129,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
       content = await selected.text();
     } catch (reason) {
       if (requestToken.current === token) {
-        setReport(null);
+        dispatchSelection({ type: "reset" });
         setError(localized(() => String(reason)));
         setBusy(null);
       }
@@ -155,9 +149,8 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     }
     if (busy) return;
     const token = ++requestToken.current;
-    setReport(null);
-    setConfirmed(false);
-    setError(null);
+    // Keep the existing file/report/confirmation untouched until the dialog
+    // actually returns a file: cancelling must be side-effect free.
     focusRef.current = {
       target: chooseButtonRef.current,
       fallback: () => summaryRef.current ?? errorRef.current ?? chooseButtonRef.current,
@@ -173,8 +166,10 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
       await previewPickedFile(picked.name, picked.content, token);
     } catch (reason) {
       if (requestToken.current === token) {
-        setReport(null);
-        setError(localized(() => String(reason)));
+        // No new file was accepted: clear the stale file and preview together
+        // so old file stats cannot outlive the cleared report.
+        dispatchSelection({ type: "reset" });
+        setError(localized((lang) => pickedImportErrorMessage(reason, lang)));
         setBusy(null);
       }
     }
@@ -192,8 +187,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     try {
       const result = await tauriInvoke("import_confirm_content", importContentArgs(file.content, file.name));
       if (requestToken.current !== token) return;
-      setReport(normalizeImportReport(result));
-      setConfirmed(true);
+      dispatchSelection({ type: "confirmed", report: normalizeImportReport(result) });
       onImported?.();
     } catch (reason) {
       if (requestToken.current === token) setError(localized(() => String(reason)));

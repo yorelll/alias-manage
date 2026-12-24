@@ -21,6 +21,7 @@ import {
   emptyAliasDraft,
   environmentDisplayValue,
   environmentToRows,
+  EMPTY_IMPORT_SELECTION,
   finalizeAliasDraft,
   findingCodeLabel,
   fixedArgsPlaceholderHint,
@@ -48,6 +49,8 @@ import {
   normalizeImportReport,
   normalizeOverriddenDefinitions,
   normalizePickedImportFile,
+  pickedImportErrorMessage,
+  reduceImportSelection,
   normalizePreviewSnippets,
   normalizeRestriction,
   normalizeSettings,
@@ -2642,6 +2645,100 @@ test("Tauri runtime detection and picked import response normalize defensively",
   assert.equal(normalizePickedImportFile({ name: "a.json" }), null);
   assert.equal(normalizePickedImportFile({ name: "a.json", content: 1 }), null);
   assert.deepEqual(normalizePickedImportFile({ name: "a.json", content: "{}", extra: true }), { name: "a.json", content: "{}" });
+});
+
+test("native import picker errors map internal codes to localized copy without leaking paths", () => {
+  assert.equal(
+    pickedImportErrorMessage("import_invalid_file:notes.txt", "en"),
+    "Choose a .json or .toml file.",
+  );
+  assert.equal(
+    pickedImportErrorMessage(String.raw`import_invalid_file:C:\secret\notes.txt`, "zh"),
+    "请选择 .json 或 .toml 文件。",
+  );
+  for (const [reason, language, pattern] of ([
+    ["import_too_large:big.json", "en", /16 MiB/],
+    ["import_too_large:big.json", "zh", /16 MiB/],
+    ["import_unreadable:bad.json: file is not valid UTF-8", "en", /UTF-8/],
+    ["import_unreadable:bad.json: permission denied", "zh", /UTF-8/],
+  ] as Array<[string, "en" | "zh", RegExp]>)) {
+    const message = pickedImportErrorMessage(reason, language);
+    assert.doesNotMatch(message, /^import_/, `${reason} must not show the internal code`);
+    assert.doesNotMatch(message, /notes\.txt|bad\.json|big\.json/, "file names/paths are not echoed");
+    assert.match(message, pattern);
+    assert.notEqual(message, reason);
+  }
+  assert.notEqual(
+    pickedImportErrorMessage("import_too_large:big.json", "en"),
+    pickedImportErrorMessage("import_too_large:big.json", "zh"),
+    "Chinese and English copy differ",
+  );
+  assert.equal(
+    pickedImportErrorMessage("some other backend failure", "en"),
+    "some other backend failure",
+    "unknown errors stay visible",
+  );
+});
+
+test("import picker cancel and error transitions keep file and preview consistent", async () => {
+  const firstFile = { name: "a.json", content: "{}" };
+  const report = {
+    imported: ["a"],
+    skipped: [],
+    warnings: [],
+    unsupported: [],
+    auto_sync: { attempted: false, skippedReason: "preview", run: null, error: null, errorCode: null },
+  };
+  const previewed = reduceImportSelection(EMPTY_IMPORT_SELECTION, { type: "preview-start", file: firstFile });
+  assert.deepEqual(previewed, { file: firstFile, report: null, confirmed: false });
+  const ready = reduceImportSelection(previewed, { type: "preview-success", report });
+  assert.deepEqual(ready, { file: firstFile, report, confirmed: false });
+  // Cancelling the native dialog dispatches no reducer action: the existing
+  // file, report and confirmation state object is preserved unchanged.
+  const afterCancel = ready;
+  assert.deepEqual(afterCancel, { file: firstFile, report, confirmed: false });
+
+  // A failed native pick/read resets file and report together (no stale stats).
+  const afterError = reduceImportSelection(ready, { type: "reset" });
+  assert.deepEqual(afterError, { file: null, report: null, confirmed: false });
+
+  // A new pick replaces the previous preview; a failed preview keeps only the
+  // newly chosen file and disables Confirm until a report exists.
+  const secondFile = { name: "b.json", content: "{" };
+  const restarted = reduceImportSelection(ready, { type: "preview-start", file: secondFile });
+  assert.deepEqual(restarted, { file: secondFile, report: null, confirmed: false });
+  const failedPreview = reduceImportSelection(restarted, { type: "preview-failed" });
+  assert.deepEqual(failedPreview, { file: secondFile, report: null, confirmed: false });
+  const confirmedSelection = reduceImportSelection(ready, { type: "confirmed", report });
+  assert.equal(confirmedSelection.confirmed, true);
+  assert.deepEqual(confirmedSelection.file, firstFile);
+
+  const importer = await source("ImportPanel");
+  const chooseStart = importer.indexOf("const chooseFile = async");
+  const chooseEnd = importer.indexOf("const confirm = async", chooseStart);
+  const chooseBody = importer.slice(chooseStart, chooseEnd);
+  const nativeCall = chooseBody.indexOf('tauriInvoke("import_pick_file")');
+  const beforeDialog = chooseBody.slice(0, nativeCall);
+  for (const sideEffect of ["dispatchSelection(", "setError(", "setFile(", "setReport(", "setConfirmed("]) {
+    assert.equal(beforeDialog.includes(sideEffect), false,
+      `opening the native dialog must not clear existing preview state (${sideEffect})`);
+  }
+  const cancelStart = chooseBody.indexOf("if (!picked) {");
+  const cancelEnd = chooseBody.indexOf("}", cancelStart);
+  const cancelBranch = chooseBody.slice(cancelStart, cancelEnd);
+  assert.ok(cancelBranch.includes("setBusy(null);") && cancelBranch.includes("return;"));
+  for (const sideEffect of ["dispatchSelection", "setError", "setFile", "setReport", "setConfirmed"]) {
+    assert.equal(cancelBranch.includes(sideEffect), false,
+      `cancelling the native dialog must be side-effect free (${sideEffect})`);
+  }
+  const catchStart = chooseBody.indexOf("} catch (reason)");
+  const catchBody = chooseBody.slice(catchStart);
+  assert.ok(catchBody.includes('dispatchSelection({ type: "reset" })'),
+    "a native picker error clears file and report together");
+  assert.ok(catchBody.includes("pickedImportErrorMessage(reason, lang)"),
+    "native picker errors are mapped to localized copy");
+  assert.ok(importer.includes('dispatchSelection({ type: "preview-start", file: { name, content } })'),
+    "accepted files replace the previous selection/report together");
 });
 
 test("C11: Settings page exposes sticky in-page section links without remounting panels", async () => {

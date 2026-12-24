@@ -367,7 +367,7 @@ GUI（Tauri 2，预发布）提供：
 
 - **别名页**：列表、搜索、模糊搜索、标签分面（AND）、详情、新建/编辑向导、启用/禁用、删除；向导支持结构化固定参数、Shell、标签、描述、高级项（工作目录、环境变量、路径模式、限行）、生成预览与 argv 预览；目标类型旁有说明。
 - **首次 Shell 集成**与**后续失效提示**：见第 3.2 节。
-- **导入页**：选择/拖入 JSON/TOML，预览计数/警告/跳过原因，确认后原子导入并按 `runtime.auto_sync` 同步一次；敏感环境变量被过滤；冲突默认跳过。
+- **导入页**：选择/拖入 JSON/TOML，预览计数/警告/跳过原因，确认后原子导入并按 `runtime.auto_sync` 同步一次；敏感环境变量被过滤；冲突默认跳过。`Choose file` 在 Tauri 中使用系统原生文件选择对话框，所选文件必须为 `.json`/`.toml`、不超过 16 MiB 且为有效 UTF-8；取消对话框不会清空已有预览。
 - **同步页**：查看/生成各 Shell 定义、逐 Shell 结果、生成路径、loader 状态、reload 命令、手动重试失败 Shell；“Sync now”生成定义。
 - **Doctor 页**：数据库/生成文件/checksum/过期/同步错误/loader/文件系统可靠性检查；可按 finding 执行“Sync now”或“Install shell integration”；重扫；不自动修复。
 - **设置页**：语言、默认 Shell、备份/日志保留、`allow_relative_paths`、`auto_sync`、配置目录（只读 + 重启说明）、Shell 面板（启用/禁用/重新检测/路径覆盖/清除/安装修复/移除 loader）。
