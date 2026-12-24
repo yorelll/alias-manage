@@ -864,7 +864,7 @@ export function App() {
               </div>
               <ImportPanel onImported={invalidateAliasData} /><GeneratedFilePanel />
             </div>
-            <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel active={page === "doctor"} refreshToken={dataVersion} /></div>
+            <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel active={page === "doctor"} refreshToken={dataVersion} onSharedDataChanged={refreshShellState} /></div>
             <div hidden={page !== "settings"} data-page="settings">
               <div className="page-header">
                 <h1 id="settings-title" className="page-title" tabIndex={-1}>{i18n.t("settings.title")}</h1>

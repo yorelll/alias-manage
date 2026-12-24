@@ -875,8 +875,8 @@ test("external CLI writes become visible on page switches and focus without clob
 
   // Aliases, Doctor and shell state all receive the shared refresh token.
   assert.ok(app.includes("externalRefreshToken={dataVersion}"));
-  assert.ok(app.includes('<DoctorPanel active={page === "doctor"} refreshToken={dataVersion} />'),
-    "Doctor refreshes when it becomes visible and on focus while visible");
+  assert.ok(app.includes('<DoctorPanel active={page === "doctor"} refreshToken={dataVersion} onSharedDataChanged={refreshShellState} />'),
+    "Doctor refreshes when visible/on focus and refreshes shell banner state after actions");
   assert.ok(app.includes("shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}"));
 
   // Unsaved wizard drafts stay in local state: the list reload effect never
@@ -905,8 +905,12 @@ test("external CLI writes become visible on page switches and focus without clob
 
   const doctor = await source("DoctorPanel");
   for (const fragment of [
-    "export function DoctorPanel({ active = true, refreshToken = 0 }: { active?: boolean; refreshToken?: number })",
+    "export function DoctorPanel({",
+    "active?: boolean;",
+    "refreshToken?: number;",
+    "onSharedDataChanged?: () => void;",
     "if (!active) return;",
+    "onSharedDataChanged?.();",
     "const announce = announceNextScan.current;",
     "announceNextScan.current = false;",
     "if (announce && findingCount !== null) {",
@@ -921,6 +925,14 @@ test("external CLI writes become visible on page switches and focus without clob
   const doctorEffect = doctor.slice(doctorEffectStart, doctor.indexOf("}, [reloadToken, refreshToken, active]);", doctorEffectStart));
   assert.ok(doctorEffect.indexOf('tauriInvoke("doctor_status")') >= 0
     && doctorEffect.indexOf('tauriInvoke("scan_overrides")') >= 0);
+  const runActionStart = doctor.indexOf("const runAction = useCallback");
+  const runAction = doctor.slice(runActionStart, doctor.indexOf("const counts = severityCounts", runActionStart));
+  const installCall = runAction.indexOf('tauriInvoke("shell_install"');
+  const syncCall = runAction.indexOf('tauriInvoke("sync_aliases"');
+  const refreshCall = runAction.indexOf("onSharedDataChanged?.();");
+  const rescanCall = runAction.indexOf("setReloadToken((value) => value + 1)");
+  assert.ok(installCall > 0 && syncCall > 0 && refreshCall > Math.max(installCall, syncCall) && refreshCall < rescanCall,
+    "Doctor actions must refresh shared shell state after the backend action and before rescanning");
   const cancelledGuard = doctorEffect.indexOf("if (cancelled) return;");
   const announceRead = doctorEffect.indexOf("const announce = announceNextScan.current;");
   const announceReset = doctorEffect.indexOf("announceNextScan.current = false;");

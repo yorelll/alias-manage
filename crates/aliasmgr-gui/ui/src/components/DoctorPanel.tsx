@@ -41,8 +41,18 @@ function severityClass(severity: string): string {
  * CLI/TUI changes are visible without a manual Rescan, and `active` limits
  * those background probes to the visible Doctor page. User-triggered rescans
  * (`reloadToken`) still announce their result; background refreshes do not.
+ * `onSharedDataChanged` lets App re-read shell startup/banner state after a
+ * Doctor action (loader install or sync) changes shared state.
  */
-export function DoctorPanel({ active = true, refreshToken = 0 }: { active?: boolean; refreshToken?: number }) {
+export function DoctorPanel({
+  active = true,
+  refreshToken = 0,
+  onSharedDataChanged,
+}: {
+  active?: boolean;
+  refreshToken?: number;
+  onSharedDataChanged?: () => void;
+}) {
   const { language, t } = useI18n();
   const latest = useLatestI18n();
   const [findings, setFindings] = useState<DoctorFinding[]>([]);
@@ -225,6 +235,9 @@ export function DoctorPanel({ active = true, refreshToken = 0 }: { active?: bool
           )));
         }
       }
+      // Doctor actions change the same loader/sync state the startup banner
+      // reads; refresh App's shell state so stale warnings clear immediately.
+      onSharedDataChanged?.();
       // Re-scan so the finding reflects the new state without a manual click.
       announceNextScan.current = true;
       setReloadToken((value) => value + 1);
@@ -237,7 +250,7 @@ export function DoctorPanel({ active = true, refreshToken = 0 }: { active?: bool
     } finally {
       setActionBusy(null);
     }
-  }, [actionBusy, latest]);
+  }, [actionBusy, latest, onSharedDataChanged]);
 
   const counts = severityCounts(findings);
   const severities = orderedSeverities(counts);
