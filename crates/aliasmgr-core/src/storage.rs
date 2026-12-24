@@ -51,13 +51,34 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AliasError> {
-        let path = path.as_ref();
+        Self::open_mode(path.as_ref(), true)
+    }
+
+    /// Opens an existing database without creating `aliases.db` or its open
+    /// lock file. Existing files use the same lock, snapshot, migration and
+    /// rotation rules as [`Database::open`]; a missing file returns a
+    /// configuration error and leaves the directory untouched. GUI read paths
+    /// use this so a purged or unused configuration root never gets a fresh
+    /// empty database.
+    pub fn open_existing(path: impl AsRef<Path>) -> Result<Self, AliasError> {
+        Self::open_mode(path.as_ref(), false)
+    }
+
+    fn open_mode(path: &Path, create: bool) -> Result<Self, AliasError> {
         let root = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .map(Path::to_path_buf);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        if !create && !path.exists() {
+            return Err(AliasError::Config(format!(
+                "database does not exist at {}; refusing to create it",
+                path.display()
+            )));
+        }
+        if create {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
         // Serialize opening, snapshotting, migrating and rotation across
         // threads and processes. The GUI issues several Tauri commands at once
@@ -71,7 +92,22 @@ impl Database {
         // Capture existence before opening: `Connection::open` creates a new
         // file. A brand-new database has nothing to back up.
         let existed = path.exists();
-        let conn = Connection::open(sqlite_path(path))?;
+        if !create && !existed {
+            return Err(AliasError::Config(format!(
+                "database does not exist at {}; refusing to create it",
+                path.display()
+            )));
+        }
+        let conn = if create {
+            Connection::open(sqlite_path(path))?
+        } else {
+            Connection::open_with_flags(
+                sqlite_path(path),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_URI
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?
+        };
         Self::configure(&conn)?;
 
         let directory = path
@@ -1686,6 +1722,44 @@ mod tests {
             open_lock_path(Path::new("aliases.db")),
             PathBuf::from(DATABASE_OPEN_LOCK_FILE)
         );
+    }
+
+    #[test]
+    fn open_existing_refuses_to_create_a_missing_database_or_open_lock() {
+        let root = temp_root("open-existing-missing");
+        let nested = root.join("nested");
+        let path = nested.join("aliases.db");
+        let error = Database::open_existing(&path)
+            .err()
+            .expect("a missing database must fail");
+        assert!(
+            matches!(&error, AliasError::Config(message) if message.contains("does not exist")),
+            "{error}"
+        );
+        assert!(
+            !nested.exists(),
+            "missing parent directories are not created"
+        );
+        assert!(!path.exists(), "the database file must not be created");
+        assert!(
+            !nested.join(DATABASE_OPEN_LOCK_FILE).exists(),
+            "the open lock file must not be created"
+        );
+
+        // An existing database opens normally and still creates backups.
+        drop(Database::open(&path).unwrap());
+        assert!(path.exists());
+        assert!(nested.join(DATABASE_OPEN_LOCK_FILE).exists());
+        let reopened = Database::open_existing(&path).unwrap();
+        assert!(reopened.list_aliases().unwrap().is_empty());
+        drop(reopened);
+        let backups = std::fs::read_dir(nested.join("backups/db"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_file())
+            .count();
+        assert!(backups >= 1, "existing opens keep the backup behaviour");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

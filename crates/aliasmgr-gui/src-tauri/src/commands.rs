@@ -206,6 +206,9 @@ fn alias_to_dto(alias: &AliasRecord) -> AliasDto {
         fixed_args: alias.fixed_args.clone(),
         pass_args: alias.pass_args,
         working_directory: alias.working_directory.clone(),
+        // Raw environment values are sent only so the edit wizard can
+        // round-trip them; read-only surfaces (table details, alias and
+        // generated previews) mask sensitive keys with the shared rule.
         environment: alias.environment.clone(),
         shells: alias
             .shells
@@ -227,9 +230,25 @@ fn database() -> Result<Database, String> {
     Database::open(paths.root.join("aliases.db")).map_err(|error| error.to_string())
 }
 
+/// Opens the shared database only when it already exists. Read-only GUI
+/// commands must never create `aliases.db` or its open lock file, so a purged
+/// or unused configuration root stays without a database after refreshes,
+/// navigation, Doctor, preview and tag queries.
+fn existing_database() -> Result<Option<Database>, String> {
+    let path = AppPaths::discover(None).root.join("aliases.db");
+    if !path.exists() {
+        return Ok(None);
+    }
+    Database::open_existing(path)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command(async)]
 pub fn list_aliases() -> Result<Vec<AliasDto>, String> {
-    let database = database()?;
+    let Some(database) = existing_database()? else {
+        return Ok(Vec::new());
+    };
     AliasService::new(&database)
         .list()
         .map(|aliases| aliases.iter().map(alias_to_dto).collect())
@@ -238,7 +257,9 @@ pub fn list_aliases() -> Result<Vec<AliasDto>, String> {
 
 #[tauri::command(async)]
 pub fn search_aliases(request: SearchRequest) -> Result<Vec<AliasDto>, String> {
-    let database = database()?;
+    let Some(database) = existing_database()? else {
+        return Ok(Vec::new());
+    };
     let query = SearchQuery {
         query: request.query,
         fuzzy: request.fuzzy,
@@ -261,7 +282,9 @@ pub fn search_aliases(request: SearchRequest) -> Result<Vec<AliasDto>, String> {
 
 #[tauri::command(async)]
 pub fn tag_counts() -> Result<BTreeMap<String, usize>, String> {
-    let database = database()?;
+    let Some(database) = existing_database()? else {
+        return Ok(BTreeMap::new());
+    };
     AliasService::new(&database)
         .tag_counts()
         .map_err(|error| error.to_string())
@@ -527,9 +550,16 @@ pub struct SettingsDto {
 #[tauri::command(async)]
 pub fn doctor_status() -> Result<Vec<DoctorFindingDto>, String> {
     let paths = AppPaths::discover(None);
-    // Capture existence before opening: `Database::open` creates the file.
-    let database_path_exists = paths.root.join("aliases.db").exists();
-    let database = database()?;
+    let database_path = paths.root.join("aliases.db");
+    let database_path_exists = database_path.exists();
+    // Never create the database on a diagnostic read: use the existing file
+    // (with normal migration/backup rules) or an in-memory empty schema so
+    // `diagnose` still reports `database_missing`.
+    let database = if database_path_exists {
+        Database::open_existing(&database_path).map_err(|error| error.to_string())?
+    } else {
+        Database::open_in_memory().map_err(|error| error.to_string())?
+    };
     let aliases = database.list_aliases().map_err(|error| error.to_string())?;
     let findings =
         aliasmgr_core::doctor::diagnose(&paths.root, database_path_exists, &database, &aliases)
@@ -1493,8 +1523,12 @@ fn existing_alias_map(database: &Database) -> Result<BTreeMap<String, AliasRecor
 }
 
 fn import_path(path: &std::path::Path) -> Result<ImportReport, String> {
-    let database = database()?;
-    let existing = existing_alias_map(&database)?;
+    // Preview/confirm evaluation only reads existing aliases; a missing
+    // database means there is nothing to conflict with yet.
+    let existing = match existing_database()? {
+        Some(database) => existing_alias_map(&database)?,
+        None => BTreeMap::new(),
+    };
     let is_toml = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -1907,7 +1941,10 @@ pub fn uninstall_confirm(purge: bool) -> Result<Vec<String>, String> {
 
 #[tauri::command(async)]
 pub fn overridden_definitions() -> Result<Vec<serde_json::Value>, String> {
-    database()?
+    let Some(database) = existing_database()? else {
+        return Ok(Vec::new());
+    };
+    database
         .overridden_definitions()
         .map_err(|error| error.to_string())
 }
@@ -1936,14 +1973,13 @@ fn override_scan_paths(
 #[tauri::command(async)]
 pub fn scan_overrides() -> Result<Vec<serde_json::Value>, String> {
     let paths = AppPaths::discover(None);
-    let database_path = paths.root.join("aliases.db");
-    if !database_path.exists() {
-        // A fresh config has no aliases to scan. Returning early keeps Doctor's
-        // `database_missing` finding deterministic instead of creating the DB.
+    let Some(database) = existing_database()? else {
+        // A fresh or purged config has no aliases to scan. Returning early
+        // keeps Doctor's `database_missing` finding deterministic instead of
+        // creating the database.
         return Ok(Vec::new());
-    }
+    };
     let config = paths.load_config().map_err(|error| error.to_string())?;
-    let database = Database::open(&database_path).map_err(|error| error.to_string())?;
     let aliases = database.list_aliases().map_err(|error| error.to_string())?;
     let mut found: BTreeMap<(String, ShellKind), aliasmgr_core::storage::OverrideEntry> =
         BTreeMap::new();
@@ -2451,6 +2487,176 @@ mod tests {
     }
 
     #[test]
+    fn gui_read_commands_do_not_create_a_missing_database() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("read-no-create");
+        configure_powershell_profiles(&config.root);
+        let database_path = config.root.join("aliases.db");
+        let lock_path = config.root.join("aliases.db.open.lock");
+        assert!(!database_path.exists());
+
+        assert!(list_aliases().unwrap().is_empty());
+        assert!(search_aliases(SearchRequest {
+            query: "gs".into(),
+            fuzzy: false,
+            limit: 50,
+            tag_filter: vec![],
+        })
+        .unwrap()
+        .is_empty());
+        assert!(tag_counts().unwrap().is_empty());
+        assert!(overridden_definitions().unwrap().is_empty());
+        assert!(scan_overrides().unwrap().is_empty());
+        let findings = doctor_status().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.code == "database_missing"),
+            "missing database must still be reported: {findings:?}"
+        );
+        assert_eq!(
+            generated_preview("bash".into()).unwrap_err(),
+            "generated_missing:bash"
+        );
+        let import_file = config.root.join("import.json");
+        std::fs::write(&import_file, "[]").unwrap();
+        let preview = import_preview(import_file.to_string_lossy().into_owned()).unwrap();
+        assert!(preview.imported.is_empty());
+
+        assert!(
+            !database_path.exists(),
+            "GUI read commands must not create aliases.db"
+        );
+        assert!(
+            !lock_path.exists(),
+            "GUI read commands must not create aliases.db.open.lock"
+        );
+        let _ = std::fs::remove_dir_all(config.root.clone());
+    }
+
+    #[test]
+    fn purge_then_gui_refresh_queries_do_not_recreate_database_or_lock() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("purge-read-guard");
+        configure_powershell_profiles(&config.root);
+        std::fs::write(
+            config.root.join("bashrc"),
+            "user line
+",
+        )
+        .unwrap();
+        shell_install("bash".into()).unwrap();
+        let database = Database::open(config.root.join("aliases.db")).unwrap();
+        database
+            .insert_alias(&AliasRecord {
+                name: "gs".into(),
+                executable: "git".into(),
+                shells: vec![ShellKind::Bash],
+                ..Default::default()
+            })
+            .unwrap();
+        drop(database);
+        sync_aliases().unwrap();
+        let database_path = config.root.join("aliases.db");
+        let lock_path = config.root.join("aliases.db.open.lock");
+        assert!(database_path.exists() && lock_path.exists());
+        assert!(config.root.join("generated/bash.sh").exists());
+
+        uninstall_confirm(true).unwrap();
+        assert!(
+            !database_path.exists() && !lock_path.exists(),
+            "purge itself must remove the database and lock"
+        );
+
+        // Simulate onUninstalled (hidden AliasesPage reload + tag counts) and
+        // later page switches/focus refreshes, including Doctor and previews.
+        assert!(list_aliases().unwrap().is_empty());
+        assert!(
+            !database_path.exists() && !lock_path.exists(),
+            "list_aliases refresh recreated the purged database"
+        );
+        assert!(search_aliases(SearchRequest {
+            query: "gs".into(),
+            fuzzy: false,
+            limit: 50,
+            tag_filter: vec!["git".into()],
+        })
+        .unwrap()
+        .is_empty());
+        assert!(tag_counts().unwrap().is_empty());
+        assert!(overridden_definitions().unwrap().is_empty());
+        assert!(scan_overrides().unwrap().is_empty());
+        let findings = doctor_status().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.code == "database_missing"),
+            "Doctor must report the purged database as missing: {findings:?}"
+        );
+        assert_eq!(
+            generated_preview("bash".into()).unwrap_err(),
+            "generated_missing:bash"
+        );
+        // Repeating queries must not create anything either.
+        assert!(list_aliases().unwrap().is_empty());
+        assert!(tag_counts().unwrap().is_empty());
+        assert!(
+            !database_path.exists() && !lock_path.exists(),
+            "GUI refresh/navigation reads must not recreate the purged database or lock"
+        );
+    }
+
+    #[test]
+    fn uninstall_retain_keeps_the_database_for_gui_refreshes() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("retain-read-keeps");
+        configure_powershell_profiles(&config.root);
+        std::fs::write(
+            config.root.join("bashrc"),
+            "user line
+",
+        )
+        .unwrap();
+        shell_install("bash".into()).unwrap();
+        let database = Database::open(config.root.join("aliases.db")).unwrap();
+        database
+            .insert_alias(&AliasRecord {
+                name: "gs".into(),
+                executable: "git".into(),
+                tags: vec!["git".into()],
+                shells: vec![ShellKind::Bash],
+                ..Default::default()
+            })
+            .unwrap();
+        drop(database);
+        sync_aliases().unwrap();
+
+        uninstall_confirm(false).unwrap();
+        assert!(config.root.join("aliases.db").exists());
+        assert!(config.root.join("aliases.db.open.lock").exists());
+        assert!(config.root.join("generated/bash.sh").exists());
+        let aliases = list_aliases().unwrap();
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].name, "gs");
+        assert_eq!(tag_counts().unwrap().get("git"), Some(&1));
+        assert!(search_aliases(SearchRequest {
+            query: "gs".into(),
+            fuzzy: false,
+            limit: 50,
+            tag_filter: vec![],
+        })
+        .unwrap()
+        .iter()
+        .any(|alias| alias.name == "gs"));
+    }
+
+    #[test]
     fn scan_overrides_does_not_create_a_missing_database() {
         let _guard = ENV_LOCK
             .lock()
@@ -2471,6 +2677,8 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let config = TempConfig::new("concurrent-startup");
+        // Seed an existing database: read paths no longer create a missing one.
+        drop(Database::open(config.root.join("aliases.db")).unwrap());
         const THREADS: usize = 8;
         const ROUNDS: usize = 3;
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(THREADS));

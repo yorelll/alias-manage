@@ -1086,6 +1086,46 @@ test("generated file preview masks sensitive environment values before rendering
   assert.ok(generated.includes("copy(preview,"), "Copy copies the masked preview, not the file");
 });
 
+test("purge completion refresh uses only existence-guarded read commands", async () => {
+  const uninstall = await source("UninstallPanel");
+  const confirmStart = uninstall.indexOf("const confirm = async");
+  const confirmBody = uninstall.slice(confirmStart, uninstall.indexOf("const retainedData", confirmStart));
+  assert.ok(
+    confirmBody.indexOf('tauriInvoke("uninstall_confirm", { purge })') < confirmBody.indexOf("onUninstalled?.()"),
+    "uninstall completion notifies App after the confirmed cleanup",
+  );
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.match(app, /onUninstalled=\{invalidateAliasData\}/);
+  const invalidateStart = app.indexOf("const invalidateAliasData = () => {");
+  const invalidateBody = app.slice(invalidateStart, app.indexOf("};", invalidateStart));
+  assert.ok(invalidateBody.includes("refreshSharedData();") && invalidateBody.includes("scheduleShellStateRefresh();"));
+  const refreshStart = app.indexOf("const refreshSharedData = useCallback");
+  const refreshBody = app.slice(refreshStart, app.indexOf("const scheduleShellStateRefresh", refreshStart));
+  assert.ok(refreshBody.includes("setDataVersion((value) => nextDataVersion(value));"));
+  for (const write of ["create_alias", "update_alias", "delete_alias", "import_confirm", "sync_aliases", "uninstall_confirm"]) {
+    assert.equal(invalidateBody.includes(write) || refreshBody.includes(write), false,
+      `post-uninstall refresh must not invoke ${write}`);
+  }
+  const commands = await readFile(new URL("../../src-tauri/src/commands.rs", import.meta.url), "utf8");
+  for (const fragment of [
+    "fn existing_database() -> Result<Option<Database>, String>",
+    "Database::open_existing(path)",
+    "pub fn list_aliases() -> Result<Vec<AliasDto>, String>",
+    "pub fn search_aliases(request: SearchRequest) -> Result<Vec<AliasDto>, String>",
+    "pub fn tag_counts() -> Result<BTreeMap<String, usize>, String>",
+    "pub fn overridden_definitions() -> Result<Vec<serde_json::Value>, String>",
+    "Database::open_in_memory().map_err(|error| error.to_string())?",
+  ]) {
+    assert.ok(commands.includes(fragment), `missing missing-db guard: ${fragment}`);
+  }
+  const listStart = commands.indexOf("pub fn list_aliases()");
+  assert.ok(commands.slice(listStart, listStart + 260).includes("let Some(database) = existing_database()? else"));
+  const searchStart = commands.indexOf("pub fn search_aliases(");
+  assert.ok(commands.slice(searchStart, searchStart + 320).includes("let Some(database) = existing_database()? else"));
+  const tagStart = commands.indexOf("pub fn tag_counts()");
+  assert.ok(commands.slice(tagStart, tagStart + 240).includes("let Some(database) = existing_database()? else"));
+});
+
 test("TagInput has a real label, id, and accessible remove controls", async () => {
   const tagInput = await source("TagInput");
   for (const fragment of ['htmlFor={inputId}', 'id={inputId}', "aria-label", "useId", 't("common.remove")', "datalist"]) {
