@@ -472,7 +472,7 @@ aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
 
 - Alias Manager 写入 profile 只修改标记块内的内容；卸载不会删除用户目标文件、备份或 `config.toml`。
 - 普通执行路径不使用 `eval`、`Invoke-Expression` 或整行字符串求值；高级 Shell 模式与 `RawShellCommand` 被拒绝。
-- 敏感环境变量（`PASSWORD`/`TOKEN`/`SECRET`/`API_KEY`/`APIKEY`）不会导出；预览/详情默认掩码。
+- 敏感环境变量（`PASSWORD`/`TOKEN`/`SECRET`/`API_KEY`/`APIKEY`）不会导出；`get`、别名预览/详情与 GUI 生成文件预览默认掩码（值显示为 `***`，非敏感值保留）。
 - 限行是防护栏不是沙箱：只检查调用时 cwd，命令仍可切目录/访问绝对路径，直接调用生成文件或编辑生成文件可绕过；ConstrainedLanguage/Add-Type 被阻止时 PowerShell 真实路径解析回退为词法路径，联接点可能绕过或误拒；限行 PowerShell 包装器是高级函数，会消费 `-Verbose`/`-ErrorAction` 等公共参数。
 - 无法保证自动检测所有 Shell 安装（便携版、Store、WSL、PATH 差异）；始终列出四个并允许手动路径；WSL profile 需在发行版内集成。
 - 导入预览不写库；Ask/Skip 无逐条冲突提示；导出固定为全部别名，无选择导出。

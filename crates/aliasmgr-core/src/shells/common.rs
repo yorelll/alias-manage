@@ -1,7 +1,7 @@
 #![allow(clippy::items_after_test_module)]
 
 use crate::error::AliasError;
-use crate::model::{AliasRecord, ManagedNameSet};
+use crate::model::{AliasRecord, ManagedNameSet, ShellKind};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -126,6 +126,172 @@ pub fn write_profile_content_with_keep_backup(
 }
 pub fn _filesystem_exists(path: &Path) -> bool {
     path.exists()
+}
+
+/// Marks a redacted environment value inside generated-file previews.
+const PREVIEW_MASK: &str = crate::transfer::SENSITIVE_ENVIRONMENT_MASK;
+
+/// Masks sensitive environment assignment values in generated shell output so
+/// preview surfaces never reveal PASSWORD/TOKEN/SECRET/API_KEY/APIKEY values.
+/// Only the value inside matching assignments is replaced with `***` in the
+/// same quoting style; headers, fingerprints, checksums, quoting of everything
+/// else and non-sensitive values are preserved byte-for-byte.
+pub fn mask_generated_environment(content: &str, shell: &ShellKind) -> String {
+    match shell {
+        ShellKind::PowerShell5 | ShellKind::PowerShell7 => mask_powershell_environment(content),
+        _ => mask_posix_environment(content),
+    }
+}
+
+/// Decodes a POSIX single-quoted token produced by [`quote_posix`] (which
+/// escapes an embedded apostrophe as `'\''`) starting at the opening quote.
+fn parse_posix_single_quoted(chars: &[char], start: usize) -> (String, usize) {
+    let mut index = start + 1;
+    let mut decoded = String::new();
+    while index < chars.len() {
+        if chars[index] == '\'' {
+            if index + 3 < chars.len()
+                && chars[index + 1] == '\\'
+                && chars[index + 2] == '\''
+                && chars[index + 3] == '\''
+            {
+                decoded.push('\'');
+                index += 4;
+                continue;
+            }
+            return (decoded, index + 1);
+        }
+        decoded.push(chars[index]);
+        index += 1;
+    }
+    // Unterminated token: treat the remainder as the token so masking never
+    // leaves a partial value behind.
+    (decoded, index)
+}
+
+/// Bash and Zsh render environment entries as `command env 'KEY=value' ...`.
+fn mask_posix_environment(content: &str) -> String {
+    let needle: Vec<char> = "command env ".chars().collect();
+    let chars: Vec<char> = content.chars().collect();
+    let mut out = String::with_capacity(content.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if !chars[index..].starts_with(&needle) {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        out.extend(chars[index..index + needle.len()].iter());
+        let mut cursor = index + needle.len();
+        loop {
+            let space_start = cursor;
+            while cursor < chars.len() && chars[cursor] == ' ' {
+                cursor += 1;
+            }
+            if cursor >= chars.len() || chars[cursor] != '\'' {
+                out.extend(chars[space_start..cursor].iter());
+                index = cursor;
+                break;
+            }
+            let (decoded, token_end) = parse_posix_single_quoted(&chars, cursor);
+            match decoded.split_once('=') {
+                Some((key, _)) => {
+                    out.extend(chars[space_start..cursor].iter());
+                    if crate::transfer::is_sensitive_environment_key(key) {
+                        out.push_str(&quote_posix(&format!("{key}={PREVIEW_MASK}")));
+                    } else {
+                        out.extend(chars[cursor..token_end].iter());
+                    }
+                    cursor = token_end;
+                }
+                None => {
+                    // The first non-assignment token is the executable/arguments;
+                    // everything after it stays untouched.
+                    out.extend(chars[space_start..token_end].iter());
+                    index = token_end;
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Decodes a PowerShell single-quoted literal (`''` escapes `'`) starting at
+/// the opening quote.
+fn parse_powershell_single_quoted(chars: &[char], start: usize) -> (String, usize) {
+    let mut index = start + 1;
+    let mut decoded = String::new();
+    while index < chars.len() {
+        if chars[index] == '\'' {
+            if index + 1 < chars.len() && chars[index + 1] == '\'' {
+                decoded.push('\'');
+                index += 2;
+                continue;
+            }
+            return (decoded, index + 1);
+        }
+        decoded.push(chars[index]);
+        index += 1;
+    }
+    (decoded, index)
+}
+
+/// PowerShell renders environment assignments as
+/// `[Environment]::SetEnvironmentVariable('KEY', 'value')`. Restore calls use a
+/// variable expression for the second argument and are left untouched.
+fn mask_powershell_environment(content: &str) -> String {
+    let needle: Vec<char> = "[Environment]::SetEnvironmentVariable(".chars().collect();
+    let chars: Vec<char> = content.chars().collect();
+    let mut out = String::with_capacity(content.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if !chars[index..].starts_with(&needle) {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        out.extend(chars[index..index + needle.len()].iter());
+        let mut cursor = index + needle.len();
+        let first_start = cursor;
+        while cursor < chars.len() && chars[cursor] == ' ' {
+            cursor += 1;
+        }
+        if cursor >= chars.len() || chars[cursor] != '\'' {
+            out.extend(chars[first_start..cursor].iter());
+            index = cursor;
+            continue;
+        }
+        let (key, key_end) = parse_powershell_single_quoted(&chars, cursor);
+        out.extend(chars[first_start..key_end].iter());
+        let mut next = key_end;
+        while next < chars.len() && chars[next] == ' ' {
+            next += 1;
+        }
+        if next >= chars.len() || chars[next] != ',' {
+            index = key_end;
+            continue;
+        }
+        out.extend(chars[key_end..=next].iter());
+        next += 1;
+        let value_space_start = next;
+        while next < chars.len() && chars[next] == ' ' {
+            next += 1;
+        }
+        out.extend(chars[value_space_start..next].iter());
+        if next < chars.len() && chars[next] == '\'' {
+            let (_value, value_end) = parse_powershell_single_quoted(&chars, next);
+            if crate::transfer::is_sensitive_environment_key(&key) {
+                out.push_str("'***'");
+            } else {
+                out.extend(chars[next..value_end].iter());
+            }
+            index = value_end;
+        } else {
+            index = next;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -262,6 +428,167 @@ mod tests {
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
         assert!(fs::read_to_string(&target).unwrap().contains(START_MARKER));
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn mask_test_alias() -> AliasRecord {
+        let mut alias = AliasRecord {
+            name: "demo".into(),
+            executable: "cmd".into(),
+            fixed_args: vec!["PASSWORD=literal-arg".into()],
+            working_directory: Some("/tmp/work".into()),
+            ..Default::default()
+        };
+        for (key, value) in [
+            ("PASSWORD", "SECRET_MARKER_password it's quoted"),
+            ("password", "SECRET_MARKER_lower"),
+            ("DB_PASSWORD_FILE", "SECRET_MARKER_prefixed"),
+            ("TOKEN", "SECRET_MARKER_token"),
+            ("access_token", "SECRET_MARKER_access"),
+            ("SECRET", "SECRET_MARKER_secret"),
+            ("client_secret_id", "SECRET_MARKER_client"),
+            ("API_KEY", "SECRET_MARKER_api_key"),
+            ("my_api_key", "SECRET_MARKER_my_api"),
+            ("APIKEY", "SECRET_MARKER_apikey"),
+            ("XAPIKEYFILE", "SECRET_MARKER_xapikey"),
+            ("EMPTY_PASSWORD", ""),
+            ("FOO", "bar"),
+            ("PAGER", "cat"),
+        ] {
+            alias.environment.insert(key.into(), value.into());
+        }
+        alias
+    }
+
+    const SENSITIVE_TEST_KEYS: [&str; 12] = [
+        "PASSWORD",
+        "password",
+        "DB_PASSWORD_FILE",
+        "TOKEN",
+        "access_token",
+        "SECRET",
+        "client_secret_id",
+        "API_KEY",
+        "my_api_key",
+        "APIKEY",
+        "XAPIKEYFILE",
+        "EMPTY_PASSWORD",
+    ];
+
+    #[test]
+    fn generated_preview_masker_redacts_sensitive_bash_and_zsh_assignments() {
+        let alias = mask_test_alias();
+        let names = ManagedNameSet {
+            current: Vec::new(),
+            retired: Vec::new(),
+        };
+        for shell in [ShellKind::Bash, ShellKind::Zsh] {
+            let rendered = if shell == ShellKind::Bash {
+                crate::shells::bash::render(&alias, &names).unwrap()
+            } else {
+                crate::shells::zsh::render(&alias, &names).unwrap()
+            };
+            let content =
+                format!("# Alias Manager\n# revision: 4\n{rendered}# file_checksum: abc123\n");
+            assert!(content.contains("SECRET_MARKER_password"));
+            let masked = mask_generated_environment(&content, &shell);
+            assert!(
+                !masked.contains("SECRET_MARKER"),
+                "{shell:?} preview leaked a secret: {masked}"
+            );
+            for key in SENSITIVE_TEST_KEYS {
+                assert!(
+                    masked.contains(&format!("'{key}=***'")),
+                    "{shell:?} did not mask {key}: {masked}"
+                );
+            }
+            assert!(masked.contains("'FOO=bar'"), "{masked}");
+            assert!(masked.contains("'PAGER=cat'"), "{masked}");
+            // A fixed argument that looks like an assignment after the command
+            // token is not an environment entry and stays untouched.
+            assert!(masked.contains("'PASSWORD=literal-arg'"), "{masked}");
+            assert!(masked.contains("'cmd'"), "{masked}");
+            assert!(masked.contains("'/tmp/work'"), "{masked}");
+            assert!(masked.contains("# file_checksum: abc123\n"), "{masked}");
+            assert!(
+                masked.starts_with("# Alias Manager\n# revision: 4\n"),
+                "{masked}"
+            );
+            assert!(
+                masked.lines().count() == content.lines().count(),
+                "{masked}"
+            );
+        }
+    }
+
+    #[test]
+    fn generated_preview_masker_redacts_sensitive_powershell_assignments() {
+        let alias = mask_test_alias();
+        let names = ManagedNameSet {
+            current: Vec::new(),
+            retired: Vec::new(),
+        };
+        for shell in [ShellKind::PowerShell5, ShellKind::PowerShell7] {
+            let rendered =
+                crate::shells::powershell::render(&alias, shell.clone(), &names).unwrap();
+            let content =
+                format!("# Alias Manager\n# revision: 4\n{rendered}# file_checksum: abc123\n");
+            assert!(content.contains("SECRET_MARKER_password"));
+            let masked = mask_generated_environment(&content, &shell);
+            assert!(
+                !masked.contains("SECRET_MARKER"),
+                "{shell:?} preview leaked a secret: {masked}"
+            );
+            for key in SENSITIVE_TEST_KEYS {
+                assert!(
+                    masked.contains(&format!(
+                        "[Environment]::SetEnvironmentVariable('{key}', '***')"
+                    )),
+                    "{shell:?} did not mask {key}: {masked}"
+                );
+            }
+            assert!(
+                masked.contains("[Environment]::SetEnvironmentVariable('FOO', 'bar')"),
+                "{masked}"
+            );
+            assert!(
+                masked.contains("[Environment]::SetEnvironmentVariable('PAGER', 'cat')"),
+                "{masked}"
+            );
+            // Restore and save lines never contain literal values and stay intact.
+            assert!(
+                masked.contains("[Environment]::SetEnvironmentVariable('PASSWORD', $__aliasmgr_environment['PASSWORD'])"),
+                "{masked}"
+            );
+            assert!(
+                masked.contains("$__aliasmgr_environment['PASSWORD'] = [Environment]::GetEnvironmentVariable('PASSWORD')"),
+                "{masked}"
+            );
+            assert!(masked.contains("# file_checksum: abc123\n"), "{masked}");
+            assert!(
+                masked.lines().count() == content.lines().count(),
+                "{masked}"
+            );
+        }
+    }
+
+    #[test]
+    fn generated_preview_masker_is_identity_for_content_without_assignments() {
+        for content in [
+            "",
+            "# Alias Manager\n# revision: 1\n",
+            "gs() { command 'git' 'status' \"$@\"; }\n",
+            "command env 'FOO=bar' 'cmd'\n",
+            "command env 'MODE=fast' 'cmd'\n",
+        ] {
+            for shell in [
+                ShellKind::Bash,
+                ShellKind::Zsh,
+                ShellKind::PowerShell5,
+                ShellKind::PowerShell7,
+            ] {
+                assert_eq!(mask_generated_environment(content, &shell), content);
+            }
+        }
     }
 }
 

@@ -569,7 +569,17 @@ pub fn generated_preview(shell: String) -> Result<String, String> {
     }
     let path = AppPaths::discover(None).generated_path(shell_kind_to_str(&kind));
     match std::fs::read(&path) {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|_| format!("generated_unreadable:{shell}")),
+        Ok(bytes) => {
+            let content =
+                String::from_utf8(bytes).map_err(|_| format!("generated_unreadable:{shell}"))?;
+            // Preview is display output: sensitive environment assignments are
+            // masked in place while headers, checksum, quoting and
+            // non-sensitive values stay byte-for-byte identical. The generated
+            // file on disk is never rewritten.
+            Ok(aliasmgr_core::shells::common::mask_generated_environment(
+                &content, &kind,
+            ))
+        }
         Err(error) => {
             // Return a stable code instead of the raw OS error ("os error 3").
             // The UI maps the code to localized, actionable copy.
@@ -3825,6 +3835,68 @@ mod tests {
         );
         assert!(generated_preview("nope".into()).is_err());
         assert!(generated_preview(String::new()).is_err());
+    }
+
+    #[test]
+    fn generated_preview_masks_sensitive_environment_values_without_touching_the_file() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("preview-sensitive-env");
+        let generated = config.root.join("generated");
+        std::fs::create_dir_all(&generated).unwrap();
+        let marker = "X05_MARKER_GENERATED_PREVIEW";
+
+        let bash_file = generated.join("bash.sh");
+        let bash_content = format!(
+            "# Alias Manager
+# revision: 2
+demo() {{ ( command env 'API_KEY={marker}' 'FOO=bar' 'db_password={marker}' 'cmd' \"$@\" ); }}
+# file_checksum: abc
+"
+        );
+        std::fs::write(&bash_file, &bash_content).unwrap();
+        let bash_preview = generated_preview("bash".into()).unwrap();
+        assert!(!bash_preview.contains(marker), "{bash_preview}");
+        assert!(bash_preview.contains("'API_KEY=***'"), "{bash_preview}");
+        assert!(bash_preview.contains("'db_password=***'"), "{bash_preview}");
+        assert!(bash_preview.contains("'FOO=bar'"), "{bash_preview}");
+        assert!(bash_preview.contains("# file_checksum: abc"), "{bash_preview}");
+        assert_eq!(
+            std::fs::read_to_string(&bash_file).unwrap(),
+            bash_content,
+            "preview masking must not rewrite the generated file"
+        );
+
+        let ps_file = generated.join("powershell7.ps1");
+        let ps_content = format!(
+            "# Alias Manager
+# revision: 2
+function global:demo {{
+    try {{
+        [Environment]::SetEnvironmentVariable('TOKEN', '{marker}')
+        [Environment]::SetEnvironmentVariable('FOO', 'bar')
+        [Environment]::SetEnvironmentVariable('TOKEN', $__aliasmgr_environment['TOKEN'])
+    }}
+}}
+"
+        );
+        std::fs::write(&ps_file, &ps_content).unwrap();
+        let ps_preview = generated_preview("powershell7".into()).unwrap();
+        assert!(!ps_preview.contains(marker), "{ps_preview}");
+        assert!(
+            ps_preview.contains("[Environment]::SetEnvironmentVariable('TOKEN', '***')"),
+            "{ps_preview}"
+        );
+        assert!(
+            ps_preview.contains("[Environment]::SetEnvironmentVariable('FOO', 'bar')"),
+            "{ps_preview}"
+        );
+        assert!(
+            ps_preview.contains("[Environment]::SetEnvironmentVariable('TOKEN', $__aliasmgr_environment['TOKEN'])"),
+            "{ps_preview}"
+        );
+        assert_eq!(std::fs::read_to_string(&ps_file).unwrap(), ps_content);
     }
 
     #[test]

@@ -923,6 +923,25 @@ test("external CLI writes become visible on page switches and focus without clob
     && doctorEffect.indexOf('tauriInvoke("scan_overrides")') >= 0);
 });
 
+test("generated file preview masks sensitive environment values before rendering and copying", async () => {
+  const commands = await readFile(new URL("../../src-tauri/src/commands.rs", import.meta.url), "utf8");
+  const start = commands.indexOf("pub fn generated_preview(");
+  assert.ok(start >= 0, "generated_preview command is missing");
+  const end = commands.indexOf("pub fn reload_command(", start);
+  assert.ok(end > start, "generated_preview must end before reload_command");
+  const body = commands.slice(start, end);
+  assert.ok(body.includes("mask_generated_environment("),
+    "generated_preview must pass the file content through the sensitive-env masker");
+  assert.ok(body.includes("&content, &kind"),
+    "the masker must apply the shell-specific assignment syntax");
+  assert.ok(body.includes("Ok(aliasmgr_core::shells::common::mask_generated_environment("),
+    "the preview must return the masked content rather than raw file bytes");
+  const generated = await source("GeneratedFilePanel");
+  assert.ok(generated.includes('<pre className="code-block">{preview}</pre>'),
+    "the preview panel renders the already-masked backend response");
+  assert.ok(generated.includes("copy(preview,"), "Copy copies the masked preview, not the file");
+});
+
 test("TagInput has a real label, id, and accessible remove controls", async () => {
   const tagInput = await source("TagInput");
   for (const fragment of ['htmlFor={inputId}', 'id={inputId}', "aria-label", "useId", 't("common.remove")', "datalist"]) {
