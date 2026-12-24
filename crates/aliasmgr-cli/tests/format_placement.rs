@@ -248,7 +248,7 @@ fn invalid_format_values_after_subcommands_exit_2() {
         vec!["list", "--format"],
         vec!["find", "gs", "--format"],
     ] {
-        let output = run(&PathBuf::from(std::env::temp_dir()), &args);
+        let output = run(&std::env::temp_dir(), &args);
         assert_eq!(
             output.status.code(),
             Some(2),
@@ -263,7 +263,7 @@ fn invalid_format_values_after_subcommands_exit_2() {
         vec!["list", "--config-dir", "/tmp/other"],
         vec!["get", "gs", "--format", "json"],
     ] {
-        let output = run(&PathBuf::from(std::env::temp_dir()), &args);
+        let output = run(&std::env::temp_dir(), &args);
         assert_eq!(
             output.status.code(),
             Some(2),
