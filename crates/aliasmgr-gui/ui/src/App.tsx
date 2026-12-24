@@ -572,8 +572,9 @@ export function App() {
     shellRetryingRef.current = false;
     setShellRetrying(false);
     if (state?.firstRun) {
-      // First-run after a failed startup read: open the wizard only on this
-      // explicit Retry path (not on later refreshes after Skip/Close).
+      // Explicit Retry may reopen the first-run wizard and moves focus into
+      // it; ordinary refreshes never reopen it once the first shell state was
+      // observed (including after Skip/Close).
       setShowShellWizard(true);
       startupRetryFocusTargetRef.current = "wizard";
     } else {
@@ -582,9 +583,10 @@ export function App() {
     setStartupRetryFocusToken((value) => value + 1);
   };
 
-  // The first fresh-install state read opens the full wizard exactly once.
-  // Background refreshes only update shellState and never reopen the wizard
-  // after the user skipped or closed it.
+  // The first non-null shell state opens the full wizard exactly once. This
+  // includes a background refresh that recovers after the initial read failed
+  // (the error banner offered Retry until then); after that first state is
+  // observed, later refreshes never reopen the wizard following Skip/Close.
   useEffect(() => {
     if (!initialFirstRunPendingRef.current || !shellState) return;
     initialFirstRunPendingRef.current = false;

@@ -946,7 +946,23 @@ test("external CLI writes become visible on page switches and focus without clob
   assert.ok((loader.match(/request !== shellStateRequestRef\.current/g) ?? []).length >= 2,
     "both success and error paths ignore stale responses");
   assert.ok(app.includes("initialFirstRunPendingRef"),
-    "the first-run wizard is opened once by the initial state read only");
+    "the first-run wizard is opened once by the first observed shell state");
+  const firstRunStart = app.indexOf("initialFirstRunPendingRef");
+  const firstRunEffectStart = app.indexOf("useEffect(() => {", firstRunStart);
+  const firstRunEffectEnd = app.indexOf("}, [shellState]);", firstRunEffectStart);
+  assert.ok(firstRunEffectStart > 0 && firstRunEffectEnd > firstRunEffectStart);
+  const firstRunEffect = app.slice(firstRunEffectStart, firstRunEffectEnd);
+  const pendingGuard = firstRunEffect.indexOf("if (!initialFirstRunPendingRef.current || !shellState) return;");
+  const pendingClear = firstRunEffect.indexOf("initialFirstRunPendingRef.current = false;");
+  const wizardOpen = firstRunEffect.indexOf("if (shellState.firstRun) setShowShellWizard(true);");
+  assert.ok(pendingGuard >= 0 && pendingGuard < pendingClear && pendingClear < wizardOpen,
+    "the first non-null state (including recovery after a failed initial read) may open the wizard exactly once");
+  assert.ok(app.includes("background refresh that recovers after the initial read failed"),
+    "the auto-recovery behavior is documented next to the once-only guard");
+  assert.equal(app.includes("open the wizard only on this explicit Retry path"), false,
+    "the stale comment claiming only Retry can open the wizard is gone");
+  assert.ok(app.includes("Explicit Retry may reopen the first-run wizard"),
+    "Retry keeps its explicit reopen-and-focus behavior for first-run state");
 
   // Window focus and visibility handlers each refresh config, shared data and
   // schedule the shell probe (asserted separately so focus cannot piggyback on
