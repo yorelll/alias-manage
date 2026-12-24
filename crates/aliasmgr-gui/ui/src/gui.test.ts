@@ -921,6 +921,13 @@ test("external CLI writes become visible on page switches and focus without clob
   const doctorEffect = doctor.slice(doctorEffectStart, doctor.indexOf("}, [reloadToken, refreshToken, active]);", doctorEffectStart));
   assert.ok(doctorEffect.indexOf('tauriInvoke("doctor_status")') >= 0
     && doctorEffect.indexOf('tauriInvoke("scan_overrides")') >= 0);
+  const cancelledGuard = doctorEffect.indexOf("if (cancelled) return;");
+  const announceRead = doctorEffect.indexOf("const announce = announceNextScan.current;");
+  const announceReset = doctorEffect.indexOf("announceNextScan.current = false;");
+  assert.ok(cancelledGuard >= 0 && announceRead > cancelledGuard && announceReset > announceRead,
+    "a cancelled scan must leave the announcement intent for the replacement scan");
+  assert.ok(doctorEffect.indexOf("],).then") >= 0 || doctorEffect.includes("]).then"),
+    "the announcement must be consumed inside the settled-scan callback");
 });
 
 test("generated file preview masks sensitive environment values before rendering and copying", async () => {

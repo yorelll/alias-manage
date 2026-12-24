@@ -86,8 +86,6 @@ export function DoctorPanel({ active = true, refreshToken = 0 }: { active?: bool
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
-    const announce = announceNextScan.current;
-    announceNextScan.current = false;
     setLoading(true);
     setError(null);
     setOverrideError(null);
@@ -102,6 +100,11 @@ export function DoctorPanel({ active = true, refreshToken = 0 }: { active?: bool
       tauriInvoke("scan_overrides"),
     ]).then(([doctorResult, overrideResult]) => {
       if (cancelled) return;
+      // Consume the rescan announcement only when this scan actually
+      // completes. A cancelled scan (focus/page refresh) leaves the intent for
+      // the replacement scan so screen readers still hear "Rescan complete".
+      const announce = announceNextScan.current;
+      announceNextScan.current = false;
       let findingCount: number | null = null;
       if (doctorResult.status === "fulfilled") {
         const next = normalizeDoctorFindings(doctorResult.value);
