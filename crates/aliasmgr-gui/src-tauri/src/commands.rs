@@ -561,22 +561,30 @@ fn generated_read_error_code(kind: std::io::ErrorKind) -> &'static str {
     }
 }
 
-/// Environment keys of the database records rendered for `kind`. Generated
-/// POSIX files encode environment entries and the executable as adjacent
-/// quoted tokens, so knowing the exact keys lets the masker find the command
-/// boundary even when a path contains `=` or a key itself contains `=`.
-/// Missing or unreadable databases return `None` and callers fall back to the
-/// conservative content masker.
-fn generated_environment_keys(paths: &AppPaths, kind: &ShellKind) -> Option<Vec<String>> {
+/// Environment keys and command/argument tokens of the database records
+/// rendered for `kind`. Generated POSIX files encode environment entries and
+/// the executable as adjacent quoted tokens, so knowing the exact keys and
+/// command tokens lets the masker find the real command boundary even when a
+/// path contains `=` or a key itself contains `=`, and lets it fall back safely
+/// when a stale file no longer matches the database. Missing or unreadable
+/// databases return `None` and callers use the conservative content masker.
+fn generated_mask_context(paths: &AppPaths, kind: &ShellKind) -> Option<(Vec<String>, Vec<String>)> {
     let database = Database::open_read_only(paths.root.join("aliases.db")).ok()?;
     let aliases = database.list_aliases().ok()?;
     let mut keys = std::collections::BTreeSet::new();
+    let mut commands = std::collections::BTreeSet::new();
     for alias in aliases {
-        if alias.shells.contains(kind) {
-            keys.extend(alias.environment.into_keys());
+        if !alias.shells.contains(kind) {
+            continue;
         }
+        keys.extend(alias.environment.into_keys());
+        // Only the executable token marks the command boundary; fixed
+        // arguments are never needed for boundary detection and including
+        // them could prematurely stop masking if a stale env value happened
+        // to equal one.
+        commands.insert(alias.executable);
     }
-    Some(keys.into_iter().collect())
+    Some((keys.into_iter().collect(), commands.into_iter().collect()))
 }
 
 #[tauri::command(async)]
@@ -595,17 +603,15 @@ pub fn generated_preview(shell: String) -> Result<String, String> {
             // masked in place while headers, checksum, quoting and
             // non-sensitive values stay byte-for-byte identical. The generated
             // file on disk is never rewritten.
-            let keys = generated_environment_keys(&paths, &kind).unwrap_or_default();
-            if keys.is_empty() {
-                Ok(aliasmgr_core::shells::common::mask_generated_environment(
+            match generated_mask_context(&paths, &kind) {
+                Some((keys, commands)) => {
+                    Ok(aliasmgr_core::shells::common::mask_generated_environment_with_context(
+                        &content, &kind, &keys, &commands,
+                    ))
+                }
+                None => Ok(aliasmgr_core::shells::common::mask_generated_environment(
                     &content, &kind,
-                ))
-            } else {
-                Ok(
-                    aliasmgr_core::shells::common::mask_generated_environment_with_keys(
-                        &content, &kind, &keys,
-                    ),
-                )
+                )),
             }
         }
         Err(error) => {
@@ -3971,6 +3977,91 @@ demo() {{ ( command env 'FOO=TOKEN={marker}' 'NORMAL=ok' 'PASSWORD={marker}' 'C:
             preview.contains("'PASSWORD=literal-arg'"),
             "a fixed argument after an executable path containing '=' stays untouched: {preview}"
         );
+    }
+
+    #[test]
+    fn generated_preview_masks_stale_generated_env_after_db_key_removed() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("preview-stale-env");
+        let generated = config.root.join("generated");
+        std::fs::create_dir_all(&generated).unwrap();
+        let marker = "X05_MARKER_STALE_ENV";
+        // The database only knows PASSWORD now; the old file still has FOO.
+        let mut alias = AliasRecord {
+            name: "demo".into(),
+            executable: "C:/tools/token-cli/a=b/app.exe".into(),
+            fixed_args: vec!["PASSWORD=literal-arg".into()],
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        alias.environment.insert("PASSWORD".into(), marker.into());
+        let database = Database::open(config.root.join("aliases.db")).unwrap();
+        database.insert_alias(&alias).unwrap();
+        drop(database);
+
+        std::fs::write(
+            generated.join("bash.sh"),
+            format!(
+                "# Alias Manager
+demo() {{ ( command env 'FOO=bar' 'PASSWORD={marker}' 'C:/tools/token-cli/a=b/app.exe' 'PASSWORD=literal-arg' ); }}
+"
+            ),
+        )
+        .unwrap();
+
+        let preview = generated_preview("bash".into()).unwrap();
+        assert!(!preview.contains(marker), "{preview}");
+        assert!(preview.contains("'FOO=bar'"), "{preview}");
+        assert!(preview.contains("'PASSWORD=***'"), "{preview}");
+        assert!(
+            preview.contains("'C:/tools/token-cli/a=b/app.exe'"),
+            "executable with sensitive name and '=' stays intact: {preview}"
+        );
+        assert!(
+            preview.contains("'PASSWORD=literal-arg'"),
+            "fixed argument after the executable boundary stays intact: {preview}"
+        );
+        assert!(!preview.contains("'=***'"), "{preview}");
+    }
+
+    #[test]
+    fn generated_preview_preserves_sensitive_named_executables() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("preview-sensitive-name");
+        let generated = config.root.join("generated");
+        std::fs::create_dir_all(&generated).unwrap();
+        let executable = "C:/tools/token-cli/bin/app.exe";
+        let mut alias = AliasRecord {
+            name: "demo".into(),
+            executable: executable.into(),
+            fixed_args: vec!["PASSWORD=literal-arg".into()],
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        alias.environment.insert("FOO".into(), "bar".into());
+        let database = Database::open(config.root.join("aliases.db")).unwrap();
+        database.insert_alias(&alias).unwrap();
+        drop(database);
+
+        std::fs::write(
+            generated.join("bash.sh"),
+            format!(
+                "# Alias Manager
+demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
+"
+            ),
+        )
+        .unwrap();
+
+        let preview = generated_preview("bash".into()).unwrap();
+        assert!(preview.contains(&format!("'{executable}'")), "{preview}");
+        assert!(preview.contains("'FOO=bar'"), "{preview}");
+        assert!(preview.contains("'PASSWORD=literal-arg'"), "{preview}");
+        assert!(!preview.contains("'=***'"), "{preview}");
     }
 
     #[test]
