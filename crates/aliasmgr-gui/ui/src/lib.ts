@@ -1023,6 +1023,20 @@ export function autoSyncNotice(autoSync: AutoSync, language: Language = DEFAULT_
   };
 }
 
+/**
+ * Whether an auto-sync notice should survive a background re-read (page
+ * switch, focus, import/uninstall invalidation). Success notices describe the
+ * last GUI action and go stale; warnings (partial sync, missing loader, sync
+ * error) still need user attention, so they stay until acknowledged or
+ * replaced by a new action.
+ */
+export function retainAutoSyncNoticeOnExternalRefresh(
+  previous: AutoSync | null,
+  language: Language = DEFAULT_LANGUAGE,
+): AutoSync | null {
+  return previous && autoSyncNotice(previous, language).tone === "warning" ? previous : null;
+}
+
 export function shellOptionStateLabel(state: ShellOptionState, language: Language = DEFAULT_LANGUAGE): string {
   switch (state) {
     case "enabled": return t(language, "shellSetup.status.enabled");

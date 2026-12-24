@@ -62,6 +62,7 @@ import {
   pathOriginLabel,
   previewAliasArgs,
   releaseAliasBusy,
+  retainAutoSyncNoticeOnExternalRefresh,
   reloadCommandExplanation,
   reloadCommandLabel,
   reloadHover,
@@ -248,6 +249,55 @@ test("environment rows round-trip, ignore empty keys, trim keys, and keep values
     GIT_PAGER: "less",
     SPACED: " keep me ",
   });
+});
+
+test("external refreshes clear stale success notices but keep actionable warnings", () => {
+  const okRun = {
+    revision: 3,
+    failed: false,
+    results: [{
+      shell: "bash", status: "ok", error: null, error_code: null,
+      generated_path: "/cfg/generated/bash.sh", reload_command: "source '/cfg/generated/bash.sh'",
+      loader_installed: true, loader_error_code: null,
+    }],
+  };
+  const success = { attempted: true, skippedReason: null, run: okRun, error: null, errorCode: null };
+  assert.equal(retainAutoSyncNoticeOnExternalRefresh(success, "en"), null,
+    "a stale 'Saved and synced' success banner is cleared on external refresh");
+  assert.equal(retainAutoSyncNoticeOnExternalRefresh(null, "en"), null);
+
+  const partial = {
+    attempted: true, skippedReason: null,
+    run: {
+      revision: 3, failed: true,
+      results: [...okRun.results, {
+        shell: "zsh", status: "failed", error: "permission denied", error_code: "sync_permission",
+        generated_path: "/cfg/generated/zsh.sh", reload_command: "", loader_installed: true, loader_error_code: null,
+      }],
+    },
+    error: null, errorCode: null,
+  };
+  assert.equal(retainAutoSyncNoticeOnExternalRefresh(partial, "en"), partial,
+    "partial-sync warnings remain visible across background refreshes");
+  assert.equal(retainAutoSyncNoticeOnExternalRefresh(partial, "zh"), partial);
+
+  const missingLoader = {
+    attempted: true, skippedReason: null,
+    run: {
+      revision: 3, failed: false,
+      results: [{ ...okRun.results[0], loader_installed: false, loader_error_code: null }],
+    },
+    error: null, errorCode: null,
+  };
+  assert.equal(retainAutoSyncNoticeOnExternalRefresh(missingLoader, "en"), missingLoader,
+    "missing-loader warnings remain visible across background refreshes");
+
+  const errored = { attempted: true, skippedReason: null, run: null, error: "io failure", errorCode: "sync_io" };
+  assert.equal(retainAutoSyncNoticeOnExternalRefresh(errored, "en"), errored,
+    "auto-sync errors remain visible across background refreshes");
+
+  const skipped = { attempted: false, skippedReason: "preflight", run: null, error: null, errorCode: null };
+  assert.equal(retainAutoSyncNoticeOnExternalRefresh(skipped, "en"), null);
 });
 
 test("sensitive environment filters match the core rule and only mask secret keys", () => {
@@ -896,10 +946,13 @@ test("external CLI writes become visible on page switches and focus without clob
   // local reload token after a save does not.
   const bannerRefreshStart = aliases.indexOf("const lastExternalRefresh = useRef(externalRefreshToken);");
   assert.ok(bannerRefreshStart >= 0);
-  const bannerRefreshEnd = aliases.indexOf("}, [externalRefreshToken]);", bannerRefreshStart);
+  const bannerRefreshEnd = aliases.indexOf("}, [externalRefreshToken, language]);", bannerRefreshStart);
+  assert.ok(bannerRefreshEnd > bannerRefreshStart);
   const bannerRefresh = aliases.slice(bannerRefreshStart, bannerRefreshEnd);
   assert.ok(bannerRefresh.includes("if (lastExternalRefresh.current === externalRefreshToken) return;"));
-  assert.ok(bannerRefresh.includes("setSyncAutoSync(null);"));
+  assert.ok(bannerRefresh.includes("retainAutoSyncNoticeOnExternalRefresh(previous, language)"));
+  assert.equal(bannerRefresh.includes("setSyncAutoSync(null)"), false,
+    "external refreshes must not drop warning-level auto-sync notices");
   assert.equal(bannerRefresh.includes("reloadToken"), false,
     "the save confirmation must survive the local post-save refresh");
 

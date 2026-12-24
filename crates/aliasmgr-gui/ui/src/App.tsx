@@ -34,6 +34,7 @@ import {
   normalizeSettings,
   normalizeShellStartupState,
   preflightMessage,
+  retainAutoSyncNoticeOnExternalRefresh,
   searchAliasesArgs,
   revealInMainScroll,
   statusShellText,
@@ -230,8 +231,8 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
   useEffect(() => {
     if (lastExternalRefresh.current === externalRefreshToken) return;
     lastExternalRefresh.current = externalRefreshToken;
-    setSyncAutoSync(null);
-  }, [externalRefreshToken]);
+    setSyncAutoSync((previous) => retainAutoSyncNoticeOnExternalRefresh(previous, language));
+  }, [externalRefreshToken, language]);
 
   useEffect(() => {
     let cancelled = false;
