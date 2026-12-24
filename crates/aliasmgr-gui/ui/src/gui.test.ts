@@ -902,26 +902,77 @@ test("external CLI writes become visible on page switches and focus without clob
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   const refreshStart = app.indexOf("const refreshSharedData = useCallback");
   assert.ok(refreshStart >= 0, "App must define a shared refresh helper");
-  const refreshEnd = app.indexOf("const invalidateAliasData", refreshStart);
+  const refreshEnd = app.indexOf("// Focus, visibility and page switches", refreshStart);
+  assert.ok(refreshEnd > refreshStart, "the shared token helper must end before the shell scheduler");
   const refresh = app.slice(refreshStart, refreshEnd);
   assert.ok(refresh.includes("setDataVersion((value) => nextDataVersion(value));"),
     "external refreshes bump the token read by Aliases and Doctor");
-  assert.ok(refresh.includes("void loadShellState();"),
-    "external refreshes re-read shell startup/banner status");
-  assert.ok(app.includes("const invalidateAliasData = () => refreshSharedData();"),
-    "import/uninstall completions share the same refresh path");
+  assert.equal(refresh.includes("loadShellState"), false,
+    "the cheap shared token refresh must not probe shell executables itself");
 
-  // Window focus and returning to the tab re-read the shared database.
-  const focusEffectStart = app.indexOf("const onFocus = () => {");
-  assert.ok(focusEffectStart >= 0);
-  const focusEffect = app.slice(focusEffectStart, app.indexOf("}, [refreshSharedConfig, refreshSharedData]);", focusEffectStart));
-  assert.ok(focusEffect.indexOf("void refreshSharedConfig();") < focusEffect.indexOf("refreshSharedData();"),
+  // Shell startup probing is debounced/coalesced and sequence-guarded.
+  const scheduleStart = app.indexOf("const scheduleShellStateRefresh = useCallback");
+  assert.ok(scheduleStart >= 0, "App must define a debounced shell refresh scheduler");
+  const scheduleEnd = app.indexOf("useEffect(() => () => {", scheduleStart);
+  const scheduler = app.slice(scheduleStart, scheduleEnd);
+  assert.ok(scheduler.includes("if (shellRefreshTimerRef.current !== null) return;"),
+    "bursts of focus/visibility/page events coalesce into one probe");
+  assert.ok(scheduler.includes("shellRefreshTimerRef.current = setTimeout(() => {"));
+  assert.ok(scheduler.includes("void loadShellState();"));
+  assert.ok(scheduler.includes("SHELL_STATE_REFRESH_DEBOUNCE_MS"));
+  assert.ok(app.includes("clearTimeout(shellRefreshTimerRef.current);"),
+    "pending debounced probes are cancelled on unmount");
+
+  const invalidateStart = app.indexOf("const invalidateAliasData = () => {");
+  assert.ok(invalidateStart >= 0);
+  const invalidate = app.slice(invalidateStart, app.indexOf("};", invalidateStart));
+  assert.ok(invalidate.includes("refreshSharedData();"), "import/uninstall bump the shared token");
+  assert.ok(invalidate.includes("scheduleShellStateRefresh();"),
+    "uninstall/import completions re-read shell startup state via the scheduler");
+
+  const loadStart = app.indexOf("const loadShellState = useCallback");
+  assert.ok(loadStart >= 0);
+  const loadEnd = app.indexOf("const refreshSharedData", loadStart);
+  const loader = app.slice(loadStart, loadEnd);
+  for (const fragment of [
+    "const shellStateRequestRef = useRef(0);",
+    "const request = ++shellStateRequestRef.current;",
+    "if (request !== shellStateRequestRef.current) return null;",
+    "if (request === shellStateRequestRef.current) setShellStateLoading(false);",
+  ]) {
+    assert.ok(fragment === "const shellStateRequestRef = useRef(0);" ? app.includes(fragment) : loader.includes(fragment),
+      `loadShellState sequence guard is missing ${fragment}`);
+  }
+  assert.ok((loader.match(/request !== shellStateRequestRef\.current/g) ?? []).length >= 2,
+    "both success and error paths ignore stale responses");
+  assert.ok(app.includes("initialFirstRunPendingRef"),
+    "the first-run wizard is opened once by the initial state read only");
+
+  // Window focus and visibility handlers each refresh config, shared data and
+  // schedule the shell probe (asserted separately so focus cannot piggyback on
+  // the visibility branch).
+  const onFocusStart = app.indexOf("const onFocus = () => {");
+  const onVisibilityStart = app.indexOf("const onVisibilityChange = () => {", onFocusStart);
+  assert.ok(onFocusStart >= 0 && onVisibilityStart > onFocusStart);
+  const onFocusBody = app.slice(onFocusStart, onVisibilityStart);
+  assert.ok(onFocusBody.includes("void refreshSharedConfig();"), "focus re-reads shared config");
+  assert.ok(onFocusBody.indexOf("void refreshSharedConfig();") < onFocusBody.indexOf("refreshSharedData();"),
     "focus keeps the dirty-safe config refresh and adds shared data refresh");
-  assert.match(focusEffect, /document\.visibilityState === "visible"[^]*refreshSharedData\(\);/);
+  assert.ok(onFocusBody.includes("scheduleShellStateRefresh();"),
+    "focus schedules the debounced shell state probe");
+  const visibilityEnd = app.indexOf('window.addEventListener("focus", onFocus)', onVisibilityStart);
+  const visibilityBody = app.slice(onVisibilityStart, visibilityEnd);
+  const visibleGuard = visibilityBody.indexOf('if (document.visibilityState === "visible") {');
+  assert.ok(visibleGuard >= 0, "visibility refreshes only when the document becomes visible");
+  const guarded = visibilityBody.slice(visibleGuard);
+  assert.ok(guarded.includes("void refreshSharedConfig();"));
+  assert.ok(guarded.indexOf("void refreshSharedConfig();") < guarded.indexOf("refreshSharedData();"));
+  assert.ok(guarded.includes("scheduleShellStateRefresh();"));
 
-  // Sidebar navigation bumps the shared token only when the page changes.
-  assert.ok(app.includes("if (id !== page) refreshSharedData();"),
-    "switching pages must re-read the shared database");
+  // Sidebar navigation bumps the shared token only when the page changes and
+  // schedules one coalesced shell state probe.
+  assert.ok(app.includes("if (id !== page) { refreshSharedData(); scheduleShellStateRefresh(); }"),
+    "switching pages must re-read shared alias/doctor data and schedule shell state");
 
   // Aliases, Doctor and shell state all receive the shared refresh token.
   assert.ok(app.includes("externalRefreshToken={dataVersion}"));

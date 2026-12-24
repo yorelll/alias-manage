@@ -54,6 +54,8 @@ export { NAV_ITEMS, statusSummaryText };
 export { tauriInvoke, setTauriInvoke } from "./lib";
 
 const SEARCH_LIMIT = 200;
+/** Coalesce focus/page-switch bursts before probing shell executables. */
+const SHELL_STATE_REFRESH_DEBOUNCE_MS = 150;
 /** In-page anchors for the long Settings page; order matches panel mount order. */
 const SETTINGS_SECTIONS = [
   { id: "settings-title", labelKey: "settings.navGeneral" },
@@ -507,31 +509,60 @@ export function App() {
   const focusSyncAfterNavigation = useRef(false);
   const focusPageHeading = useRef(false);
   const focusAfterWizardClose = useRef(false);
+  const shellStateRequestRef = useRef(0);
+  const shellRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initialFirstRunPendingRef = useRef(true);
 
   const loadShellState = useCallback(async () => {
+    // Only the newest startup probe may update state, error or loading; an
+    // older response that resolves late is ignored (shell probing spawns
+    // processes with per-shell timeouts, so overlap is possible).
+    const request = ++shellStateRequestRef.current;
     setShellStateLoading(true);
     try {
       const state = normalizeShellStartupState(await tauriInvoke("shell_startup_state"));
+      if (request !== shellStateRequestRef.current) return null;
       setShellState(state);
       setShellStateError(null);
       return state;
     } catch (reason) {
+      if (request !== shellStateRequestRef.current) return null;
       setShellStateError(String(reason));
       return null;
     } finally {
-      setShellStateLoading(false);
+      if (request === shellStateRequestRef.current) setShellStateLoading(false);
     }
   }, []);
 
-  // Shared database readers (Aliases list/tag facets, Doctor, shell startup
-  // banner/status) must re-read after writes from other entry points. Bump
-  // the shared token and re-read startup shell state together.
+  // Shared database readers (Aliases list/tag facets, Doctor) must re-read
+  // after writes from other entry points. This token bump is cheap; shell
+  // startup probing is scheduled separately below.
   const refreshSharedData = useCallback(() => {
     setDataVersion((value) => nextDataVersion(value));
-    void loadShellState();
+  }, []);
+
+  // Focus, visibility and page switches can fire back-to-back; one debounced
+  // shell_startup_state probe serves them all instead of spawning the same
+  // shell detection once per event.
+  const scheduleShellStateRefresh = useCallback(() => {
+    if (shellRefreshTimerRef.current !== null) return;
+    shellRefreshTimerRef.current = setTimeout(() => {
+      shellRefreshTimerRef.current = null;
+      void loadShellState();
+    }, SHELL_STATE_REFRESH_DEBOUNCE_MS);
   }, [loadShellState]);
 
-  const invalidateAliasData = () => refreshSharedData();
+  useEffect(() => () => {
+    if (shellRefreshTimerRef.current !== null) {
+      clearTimeout(shellRefreshTimerRef.current);
+      shellRefreshTimerRef.current = null;
+    }
+  }, []);
+
+  const invalidateAliasData = () => {
+    refreshSharedData();
+    scheduleShellStateRefresh();
+  };
 
   const retryShellState = async () => {
     if (shellRetryingRef.current) return;
@@ -550,6 +581,15 @@ export function App() {
     }
     setStartupRetryFocusToken((value) => value + 1);
   };
+
+  // The first fresh-install state read opens the full wizard exactly once.
+  // Background refreshes only update shellState and never reopen the wizard
+  // after the user skipped or closed it.
+  useEffect(() => {
+    if (!initialFirstRunPendingRef.current || !shellState) return;
+    initialFirstRunPendingRef.current = false;
+    if (shellState.firstRun) setShowShellWizard(true);
+  }, [shellState]);
 
   const openShellSetup = () => {
     setShellPanelToken((value) => value + 1);
@@ -634,11 +674,13 @@ export function App() {
     const onFocus = () => {
       void refreshSharedConfig();
       refreshSharedData();
+      scheduleShellStateRefresh();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         void refreshSharedConfig();
         refreshSharedData();
+        scheduleShellStateRefresh();
       }
     };
     window.addEventListener("focus", onFocus);
@@ -647,7 +689,7 @@ export function App() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [refreshSharedConfig, refreshSharedData]);
+  }, [refreshSharedConfig, refreshSharedData, scheduleShellStateRefresh]);
 
   const handleSettingsDirtyChange = useCallback((dirty: boolean) => {
     settingsDirtyRef.current = dirty;
@@ -751,21 +793,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    tauriInvoke("shell_startup_state")
-      .then((value) => {
-        if (cancelled) return;
-        const state = normalizeShellStartupState(value);
-        setShellState(state);
-        setShellStateError(null);
-        // The full wizard is a fresh-install experience only. Skipping writes
-        // an empty configuration, so later launches show a compact notice.
-        if (state.firstRun) setShowShellWizard(true);
-      })
-      .catch((reason) => { if (!cancelled) setShellStateError(String(reason)); })
-      .finally(() => { if (!cancelled) setShellStateLoading(false); });
-    return () => { cancelled = true; };
-  }, []);
+    void loadShellState();
+  }, [loadShellState]);
 
   const ignoreShellWarning = (shell: string) => {
     setIgnoredShellWarnings((current) => (
@@ -795,7 +824,7 @@ export function App() {
         <nav className="sidebar" aria-label={i18n.t("nav.aria")}>
           <span className="sidebar-title">{i18n.t("app.title")}</span>
           <ul className="sidebar-nav">
-            {NAV_ITEMS.map(({ id, labelKey }) => <li key={id}><button className={`sidebar-nav-item${page === id ? " active" : ""}`} onClick={() => { focusPageHeading.current = id !== page; if (id !== page) refreshSharedData(); setPage(id); }} aria-current={page === id ? "page" : undefined}>{i18n.t(labelKey)}</button></li>)}
+            {NAV_ITEMS.map(({ id, labelKey }) => <li key={id}><button className={`sidebar-nav-item${page === id ? " active" : ""}`} onClick={() => { focusPageHeading.current = id !== page; if (id !== page) { refreshSharedData(); scheduleShellStateRefresh(); } setPage(id); }} aria-current={page === id ? "page" : undefined}>{i18n.t(labelKey)}</button></li>)}
           </ul>
         </nav>
         <div className="main-content">
