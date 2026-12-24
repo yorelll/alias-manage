@@ -759,8 +759,38 @@ jobs:
           $Proc = Start-Process -FilePath "cargo" `
             -ArgumentList "tauri","build","--config",$ConfigPath `
             -WorkingDirectory "crates/aliasmgr-gui/src-tauri" `
-            -Wait -PassThru -RedirectStandardOutput $BuildLog -RedirectStandardError $ErrorLog
-          if ($Proc.ExitCode -eq 0) {
+            -PassThru -RedirectStandardOutput $BuildLog -RedirectStandardError $ErrorLog
+          # Poll instead of -Wait so CI receives a heartbeat while the Windows
+          # Tauri build runs (typically ~18 minutes). Log files, exit-code
+          # handling and the gui_windows_build_status output stay unchanged.
+          $StartedAt = Get-Date
+          while (-not $Proc.HasExited) {
+            $Proc.Refresh()
+            if ($Proc.HasExited) { break }
+            $Elapsed = (Get-Date) - $StartedAt
+            $TotalSeconds = [int][math]::Floor($Elapsed.TotalSeconds)
+            $ElapsedText = '{0:d2}:{1:d2}' -f [int]($TotalSeconds / 60), ($TotalSeconds % 60)
+            $LastSource = 'stderr'
+            $LastLine = Get-Content -Path $ErrorLog -ErrorAction SilentlyContinue -Tail 1
+            if (-not $LastLine) {
+              $LastLine = Get-Content -Path $BuildLog -ErrorAction SilentlyContinue -Tail 1
+              $LastSource = 'stdout'
+            }
+            $LastLineText = ''
+            if ($LastLine) {
+              $LastLineText = (($LastLine | Select-Object -Last 1).ToString() -replace "`r|`n", ' ').Trim()
+              if ($LastLineText.Length -gt 200) { $LastLineText = $LastLineText.Substring(0, 200) + '...' }
+            }
+            if ($LastLineText) {
+              Write-Host "[tauri-windows] elapsed=$ElapsedText last-$LastSource=$LastLineText"
+            } else {
+              Write-Host "[tauri-windows] elapsed=$ElapsedText waiting/compiling"
+            }
+            Start-Sleep -Seconds 20
+          }
+          $Proc.WaitForExit()
+          $ExitCode = $Proc.ExitCode
+          if ($ExitCode -eq 0) {
             "gui_windows_build_status=success" >> $env:GITHUB_OUTPUT
             Write-Host "Tauri Windows build succeeded."
           } else {
