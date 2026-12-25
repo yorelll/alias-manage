@@ -18,10 +18,12 @@ import {
   shellLoaderLabel,
   shellOptionState,
   shellOptionStateLabel,
+  shellCountLabel,
   shellSetupArgs,
   shellSetupOutcomeLines,
   shellSourceLabel,
   setupErrorMessage,
+  setupOutcomeLoaderErrorText,
   tauriInvoke,
   wizardReadiness,
 } from "../lib";
@@ -151,7 +153,7 @@ export function ShellSetupWizard({
       setPlans(next);
       const announcement = nextStatusAnnouncement(
         previewSlot.current,
-        latest.t("shellSetup.wizardPreviewReady", { count: next.length }),
+        latest.t("shellSetup.wizardPreviewReady", { shells: shellCountLabel(next.length, latest.language()) }),
       );
       previewSlot.current = announcement.slot;
       setPreviewAnnouncement(announcement.announcement);
@@ -191,7 +193,7 @@ export function ShellSetupWizard({
       if (results.length > 0) {
         const announcement = nextStatusAnnouncement(
           resultSlot.current,
-          latest.t("shellSetup.wizardResultReady", { count: results.length }),
+          latest.t("shellSetup.wizardResultReady", { shells: shellCountLabel(results.length, latest.language()) }),
         );
         resultSlot.current = announcement.slot;
         setResultAnnouncement(announcement.announcement);
@@ -360,7 +362,9 @@ export function ShellSetupWizard({
                 ))}
               </ul>
               {outcome.loaderError && (
-                <p className="form-error" role="alert">{t("shellSetup.loaderNotInstalled")}</p>
+                <p className="form-error" role="alert">
+                  {t("shellSetup.loaderNotInstalled")} {setupOutcomeLoaderErrorText(outcome, language)}
+                </p>
               )}
             </div>
           ))}

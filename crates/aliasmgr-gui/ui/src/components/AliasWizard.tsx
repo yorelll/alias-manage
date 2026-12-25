@@ -19,11 +19,14 @@ import {
   aliasArgvPreview,
   aliasDraftIssues,
   aliasSaveFocusTarget,
+  cwdPlaceholder,
+  detectPathPlatform,
   emptyAliasDraft,
   environmentToRows,
   finalizeAliasDraft,
   fixedArgsPlaceholderHint,
   foldRestrictionPath,
+  isAbsolutePath,
   isImeComposing,
   latestPreviewResponse,
   localized,
@@ -32,6 +35,7 @@ import {
   preflightMessage,
   previewAliasArgs,
   resolveBusyTrigger,
+  resultCountLabel,
   rowsToEnvironment,
   shellLabel,
   shellLoaderLabel,
@@ -59,6 +63,13 @@ interface AliasWizardProps {
   onOpenShellSetup?: () => void;
   /** Status rows already loaded by App; avoids a second detection probe. */
   shellStatuses?: ShellStatus[];
+  /** Shared `runtime.allow_relative_paths` setting governing working directories. */
+  allowRelativePaths?: boolean;
+}
+
+/** Canonical snapshot used to detect unsaved wizard changes. */
+function draftSnapshot(alias: AliasDto): string {
+  return JSON.stringify(finalizeAliasDraft(alias));
 }
 
 export function AliasWizard({
@@ -68,8 +79,10 @@ export function AliasWizard({
   onSave,
   onOpenShellSetup,
   shellStatuses: initialShellStatuses = [],
+  allowRelativePaths = false,
 }: AliasWizardProps) {
   const { language, t } = useI18n();
+  const [platform] = useState(() => detectPathPlatform());
   const [draft, setDraft] = useState<AliasDto>(initial ?? emptyAliasDraft());
   const [envRows, setEnvRows] = useState<EnvRow[]>(() => environmentToRows((initial ?? emptyAliasDraft()).environment));
   const [advanced, setAdvanced] = useState(() => Boolean(initial && (
@@ -86,6 +99,14 @@ export function AliasWizard({
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [restrictionPath, setRestrictionPath] = useState("");
+  const [restrictionPathInvalid, setRestrictionPathInvalid] = useState(false);
+  const [pendingDiscard, setPendingDiscard] = useState(false);
+  const keepEditingRef = useRef<HTMLButtonElement | null>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const discardReturnFocus = useRef(false);
+  const initialSnapshot = useRef<string>(draftSnapshot(
+    initial ?? emptyAliasDraft(),
+  ));
   const previewToken = useRef(0);
   const savingRef = useRef(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
@@ -122,13 +143,26 @@ export function AliasWizard({
   // kept and re-translated on a language switch instead of disappearing.
   useEffect(() => {
     if (Object.keys(fieldErrors).length === 0) return;
-    const issues = aliasDraftIssues(finalizeAliasDraft(currentDraft()), language);
+    const issues = aliasDraftIssues(finalizeAliasDraft(currentDraft()), language, { allowRelativePaths, platform });
     if (issues.length === 0) return;
     const next: Partial<Record<AliasDraftField, string>> = {};
     for (const issue of issues) next[issue.field] = issue.message;
     setFieldErrors(next);
-    setError(issues.map((issue) => issue.message).join(" "));
+    setError(t("wizard.validationSummary"));
   }, [language]);
+
+  // Inline discard confirmation: opening focuses the safe "Keep editing"
+  // action; closing returns focus to the Cancel button that opened it.
+  useEffect(() => {
+    if (pendingDiscard) {
+      keepEditingRef.current?.focus();
+      return;
+    }
+    if (discardReturnFocus.current) {
+      discardReturnFocus.current = false;
+      cancelButtonRef.current?.focus();
+    }
+  }, [pendingDiscard]);
 
   // Disabling "Render preview" while it runs drops focus to <body>; return it
   // to the button when the preview settles unless focus moved elsewhere.
@@ -160,6 +194,7 @@ export function AliasWizard({
     setDraft((value) => ({ ...value, ...patch }));
     setError(null);
     setFieldErrors({});
+    setPendingDiscard(false);
     setPreflight(null);
     invalidatePreview();
   };
@@ -179,6 +214,13 @@ export function AliasWizard({
   const addRestrictionPath = () => {
     const path = restrictionPath.trim();
     if (!restriction || !path) return;
+    // Immediate feedback: relative restriction directories are rejected here
+    // instead of silently joining the list and only failing at save time.
+    if (!isAbsolutePath(path, platform)) {
+      setRestrictionPathInvalid(true);
+      return;
+    }
+    setRestrictionPathInvalid(false);
     if (!restriction.paths.includes(path)) {
       setRestriction({ ...restriction, paths: [...restriction.paths, path] });
     }
@@ -188,12 +230,13 @@ export function AliasWizard({
   const save = async () => {
     if (saving || savingRef.current) return;
     const finalized = finalizeAliasDraft(currentDraft());
-    const issues = aliasDraftIssues(finalized, language);
+    const issues = aliasDraftIssues(finalized, language, { allowRelativePaths, platform });
     if (issues.length > 0) {
       const next: Partial<Record<AliasDraftField, string>> = {};
       for (const issue of issues) next[issue.field] = issue.message;
       setFieldErrors(next);
-      setError(issues.map((issue) => issue.message).join(" "));
+      // Field messages already render inline; the summary only points at them.
+      setError(t("wizard.validationSummary"));
       setErrorFocusTarget("error");
       setErrorFocusToken((value) => value + 1);
       return;
@@ -239,10 +282,10 @@ export function AliasWizard({
   const runPreview = async (trigger?: Element | null) => {
     const token = ++previewToken.current;
     const finalized = finalizeAliasDraft(currentDraft());
-    const errors = validateAliasDraft(finalized, language);
+    const errors = validateAliasDraft(finalized, language, { allowRelativePaths, platform });
     if (errors.length > 0) {
       setPreviewing(false);
-      setPreviewError(localized((lang) => validateAliasDraft(finalized, lang).join(" ")));
+      setPreviewError(localized((lang) => validateAliasDraft(finalized, lang, { allowRelativePaths, platform }).join(" ")));
       setPreviews(null);
       return;
     }
@@ -262,6 +305,16 @@ export function AliasWizard({
     }
   };
 
+  const dirty = draftSnapshot(currentDraft()) !== initialSnapshot.current;
+  const requestCancel = () => {
+    if (dirty) {
+      setPendingDiscard(true);
+      return;
+    }
+    onCancel();
+  };
+  const noEnabledShells = shellStatuses.length > 0 && shellStatuses.every((status) => !status.enabled);
+  const workingDirectoryValue = (draft.working_directory ?? "").trim();
   const unknownShells = draft.shells.filter((shell) => !(SHELLS as readonly string[]).includes(shell));
   const targetTypeHint = targetTypeExplanation(language);
   const executableWarning = targetExecutableWarning(draft, language);
@@ -273,7 +326,7 @@ export function AliasWizard({
     : previewError
       ? ""
       : previews
-        ? (previews.length === 0 ? t("wizard.noPreview") : t("wizard.previewReady", { count: previews.length }))
+        ? (previews.length === 0 ? t("wizard.noPreview") : t("wizard.previewReady", { results: resultCountLabel(previews.length, language) }))
         : "";
 
   return (
@@ -285,7 +338,14 @@ export function AliasWizard({
         if (isImeComposing(event)) return;
         if (event.key === "Escape" && !saving && !event.defaultPrevented) {
           event.preventDefault();
-          onCancel();
+          if (pendingDiscard) {
+            discardReturnFocus.current = true;
+            setPendingDiscard(false);
+          } else if (dirty) {
+            setPendingDiscard(true);
+          } else {
+            onCancel();
+          }
         }
       }}
     >
@@ -310,6 +370,27 @@ export function AliasWizard({
         >
           {t("wizard.unableToSave", { error })}
         </p>
+      )}
+
+      {pendingDiscard && (
+        <div className="discard-confirm" data-testid="wizard-discard-confirm">
+          <p className="hint warning" role="alert">{t("wizard.discardConfirm")}</p>
+          <div className="form-actions">
+            <button
+              type="button"
+              ref={keepEditingRef}
+              onClick={() => {
+                discardReturnFocus.current = true;
+                setPendingDiscard(false);
+              }}
+            >
+              {t("wizard.discardConfirmKeep")}
+            </button>
+            <button type="button" className="btn-danger" onClick={onCancel}>
+              {t("wizard.discardConfirmAction")}
+            </button>
+          </div>
+        </div>
       )}
 
       {preflight && !preflight.ok && (
@@ -420,6 +501,17 @@ export function AliasWizard({
           aria-describedby={fieldErrors.shells ? "alias-shells-error" : undefined}
         >
           <legend>{t("wizard.shells")}</legend>
+          {noEnabledShells && (
+            <div className="inline-notice" role="status" data-testid="wizard-no-enabled-shell">
+              <p><strong>{t("wizard.noEnabledShellTitle")}</strong></p>
+              <p className="hint">{t("wizard.noEnabledShellBody")}</p>
+              {onOpenShellSetup && (
+                <button type="button" className="btn-secondary" onClick={onOpenShellSetup}>
+                  {t("preflight.openSetup")}
+                </button>
+              )}
+            </div>
+          )}
           <div className="check-group">
             {SHELLS.map((shell) => {
               const status = shellStatuses.find((entry) => entry.shell === shell);
@@ -524,10 +616,14 @@ export function AliasWizard({
                   <input
                     aria-label={t("wizard.restrictionPathAria", { index: restriction.paths.length + 1 })}
                     name="alias-restriction-path"
-                    aria-invalid={fieldErrors.restriction ? true : undefined}
-                    aria-describedby={fieldErrors.restriction ? "alias-restriction-hint alias-restriction-error" : "alias-restriction-hint"}
+                    aria-invalid={fieldErrors.restriction || restrictionPathInvalid ? true : undefined}
+                    aria-describedby={[
+                      "alias-restriction-hint",
+                      fieldErrors.restriction ? "alias-restriction-error" : null,
+                      restrictionPathInvalid ? "alias-restriction-input-error" : null,
+                    ].filter(Boolean).join(" ")}
                     value={restrictionPath}
-                    onChange={(event) => setRestrictionPath(event.target.value)}
+                    onChange={(event) => { setRestrictionPath(event.target.value); setRestrictionPathInvalid(false); }}
                     onKeyDown={(event) => {
                       if (isImeComposing(event)) return;
                       if (event.key === "Enter") {
@@ -544,6 +640,11 @@ export function AliasWizard({
                   </button>
                 </div>
               </div>
+              {restrictionPathInvalid && (
+                <p id="alias-restriction-input-error" className="field-error" role="alert">
+                  {t("wizard.restrictionPathAbsolute")}
+                </p>
+              )}
               {fieldErrors.restriction && (
                 <p id="alias-restriction-error" className="field-error">{fieldErrors.restriction}</p>
               )}
@@ -565,17 +666,31 @@ export function AliasWizard({
       {advanced && (
         <div id="alias-wizard-advanced" className="advanced-section">
           <div className="field-grid">
-            <label className="field field-full">
-              <span>{t("wizard.workingDirectory")}</span>
+            <div className="field field-full">
+              <label className="field-label" htmlFor="alias-working-directory">{t("wizard.workingDirectory")}</label>
               <input
+                id="alias-working-directory"
                 name="alias-working-directory"
                 value={draft.working_directory ?? ""}
                 onChange={(event) => update({ working_directory: event.target.value.trim() ? event.target.value : null })}
-                placeholder={t("wizard.cwdPlaceholder")}
+                placeholder={cwdPlaceholder(language, platform)}
+                aria-invalid={fieldErrors.working_directory ? true : undefined}
+                aria-describedby={[
+                  "alias-working-directory-hint",
+                  fieldErrors.working_directory ? "alias-working-directory-error" : null,
+                ].filter(Boolean).join(" ")}
                 autoComplete="off"
                 spellCheck={false}
               />
-            </label>
+              {fieldErrors.working_directory && (
+                <span id="alias-working-directory-error" className="field-error">{fieldErrors.working_directory}</span>
+              )}
+              <span id="alias-working-directory-hint" className="hint">
+                {allowRelativePaths && workingDirectoryValue && !isAbsolutePath(workingDirectoryValue, platform) && !workingDirectoryValue.startsWith("~")
+                  ? t("wizard.workingDirectoryRelativeAllowed")
+                  : t("wizard.workingDirectoryHint")}
+              </span>
+            </div>
           </div>
 
           <div className="field">
@@ -671,6 +786,7 @@ export function AliasWizard({
         </div>
         <p className="visually-hidden" role="status" data-testid="wizard-preview-status">{previewStatus}</p>
         <p className="hint">{t("wizard.previewHint")}</p>
+        <p className="hint">{t("wizard.previewMaskedHint")}</p>
         {previewError && <p className="form-error" role="alert">{t("wizard.previewFailed", { error: previewError.render(language, t) })}</p>}
         {previews && previews.length === 0 && <p className="hint">{t("wizard.noPreview")}</p>}
         {previews?.map((snippet, index) => (
@@ -684,7 +800,7 @@ export function AliasWizard({
       </div>
 
       <div className="wizard-actions">
-        <button type="button" onClick={onCancel} disabled={saving}>
+        <button type="button" ref={cancelButtonRef} onClick={requestCancel} disabled={saving}>
           {t("common.cancel")}
         </button>
         <button type="button" className="btn-primary" onClick={save} disabled={saving} aria-busy={saving}>

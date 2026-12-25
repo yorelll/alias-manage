@@ -6,6 +6,7 @@ import {
   doctorActionLabel,
   doctorFindingText,
   findingCodeLabel,
+  findingCountLabel,
   localized,
   formatCapturedAt,
   loaderErrorMessage,
@@ -20,6 +21,7 @@ import {
   resolveBusyTrigger,
   severityCounts,
   severityLabel,
+  shellCountLabel,
   shellInstallArgs,
   shellLabel,
   syncAliasesArgs,
@@ -70,6 +72,7 @@ export function DoctorPanel({
   const [reloadToken, setReloadToken] = useState(0);
   const announceNextScan = useRef(false);
   const [rescanAnnouncement, setRescanAnnouncement] = useState<StatusAnnouncement | null>(null);
+  const [rescanNotice, setRescanNotice] = useState<LocalizedMessage | null>(null);
   const rescanSlot = useRef<0 | 1>(0);
   const panelRef = useRef<HTMLElement | null>(null);
   const rescanButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -100,6 +103,7 @@ export function DoctorPanel({
     setError(null);
     setOverrideError(null);
     setRescanAnnouncement(null);
+    setRescanNotice(null);
     // A rescan replaces the findings, so any old copy feedback is stale.
     setCopyNotice(null);
     setCopyError(null);
@@ -133,10 +137,15 @@ export function DoctorPanel({
       if (announce && findingCount !== null) {
         const announcement = nextStatusAnnouncement(
           rescanSlot.current,
-          latest.t("doctor.rescanComplete", { count: findingCount }),
+          latest.t("doctor.rescanComplete", { count: findingCountLabel(findingCount, latest.language()) }),
         );
         rescanSlot.current = announcement.slot;
         setRescanAnnouncement(announcement.announcement);
+        // Visible feedback: the hidden live region alone left Rescan looking
+        // like a no-op for sighted users.
+        setRescanNotice(localized((lang, translate) => translate("doctor.rescanComplete", {
+          count: findingCountLabel(findingCount, lang),
+        })));
       }
       setLoading(false);
     });
@@ -201,14 +210,14 @@ export function DoctorPanel({
           const failed = run.results.filter((result) => result.status === "failed");
           setActionError(localized((lang, translate) => translate("doctor.syncFailedResult", {
             error: failed
-              .map((result) => `${shellLabel(result.shell, lang)}: ${syncFailureMessage(result.error_code, lang)}`)
+              .map((result) => `${shellLabel(result.shell, lang)}: ${syncFailureMessage(result.error_code, lang, result.error)}`)
               .join("; "),
           })));
         } else {
           const count = run.results.length;
           const revision = run.revision;
-          setActionNotice(localized((_lang, translate) => (
-            `${translate("doctor.syncResult", { count, revision })} ${translate("doctor.reloadAfterSync")}`
+          setActionNotice(localized((lang, translate) => (
+            `${translate("doctor.syncResult", { shells: shellCountLabel(count, lang), revision })} ${translate("doctor.reloadAfterSync")}`
           )));
         }
       } else {
@@ -287,6 +296,12 @@ export function DoctorPanel({
         {t("doctor.purpose")}
       </p>
       <p className="boundary-note" data-testid="manual-boundary" title={t("doctor.purposeHover")}>{manualOnlyBoundary(language)}</p>
+      <p className="hint" data-testid="doctor-manual-hint">{t("doctor.manualHint")}</p>
+      {rescanNotice && (
+        <p className="hint rescan-notice" role="status" data-testid="doctor-rescan-notice">
+          {rescanNotice.render(language, t)}
+        </p>
+      )}
 
       <p className="visually-hidden" role="status" data-testid="doctor-rescan-status">
         {rescanAnnouncement?.slot === 0 ? rescanAnnouncement.text : ""}
@@ -313,6 +328,7 @@ export function DoctorPanel({
       <div className="finding-list">
         {findings.map((finding, index) => {
           const text = doctorFindingText(finding, language);
+          const codeLabel = findingCodeLabel(finding.code, language);
           const action = doctorActionFor(finding);
           const actionKey = `${finding.code}-${finding.shell ?? "global"}-${index}`;
           const actionContext = `${finding.shell ? shellLabel(finding.shell, language) : t("doctor.global")} — ${text.title}`;
@@ -322,7 +338,9 @@ export function DoctorPanel({
                 <span className={severityClass(finding.severity)}>{severityLabel(finding.severity, language)}</span>
                 <span className="finding-scope">{finding.shell ? shellLabel(finding.shell, language) : t("doctor.global")}</span>
                 <span className="finding-title">{text.title}</span>
-                <span className="finding-code" title={finding.code}>{findingCodeLabel(finding.code, language)}</span>
+                {codeLabel !== text.title && (
+                  <span className="finding-code" title={finding.code}>{codeLabel}</span>
+                )}
               </summary>
               <div className="finding-body">
                 <p>{text.message}</p>
@@ -359,7 +377,11 @@ export function DoctorPanel({
                   </div>
                 )}
                 {finding.detail && <pre className="code-block">{finding.detail}</pre>}
-                <p className="hint">{t("doctor.manualHint")}</p>
+                {finding.code && (
+                  <p className="hint finding-code-detail">
+                    {t("doctor.findingCode")}: <code title={finding.code}>{finding.code}</code>
+                  </p>
+                )}
               </div>
             </details>
           );

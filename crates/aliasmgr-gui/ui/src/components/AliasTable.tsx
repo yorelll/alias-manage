@@ -123,6 +123,15 @@ export function AliasTable({
       aria-busy={searching || undefined}
     >
       <table className="alias-table">
+        <colgroup>
+          <col className="col-details" />
+          <col className="col-name" />
+          <col className="col-target" />
+          <col className="col-description" />
+          <col className="col-tags" />
+          <col className="col-status" />
+          <col className="col-actions" />
+        </colgroup>
         <thead>
           <tr>
             <th scope="col"><span className="visually-hidden">{t("table.detailsHidden")}</span></th>
@@ -158,9 +167,11 @@ export function AliasTable({
                       {expanded ? t("table.hide") : t("table.details")}
                     </button>
                   </td>
-                  <th scope="row" className="cell-name">{alias.name}</th>
-                  <td className="cell-target">{alias.executable}</td>
-                  <td className="cell-description" title={alias.description}>{alias.description || "—"}</td>
+                  <th scope="row" className="cell-name" title={alias.name}>{alias.name}</th>
+                  <td className="cell-target" title={alias.executable}>{alias.executable}</td>
+                  <td className="cell-description" title={alias.description}>
+                    <div className="cell-clamp">{alias.description || "—"}</div>
+                  </td>
                   <td className="cell-tags">{alias.tags.length > 0
                     ? <span className="tag-chip-list">{alias.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)}</span>
                     : "—"}</td>
@@ -224,7 +235,7 @@ export function AliasTable({
                         <button
                           ref={(node) => { if (node && pending) pendingConfirmRef.current = node; }}
                           type="button"
-                          className="btn-danger"
+                          className="btn-danger btn-danger-solid"
                           aria-disabled={confirmDeleteDisabled}
                           aria-describedby={confirmDeleteDisabled ? `delete-arming-${alias.id}` : undefined}
                           disabled={deleting}
@@ -272,6 +283,7 @@ export function AliasTable({
                   <tr key={`${alias.id}-details`} id={detailsId} className="alias-details-row">
                     <td colSpan={7}>
                       <dl className="detail-grid">
+                        <dt>{t("detail.description")}</dt><dd>{alias.description || "—"}</dd>
                         <dt>{t("detail.targetType")}</dt><dd>{targetTypeLabel(alias.target_type, language)}</dd>
                         <dt>{t("detail.shells")}</dt><dd>{shellsText(alias)}</dd>
                         <dt>{t("detail.passArgs")}</dt><dd>{t(alias.pass_args ? "common.yes" : "common.no")}</dd>

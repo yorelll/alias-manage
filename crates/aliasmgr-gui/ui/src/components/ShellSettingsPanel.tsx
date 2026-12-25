@@ -33,6 +33,7 @@ import {
   shellSetupOutcomeLines,
   shellSourceLabel,
   setupErrorMessage,
+  setupOutcomeLoaderErrorText,
   stickySectionOffset,
   tauriInvoke,
 } from "../lib";
@@ -90,6 +91,9 @@ export function ShellSettingsPanel({
   const returnEditorFocusRef = useRef<HTMLElement | null>(null);
   const editorFocusRef = useRef<string | null>(null);
   const [editorFocusToken, setEditorFocusToken] = useState(0);
+  const [editorError, setEditorError] = useState<LocalizedMessage | null>(null);
+  const [editorErrorToken, setEditorErrorToken] = useState(0);
+  const editorErrorRef = useRef<HTMLParagraphElement | null>(null);
   // The last App snapshot this panel adopted. Comparing references (rather
   // than only the editing/busy flags) keeps a local Rescan/Disable result from
   // being reverted by the unchanged prop when busy clears.
@@ -118,6 +122,22 @@ export function ShellSettingsPanel({
     editorFocusRef.current = null;
     firstEditorInputRef.current?.focus();
   }, [editorFocusToken]);
+
+  // Editor validation errors render next to the path inputs and receive focus
+  // with a scroll into view, instead of appearing at the top of the panel far
+  // from the control that caused them.
+  useEffect(() => {
+    if (editorErrorToken === 0) return;
+    const element = editorErrorRef.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    revealInMainScroll(element, stickySectionOffset(element));
+  }, [editorErrorToken]);
+
+  const showEditorError = (message: LocalizedMessage) => {
+    setEditorError(message);
+    setEditorErrorToken((value) => value + 1);
+  };
 
   // Closing the editor unmounts the focused Cancel button; return focus to
   // the row action that opened it unless the user moved on.
@@ -231,6 +251,7 @@ export function ShellSettingsPanel({
     setBusy(`preview-${shell}`);
     setError(null);
     setNotice(null);
+    setEditorError(null);
     setPlan(null);
     setOutcome(null);
     setLoaderOutcome(null);
@@ -247,7 +268,7 @@ export function ShellSettingsPanel({
       previewSlot.current = announcement.slot;
       setPreviewAnnouncement(announcement.announcement);
     } catch (reason) {
-      setError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })));
+      showEditorError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })));
     } finally {
       setBusy(null);
     }
@@ -260,6 +281,7 @@ export function ShellSettingsPanel({
     editorTriggerRef.current = trigger instanceof HTMLElement ? trigger : rowActionButton(status.shell);
     editorFocusRef.current = status.shell;
     setEditorFocusToken((value) => value + 1);
+    setEditorError(null);
     setEditing(status.shell);
     setOverrides((current) => ({ ...current, [status.shell]: override }));
     void preview(status.shell, override, trigger);
@@ -274,6 +296,21 @@ export function ShellSettingsPanel({
       : { ...overrides[shell], profile: "", clearProfile: true };
     setOverrides((current) => ({ ...current, [shell]: next }));
     setPlan(null);
+    setEditorError(null);
+    void preview(shell, next, trigger);
+  };
+
+  /** Explicitly clear both overrides and preview the platform defaults. */
+  const clearAllOverrides = (shell: string, trigger?: Element | null) => {
+    const next: ShellPathOverride = {
+      executable: "",
+      profile: "",
+      clearExecutable: true,
+      clearProfile: true,
+    };
+    setOverrides((current) => ({ ...current, [shell]: next }));
+    setPlan(null);
+    setEditorError(null);
     void preview(shell, next, trigger);
   };
 
@@ -282,6 +319,7 @@ export function ShellSettingsPanel({
     setBusy(`apply-${shell}`);
     setError(null);
     setNotice(null);
+    setEditorError(null);
     setLoaderOutcome(null);
     setResultAnnouncement(null);
     try {
@@ -299,7 +337,7 @@ export function ShellSettingsPanel({
       setNotice(localized((lang, t) => t("shellSetup.resultConfigSaved", { shell: shellLabel(shell, lang) })));
       onChanged?.();
     } catch (reason) {
-      setError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })));
+      showEditorError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })));
     } finally {
       setBusy(null);
     }
@@ -484,7 +522,9 @@ export function ShellSettingsPanel({
                 <button
                   type="button"
                   onClick={(event) => startEditing(status, event.currentTarget)}
-                  disabled={busy !== null}
+                  disabled={busy !== null || status.wsl || !status.loader_target}
+                  title={loaderReason ?? undefined}
+                  aria-describedby={loaderReason ? loaderReasonId : undefined}
                   aria-label={t("shellSetup.updateAria", { shell: shellLabel(status.shell, language) })}
                 >
                   {t("shellSetup.update")}
@@ -540,14 +580,19 @@ export function ShellSettingsPanel({
                         name={`shell-${status.shell}-executable`}
                         value={override.executable ?? ""}
                         placeholder={status.executable ?? ""}
-                        onChange={(event) => setOverrides((current) => ({
-                          ...current,
-                          [status.shell]: {
-                            ...current[status.shell],
-                            executable: event.target.value,
-                            clearExecutable: false,
-                          },
-                        }))}
+                        title={override.executable || status.executable || ""}
+                        aria-invalid={editorError ? true : undefined}
+                        onChange={(event) => {
+                          setEditorError(null);
+                          setOverrides((current) => ({
+                            ...current,
+                            [status.shell]: {
+                              ...current[status.shell],
+                              executable: event.target.value,
+                              clearExecutable: false,
+                            },
+                          }));
+                        }}
                         onBlur={() => { setPlan(null); setPreviewAnnouncement(null); }}
                         autoComplete="off"
                         spellCheck={false}
@@ -559,24 +604,47 @@ export function ShellSettingsPanel({
                         name={`shell-${status.shell}-profile`}
                         value={override.profile ?? ""}
                         placeholder={status.loader_target ?? plan?.defaultProfile ?? ""}
-                        onChange={(event) => setOverrides((current) => ({
-                          ...current,
-                          [status.shell]: {
-                            ...current[status.shell],
-                            profile: event.target.value,
-                            clearProfile: false,
-                          },
-                        }))}
+                        title={override.profile || status.loader_target || plan?.defaultProfile || ""}
+                        aria-invalid={editorError ? true : undefined}
+                        onChange={(event) => {
+                          setEditorError(null);
+                          setOverrides((current) => ({
+                            ...current,
+                            [status.shell]: {
+                              ...current[status.shell],
+                              profile: event.target.value,
+                              clearProfile: false,
+                            },
+                          }));
+                        }}
                         onBlur={() => { setPlan(null); setPreviewAnnouncement(null); }}
                         autoComplete="off"
                         spellCheck={false}
                       />
                     </label>
+                    {editorError && (
+                      <p
+                        ref={editorErrorRef}
+                        className="form-error field-full"
+                        role="alert"
+                        tabIndex={-1}
+                        data-testid={`shell-editor-error-${status.shell}`}
+                      >
+                        {editorError.render(language, t)}
+                      </p>
+                    )}
                     <p className="hint field-full">
                       {t("shellSetup.useDefault")}
                       {plan?.defaultProfile ? ` ${t("shellSetup.defaultProfile", { path: plan.defaultProfile })}` : ""}
                     </p>
                     <div className="form-actions field-full">
+                      <button
+                        type="button"
+                        onClick={(event) => clearAllOverrides(status.shell, event.currentTarget)}
+                        disabled={busy !== null}
+                      >
+                        {t("shellSetup.useDefaults")}
+                      </button>
                       <button
                         type="button"
                         onClick={(event) => clearOverride(status.shell, "executable", event.currentTarget)}
@@ -622,7 +690,9 @@ export function ShellSettingsPanel({
                         ))}
                       </ul>
                       {outcome.loaderError && (
-                        <p className="form-error" role="alert">{t("shellSetup.loaderNotInstalled")}</p>
+                        <p className="form-error" role="alert">
+                          {t("shellSetup.loaderNotInstalled")} {setupOutcomeLoaderErrorText(outcome, language)}
+                        </p>
                       )}
                     </div>
                   )}

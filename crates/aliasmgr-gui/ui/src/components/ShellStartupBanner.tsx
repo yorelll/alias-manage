@@ -12,6 +12,7 @@ import {
   shellSetupOutcomeLines,
   setupErrorMessage,
   setupOutcomeFailed,
+  setupOutcomeLoaderErrorText,
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
@@ -183,7 +184,12 @@ export function ShellStartupBanner({
                     <li key={line}>{line}</li>
                   ))}
                 </ul>
-                {outcome.loaderError && <p className="form-error">{outcome.loaderError}</p>}
+                {/* Known loader error codes are already localized in the line
+                    above; only legacy payloads without a code need the raw
+                    fallback, and even that is mapped to readable copy. */}
+                {outcome.loaderError && !outcome.loaderErrorCode && (
+                  <p className="form-error">{setupOutcomeLoaderErrorText(outcome, language)}</p>
+                )}
                 {outcome.syncError && <p className="form-error">{outcome.syncError}</p>}
               </div>
             ))}

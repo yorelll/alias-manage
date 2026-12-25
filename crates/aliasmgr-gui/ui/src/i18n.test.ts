@@ -12,7 +12,15 @@ import {
   translationKeys,
   untranslatedKeys,
 } from "./i18n.ts";
-import { decideExternalLanguage, normalizeSettings, pickedImportErrorMessage, shouldAdoptExternalSettings } from "./lib.ts";
+import {
+  decideExternalLanguage,
+  findingCountLabel,
+  normalizeSettings,
+  pickedImportErrorMessage,
+  resultCountLabel,
+  shellCountLabel,
+  shouldAdoptExternalSettings,
+} from "./lib.ts";
 
 test("English is the default language and unknown values fall back to it", () => {
   assert.equal(DEFAULT_LANGUAGE, "en");
@@ -42,12 +50,19 @@ test("the language selector offers Chinese and English", () => {
 });
 
 test("native import picker errors are localized in English and Chinese", () => {
-  assert.equal(pickedImportErrorMessage("import_invalid_file:notes.txt", "en"), t("en", "import.invalidFile"));
-  assert.equal(pickedImportErrorMessage("import_invalid_file:notes.txt", "zh"), t("zh", "import.invalidFile"));
+  assert.equal(pickedImportErrorMessage("import_invalid_file:notes.txt", "en"), "Choose a .json or .toml file. Selected: notes.txt");
+  assert.equal(pickedImportErrorMessage("import_invalid_file:notes.txt", "zh"), "请选择 .json 或 .toml 文件。所选文件：notes.txt");
   assert.match(pickedImportErrorMessage("import_too_large:big.json", "en"), /16 MiB/);
+  assert.match(pickedImportErrorMessage("import_too_large:big.json", "en"), /big\.json/);
   assert.match(pickedImportErrorMessage("import_too_large:big.json", "zh"), /16 MiB/);
   assert.match(pickedImportErrorMessage("import_unreadable:bad.json: invalid UTF-8", "en"), /UTF-8/);
+  assert.match(pickedImportErrorMessage("import_unreadable:bad.json: invalid UTF-8", "en"), /bad\.json/);
   assert.match(pickedImportErrorMessage("import_unreadable:bad.json: invalid UTF-8", "zh"), /UTF-8/);
+  assert.doesNotMatch(
+    pickedImportErrorMessage(String.raw`import_unreadable:/home/private/bad.json: nope`, "en"),
+    /private|\/home/,
+    "only the basename survives, never the path",
+  );
   assert.notEqual(t("en", "import.tooLarge"), t("zh", "import.tooLarge"));
   assert.notEqual(t("en", "import.unreadable"), t("zh", "import.unreadable"));
   assert.notEqual(
@@ -284,7 +299,8 @@ test("tier A polish copy is present and translated in both languages", () => {
   }
   assert.equal(t("en", "sync.title"), "Sync");
   assert.equal(t("zh", "sync.title"), "同步");
-  assert.equal(t("en", "wizard.previewReady", { count: 2 }), "Preview ready: 2 result(s).");
+  assert.equal(t("en", "wizard.previewReady", { results: resultCountLabel(2, "en") }), "Preview ready: 2 results.");
+  assert.equal(t("en", "wizard.previewReady", { results: resultCountLabel(1, "en") }), "Preview ready: 1 result.");
   assert.equal(t("zh", "table.deleteArming"), "准备中…");
   assert.equal(t("en", "table.confirmDelete"), "Confirm delete");
   assert.equal(t("zh", "table.confirmDelete"), "确认删除");
@@ -327,9 +343,12 @@ test("tier A accessibility copy exists in both languages", () => {
   }
   assert.equal(t("en", "settings.retry"), "Retry");
   assert.equal(t("zh", "settings.retry"), "重试");
-  assert.equal(t("en", "doctor.rescanComplete", { count: 3 }), "Rescan complete: 3 finding(s).");
-  assert.equal(t("zh", "doctor.rescanComplete", { count: 3 }), "重新扫描完成：3 个问题。");
-  assert.equal(t("en", "shellSetup.wizardPreviewReady", { count: 2 }), "Preview ready for 2 shell(s).");
+  assert.equal(t("en", "doctor.rescanComplete", { count: findingCountLabel(3, "en") }), "Rescan complete: 3 findings.");
+  assert.equal(t("en", "doctor.rescanComplete", { count: findingCountLabel(1, "en") }), "Rescan complete: 1 finding.");
+  assert.equal(t("zh", "doctor.rescanComplete", { count: findingCountLabel(3, "zh") }), "重新扫描完成：3 个问题。");
+  assert.equal(t("en", "shellSetup.wizardPreviewReady", { shells: shellCountLabel(2, "en") }), "Preview ready for 2 shells.");
+  assert.equal(t("en", "shellSetup.wizardPreviewReady", { shells: shellCountLabel(1, "en") }), "Preview ready for 1 shell.");
+  assert.equal(t("zh", "shellSetup.wizardPreviewReady", { shells: shellCountLabel(2, "zh") }), "已为 2 个 Shell 生成预览。");
   assert.equal(t("zh", "shellSetup.shellResultReady", { shell: "Bash" }), "Bash 的设置结果已就绪。");
 });
 
@@ -524,3 +543,69 @@ test("review final: retry and alias load copy exists in both languages", () => {
   assert.equal(t("zh", "aliases.loadError", { error: "boom" }), "无法加载别名：boom");
 });
 
+
+
+test("C-04: English copy never uses mechanical shell(s)/finding(s)/result(s) plurals", () => {
+  for (const key of translationKeys()) {
+    assert.doesNotMatch(t("en", key), /\(s\)/, `en:${key} still uses a mechanical plural`);
+  }
+  assert.equal(shellCountLabel(0, "en"), "0 shells");
+  assert.equal(shellCountLabel(1, "en"), "1 shell");
+  assert.equal(shellCountLabel(2, "en"), "2 shells");
+  assert.equal(shellCountLabel(0, "zh"), "0 个 Shell");
+  assert.equal(findingCountLabel(1, "en"), "1 finding");
+  assert.equal(findingCountLabel(4, "en"), "4 findings");
+  assert.equal(resultCountLabel(1, "en"), "1 result");
+  assert.equal(resultCountLabel(2, "en"), "2 results");
+  assert.equal(t("en", "autoSync.success", { shells: shellCountLabel(1, "en"), revision: 3 }), "Saved and synced 1 shell at revision 3.");
+  assert.equal(t("en", "autoSync.success", { shells: shellCountLabel(2, "en"), revision: 5 }), "Saved and synced 2 shells at revision 5.");
+});
+
+test("C-11: Chinese reload terminology is unified on 重新加载", () => {
+  for (const key of translationKeys()) {
+    assert.equal(t("zh", key).includes("重载"), false, `zh:${key} still uses 重载`);
+  }
+  for (const key of [
+    "settings.reload",
+    "generated.reloadTitle",
+    "generated.reloadTitlePosix",
+    "generated.reloadTitlePowerShell",
+    "generated.showReload",
+    "generated.reloadExplanation",
+    "generated.reloadHover",
+    "autoSync.reloadTitle",
+    "doctor.reloadAfterSync",
+    "doctor.reloadAfterInstall",
+    "shellSetup.resultReload",
+  ] as const) {
+    assert.match(t("zh", key), /重新加载/, key);
+  }
+  assert.equal(t("zh", "settings.reload"), "重新加载已保存的值");
+});
+
+test("C-10: the search placeholder names the searchable fields instead of repeating the label", () => {
+  assert.equal(t("en", "aliases.search"), "Search aliases");
+  assert.equal(t("en", "aliases.searchPlaceholder"), "Name, target, description, or tag");
+  assert.equal(t("zh", "aliases.search"), "搜索别名");
+  assert.equal(t("zh", "aliases.searchPlaceholder"), "名称、目标、描述或标签");
+});
+
+test("m-06: settings copy states that language applies immediately", () => {
+  assert.match(t("en", "settings.hint"), /Language applies immediately/);
+  assert.match(t("en", "settings.hint"), /Other changes are applied only when you save/);
+  assert.match(t("zh", "settings.hint"), /语言会立即生效/);
+  assert.equal(t("en", "settings.languageHint"), "Applies immediately.");
+  assert.equal(t("zh", "settings.languageHint"), "立即生效。");
+});
+
+
+test("C-06: the fixed-arguments placeholder hint includes a concrete example", () => {
+  for (const language of ["en", "zh"] as const) {
+    const hint = t(language, "wizard.fixedArgsHint");
+    assert.match(hint, /\{\{args\}\}/);
+    assert.match(hint, /\{\{\{\{args\}\}\}\}/);
+    assert.match(hint, /echo/, `${language} hint should show a concrete example`);
+  }
+  assert.match(t("en", "wizard.fixedArgsHint"), /for example/);
+  assert.match(t("zh", "wizard.fixedArgsHint"), /例如/);
+});

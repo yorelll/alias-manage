@@ -27,6 +27,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<UninstallPreview | null>(null);
+  const [purgeAcknowledged, setPurgeAcknowledged] = useState(false);
   const requestToken = useRef(0);
   const reviewHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const doneHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -68,6 +69,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     setError(null);
     setBusy(false);
     setImpact(null);
+    setPurgeAcknowledged(false);
   };
 
   const selectMode = (value: boolean) => {
@@ -99,6 +101,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const confirm = async () => {
     // Two-step guard: the destructive command is unreachable until review completed.
     if (stage !== "reviewed" || busy || !impact || !impact.canApply) return;
+    if (purge && !purgeAcknowledged) return;
     actionFocusRef.current = {
       target: resolveBusyTrigger(confirmButtonRef.current),
       fallback: () => errorRef.current ?? confirmButtonRef.current,
@@ -125,7 +128,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
       <h2 id="uninstall-title" tabIndex={-1}>{t("uninstall.title")}</h2>
       <p className="hint">{t("uninstall.hint")}</p>
 
-      <fieldset className="field-group">
+      <fieldset className="field-group uninstall-mode">
         <legend>{t("uninstall.mode")}</legend>
         <label className="check-row">
           <input type="radio" name="uninstall-mode" checked={!purge} onChange={() => selectMode(false)} />
@@ -235,9 +238,23 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
           {impact && !impact.canApply ? (
             <p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>
           ) : (
-            <p className="hint">
-              {t(purge ? "uninstall.confirmPurgeHint" : "uninstall.confirmUninstallHint")}
-            </p>
+            <>
+              <p className="hint">
+                {t(purge ? "uninstall.confirmPurgeHint" : "uninstall.confirmUninstallHint")}
+              </p>
+              {purge && (
+                <label className="check-row purge-confirm-check">
+                  <input
+                    type="checkbox"
+                    name="uninstall-purge-acknowledge"
+                    checked={purgeAcknowledged}
+                    onChange={(event) => setPurgeAcknowledged(event.target.checked)}
+                    disabled={busy}
+                  />
+                  <span>{t("uninstall.purgeConfirmCheck")}</span>
+                </label>
+              )}
+            </>
           )}
         </div>
       )}
@@ -268,9 +285,9 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
           <button
             ref={confirmButtonRef}
             type="button"
-            className="btn-danger"
+            className="btn-danger btn-danger-solid"
             onClick={confirm}
-            disabled={busy || !impact || !impact.canApply}
+            disabled={busy || !impact || !impact.canApply || (purge && !purgeAcknowledged)}
           >
             {busy ? t("uninstall.working") : t(purge ? "uninstall.confirmPurge" : "uninstall.confirmUninstall")}
           </button>

@@ -13,6 +13,7 @@ import {
   reloadHover,
   resolveBusyTrigger,
   shellLabel,
+  showsSyncReloadCommand,
   syncAliasesArgs,
   syncErrorMessage,
   syncFailureMessage,
@@ -35,6 +36,9 @@ export function GeneratedFilePanel() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState<RunKind | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<LocalizedMessage | null>(null);
+  const [exportError, setExportError] = useState<LocalizedMessage | null>(null);
   const [syncRun, setSyncRun] = useState<SyncRun | null>(null);
   const [syncMessage, setSyncMessage] = useState<LocalizedMessage | null>(null);
   const [syncError, setSyncError] = useState<LocalizedMessage | null>(null);
@@ -44,10 +48,12 @@ export function GeneratedFilePanel() {
   const previewSlot = useRef<0 | 1>(0);
   const reloadSlot = useRef<0 | 1>(0);
   const focusRef = useRef<BusyFocusRequest | null>(null);
+  const exportFocusRef = useRef<BusyFocusRequest | null>(null);
 
   // Every action button is disabled while a request runs; once it settles,
   // return focus to that button unless the user moved on.
   useBusyFocus(busy !== null, focusRef);
+  useBusyFocus(exporting, exportFocusRef);
 
   // Hidden announcements are not replayed after a language switch; notices
   // and errors are LocalizedMessage state and re-render in the new language.
@@ -146,6 +152,32 @@ export function GeneratedFilePanel() {
     }
   };
 
+  // Export opens the native save dialog in Rust (same JSON/TOML format as the
+  // CLI). Sensitive environment variables are omitted by the core exporter.
+  const exportAliases = async (trigger?: Element | null) => {
+    if (exporting) return;
+    exportFocusRef.current = { target: resolveBusyTrigger(trigger) };
+    setExporting(true);
+    setExportNotice(null);
+    setExportError(null);
+    try {
+      const raw = await tauriInvoke("export_aliases");
+      const source = raw && typeof raw === "object" ? raw as { path?: unknown; count?: unknown } : null;
+      if (source && typeof source.path === "string") {
+        const path = source.path;
+        const count = typeof source.count === "number" && Number.isFinite(source.count) ? source.count : 0;
+        setExportNotice(localized((_lang, translate) => translate(
+          count === 1 ? "generated.exportedOne" : "generated.exportedMany",
+          { count, path },
+        )));
+      }
+    } catch (reason) {
+      setExportError(localized((_lang, translate) => translate("generated.exportFailed", { error: String(reason) })));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const copy = async (text: string, label: () => string, key: string) => {
     setError(null);
     setCopyError(null);
@@ -231,7 +263,7 @@ export function GeneratedFilePanel() {
                 </div>
                 {result.error_code && (
                   <p className="form-error" role="alert">
-                    {syncFailureMessage(result.error_code, language)}
+                    {syncFailureMessage(result.error_code, language, result.error)}
                   </p>
                 )}
                 {result.error && (
@@ -240,10 +272,10 @@ export function GeneratedFilePanel() {
                     <pre className="code-block">{result.error}</pre>
                   </details>
                 )}
-                {result.generated_path && (
+                {result.status !== "failed" && result.generated_path && (
                   <p className="hint">{t("generated.generatedPath", { path: result.generated_path })}</p>
                 )}
-                {result.reload_command && (
+                {showsSyncReloadCommand(result) && (
                   <>
                     <p className="reload-command-label">{reloadCommandLabel(result.shell, language)}</p>
                     <pre className="code-block" title={reloadHover(language)}>{result.reload_command}</pre>
@@ -282,15 +314,35 @@ export function GeneratedFilePanel() {
             <span className="copy-feedback">
               <button
                 type="button"
-                onClick={() => void copy(preview, () => latest.t("generated.previewTitle"), "preview")}
+                onClick={() => void copy(preview, () => latest.t("generated.maskedPreviewLabel"), "preview")}
                 aria-label={t("generated.copyPreviewAria")}
               >{t("common.copy")}</button>
               {copyFeedback("preview")}
             </span>
           </div>
+          <p className="hint preview-masked-note" data-testid="generated-preview-masked">
+            {t("generated.previewMasked")}
+          </p>
           <pre className="code-block">{preview}</pre>
         </div>
       )}
+
+      <div className="export-block">
+        <h3>{t("generated.exportTitle")}</h3>
+        <p className="hint">{t("generated.exportHint")}</p>
+        <div className="form-actions">
+          <button
+            type="button"
+            onClick={(event) => void exportAliases(event.currentTarget)}
+            disabled={busy !== null || exporting}
+            aria-busy={exporting || undefined}
+          >
+            {exporting ? t("generated.exporting") : t("generated.export")}
+          </button>
+        </div>
+        {exportNotice && <p className="hint" role="status" data-testid="export-notice">{exportNotice.render(language, t)}</p>}
+        {exportError && <p className="form-error" role="alert">{exportError.render(language, t)}</p>}
+      </div>
 
       {reload && (
         <div className="preview-snippet">

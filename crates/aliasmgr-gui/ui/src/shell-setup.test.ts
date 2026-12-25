@@ -543,8 +543,8 @@ test("auto-sync notices surface success, partial failure and orchestration error
       revision: 8,
       failed: true,
       results: [
-        { shell: "bash", status: "ok", reload_command: "source /bash.sh" },
-        { shell: "zsh", status: "failed", error_code: "sync_permission", reload_command: "source /zsh.sh" },
+        { shell: "bash", status: "ok", reload_command: "source /bash.sh", loader_installed: true },
+        { shell: "zsh", status: "failed", error_code: "sync_permission", reload_command: "source /zsh.sh", loader_installed: true },
       ],
     },
   }), "en");
@@ -552,6 +552,8 @@ test("auto-sync notices surface success, partial failure and orchestration error
   assert.match(partial.text, /Zsh/);
   assert.match(partial.text, /permission/i);
   assert.doesNotMatch(partial.text, /^Saved and synced/);
+  assert.equal(partial.reloadCommands.length, 1, "only the successful, loader-installed shell gets a reload command");
+  assert.match(partial.reloadCommands[0], /Bash/);
 
   const error = autoSyncNotice(normalizeAutoSync({
     attempted: true,
@@ -577,9 +579,38 @@ test("auto-sync notices surface success, partial failure and orchestration error
   assert.equal(noLoader.tone, "warning");
   assert.match(noLoader.text, /will not load/);
   assert.match(noLoader.text, /profile path could not be found/);
+  assert.deepEqual(noLoader.reloadCommands, [], "a shell without a loader gets no reload command");
+
+  // A shell with no loadable profile (e.g. PowerShell 5.1 on Linux) must not
+  // produce a dot-source command that could never work.
+  const unsupported = autoSyncNotice(normalizeAutoSync({
+    attempted: true,
+    run: {
+      revision: 12,
+      failed: false,
+      results: [
+        { shell: "powershell5", status: "ok", reload_command: ". '/tmp/generated/powershell5.ps1'", loader_installed: false, loader_error_code: "loader_unsupported" },
+      ],
+    },
+  }), "en");
+  assert.deepEqual(unsupported.reloadCommands, []);
 
   // Partial failures append the loader warning instead of hiding it.
-  assert.match(partial.text, /will not load|loader/i);
+  const partialWithLoader = autoSyncNotice(normalizeAutoSync({
+    attempted: true,
+    run: {
+      revision: 9,
+      failed: true,
+      results: [
+        { shell: "bash", status: "ok", reload_command: "source /bash.sh", loader_installed: false, loader_error_code: "loader_missing" },
+        { shell: "zsh", status: "failed", error_code: "sync_permission", reload_command: "source /zsh.sh" },
+      ],
+    },
+  }), "en");
+  assert.equal(partialWithLoader.tone, "warning");
+  assert.match(partialWithLoader.text, /will not load/);
+  assert.match(partialWithLoader.text, /profile path could not be found/);
+  assert.doesNotMatch(partial.text, /will not load/, "a loader-installed success produces no loader warning");
 });
 
 test("save and delete results keep the draft when preflight blocks", () => {
@@ -1012,7 +1043,7 @@ test("C7: shell loader actions keep their disabled reason visible and described"
     assert.ok(panel.includes(fragment), `shell settings panel is missing ${fragment}`);
   }
   const described = panel.match(/aria-describedby=\{loaderReason \? loaderReasonId : undefined\}/g) || [];
-  assert.equal(described.length, 2, "both loader actions reference the visible reason");
+  assert.equal(described.length, 3, "Update setup and both loader actions reference the visible reason");
   assert.ok(panel.indexOf("id={loaderReasonId}") < panel.indexOf("aria-describedby={loaderReason ? loaderReasonId"),
     "the reason element precedes the buttons that describe it");
   assert.equal(panel.includes('{status.wsl && <p className="hint warning">'), false,
@@ -1142,4 +1173,106 @@ test("B2: startup banner and setup wizard actions name their shell context", asy
   ]) {
     assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
   }
+});
+
+
+test("C-09: auto-sync notices use operation-specific wording for save/delete/toggle/import", () => {
+  const okRun = normalizeAutoSync({
+    attempted: true,
+    run: {
+      revision: 4,
+      failed: false,
+      results: [{ shell: "bash", status: "ok", reload_command: "source /bash.sh", loader_installed: true }],
+    },
+  });
+  const partialRun = normalizeAutoSync({
+    attempted: true,
+    run: {
+      revision: 4,
+      failed: true,
+      results: [
+        { shell: "bash", status: "ok", reload_command: "source /bash.sh", loader_installed: true },
+        { shell: "zsh", status: "failed", error_code: "sync_io", reload_command: "source /zsh.sh", loader_installed: true },
+      ],
+    },
+  });
+  const errorRun = normalizeAutoSync({ attempted: true, error: "database is locked", error_code: "sync_locked" });
+
+  assert.equal(autoSyncNotice(okRun, "en").text, "Saved and synced 1 shell at revision 4.");
+  assert.equal(autoSyncNotice(okRun, "en", "delete").text, "Deleted and synced 1 shell at revision 4.");
+  assert.equal(autoSyncNotice(okRun, "en", "toggle").text, "Updated and synced 1 shell at revision 4.");
+  assert.equal(autoSyncNotice(okRun, "en", "import").text, "Imported and synced 1 shell at revision 4.");
+  assert.match(autoSyncNotice(okRun, "zh", "delete").text, /^已删除/);
+  assert.match(autoSyncNotice(okRun, "zh", "toggle").text, /^已更新/);
+  assert.match(autoSyncNotice(okRun, "zh", "import").text, /^已导入/);
+
+  assert.match(autoSyncNotice(partialRun, "en", "delete").text, /^Deleted from the database, but/);
+  assert.match(autoSyncNotice(partialRun, "en", "toggle").text, /^Updated in the database, but/);
+  assert.match(autoSyncNotice(partialRun, "en", "import").text, /^Imported, but/);
+  assert.doesNotMatch(autoSyncNotice(partialRun, "en", "delete").text, /^Saved to the database/);
+
+  assert.match(autoSyncNotice(errorRun, "en", "delete").text, /^Deleted from the database, but sync could not run/);
+  assert.match(autoSyncNotice(errorRun, "en", "import").text, /^Imported, but sync could not run/);
+  assert.match(autoSyncNotice(errorRun, "zh", "delete").text, /^已从数据库删除/);
+});
+
+test("M-04: a missing-target sync failure names the alias target in the notice", () => {
+  const partial = autoSyncNotice(normalizeAutoSync({
+    attempted: true,
+    run: {
+      revision: 5,
+      failed: true,
+      results: [
+        { shell: "bash", status: "failed", error: "target is missing: C:\\Tools\\app.exe", error_code: "sync_target_missing", reload_command: "source /bash.sh", loader_installed: false },
+        { shell: "zsh", status: "failed", error: "target is missing: C:\\Tools\\app.exe", error_code: "sync_target_missing", reload_command: "source /zsh.sh", loader_installed: false },
+      ],
+    },
+  }), "en");
+  assert.equal(partial.tone, "warning");
+  assert.match(partial.text, /Bash: Target is missing: C:\\Tools\\app\.exe/);
+  assert.match(partial.text, /Zsh: Target is missing: C:\\Tools\\app\.exe/);
+  assert.doesNotMatch(partial.text, /syntax check/i, "a missing target must not be reported as a syntax failure");
+  assert.deepEqual(partial.reloadCommands, [], "failed shells never get reload commands");
+  const zh = autoSyncNotice(normalizeAutoSync({
+    attempted: true,
+    run: {
+      revision: 5,
+      failed: true,
+      results: [{ shell: "bash", status: "failed", error: "target is missing: C:\\Tools\\app.exe", error_code: "sync_target_missing" }],
+    },
+  }), "zh");
+  assert.match(zh.text, /目标不存在：C:\\Tools\\app\.exe/);
+});
+
+test("M-12: setup error codes distinguish missing executable/profile and keep wording accurate", () => {
+  assert.equal(setupErrorMessage("setup_executable_missing: /no/such/bash", "en"), "The executable does not exist: /no/such/bash");
+  assert.equal(setupErrorMessage("setup_executable_missing: /no/such/bash", "zh"), "可执行文件不存在：/no/such/bash");
+  assert.equal(setupErrorMessage("setup_profile_missing: /missing/dir/.bashrc", "en"), "The profile directory does not exist or the path is not a file: /missing/dir/.bashrc");
+  assert.equal(setupErrorMessage("setup_profile_missing: /missing/dir/.bashrc", "zh"), "配置文件所在目录不存在，或该路径不是文件：/missing/dir/.bashrc");
+  assert.equal(setupErrorMessage("setup_config: executable path must be absolute: rel", "en"), "The shell paths are invalid. Use absolute paths (a leading ~ is expanded).");
+  assert.equal(setupErrorMessage("setup_not_ready: x", "en"), "The shell executable or profile is not available. Check both paths and try again.");
+  assert.doesNotMatch(setupErrorMessage("setup_not_ready: x", "en"), /Provide both paths/);
+  assert.equal(setupErrorMessage("setup_config: anything", "en"), "The shell paths are invalid. Use absolute paths (a leading ~ is expanded).");
+  assert.equal(setupErrorMessage("setup_unknown: raw detail", "en"), "setup_unknown: raw detail");
+  // Shell settings panel surfaces inline editor errors and disables Update setup without a target.
+  return Promise.all([
+    readFile(new URL("./components/ShellSettingsPanel.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./components/ShellSetupWizard.tsx", import.meta.url), "utf8"),
+  ]).then(([panel, wizard]) => {
+    for (const fragment of [
+      "shell_setup_plan",
+      "shell_setup_apply",
+      "showEditorError",
+      "shellSetup.useDefaults",
+      "clearAllOverrides",
+      "data-testid={`shell-editor-error-${status.shell}`}",
+      "title={override.executable || status.executable || \"\"}",
+      "title={override.profile || status.loader_target || plan?.defaultProfile || \"\"}",
+      "disabled={busy !== null || status.wsl || !status.loader_target}",
+    ]) {
+      assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
+    }
+    assert.ok(wizard.includes("shellCountLabel(next.length, latest.language())"));
+    assert.ok(wizard.includes("shellCountLabel(results.length, latest.language())"));
+  });
 });

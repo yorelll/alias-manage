@@ -101,9 +101,22 @@ import {
   uninstallOutcomeText,
   uninstallRetainedDataFiles,
   uninstallRiskSummary,
+  aliasCountLabel,
+  cwdPlaceholder,
+  importFailureMessage,
+  importReportView,
+  isAbsoluteWorkingDirectory,
+  normalizeShellSetupOutcome,
+  preflightMessage,
+  setupOutcomeLoaderErrorText,
+  shellSetupOutcomeLines,
+  showsSyncReloadCommand,
+  syncMissingTarget,
   validateAliasDraft,
   wizardEnterSubmits,
 } from "./lib.ts";
+import { t as translateText } from "./i18n.ts";
+const t = translateText;
 
 function baseAlias() {
   return {
@@ -830,7 +843,7 @@ test("ImportPanel uses a real file picker and content commands without persisten
   const importer = await source("ImportPanel");
   for (const fragment of [
     'type="file"', 'id="import-file-input"', 'accept=".json,.toml"', "selected.text()", "import_preview_content",
-    "import_confirm_content", "importContentArgs", "importSkipEntries", "onImported",
+    "import_confirm_content", "importContentArgs", "importReportView", "onImported",
     "import.confirm", "import.previewOnly", "common.cancel", "import.imported", "import.skipped", "import.warnings", "import.unsupported",
     'disabled={busy === "confirm"}', 'aria-busy={busy === "confirm"}',
   ]) {
@@ -874,7 +887,8 @@ test("UninstallPanel requires review then confirmation for both modes", async ()
     "uninstall.loaders", "uninstall.loader.line", "uninstall.purgeDeletions", "uninstall.retainedData",
     "uninstall.retainedBackups", "uninstall.retainedConfig", "uninstall.targetsNeverDeleted",
     "uninstall.blockedConfirm", "uninstallIssueText", "uninstallLoaderStateLabel", "uninstallRetainedDataFiles",
-    "impact.canApply", "disabled={busy || !impact || !impact.canApply}",
+    "impact.canApply", "disabled={busy || !impact || !impact.canApply || (purge && !purgeAcknowledged)}",
+    "uninstall.purgeConfirmCheck", "uninstall-purge-acknowledge", "purgeAcknowledged",
   ]) {
     assert.ok(uninstall.includes(fragment), `uninstall panel is missing ${fragment}`);
   }
@@ -889,7 +903,8 @@ test("GeneratedFilePanel offers shell selection, preview, reload command, and co
 
 test("Sync page hosts ImportPanel and GeneratedFilePanel; navigation order is unchanged", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.match(app, /page !== "sync"[^]*<ImportPanel onImported=\{invalidateAliasData\} \/><GeneratedFilePanel \/>/);
+  assert.match(app, /page !== "sync"[^]*<GeneratedFilePanel \/><ImportPanel onImported=\{invalidateAliasData\} \/>/,
+    "Sync is the page's primary panel; Import is secondary below it");
   assert.match(app, /NAV_ITEMS\.map/);
   assert.match(app, /hidden=\{page !== "aliases"\}/);
   assert.match(app, /refreshToken=\{dataVersion\}/);
@@ -1214,7 +1229,8 @@ test("accessibility styles provide focus-visible, horizontal table scroll, and r
   const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
   assert.ok(css.includes(":focus-visible"));
   assert.ok(css.includes("overflow-x: auto"));
-  assert.ok(css.includes("min-width: 640px"));
+  assert.ok(css.includes("min-width: 760px"));
+  assert.ok(css.includes("table-layout: fixed"));
   assert.ok(css.includes("@media (max-width: 980px)"));
   assert.equal(css.includes("min-width: 940px"), false, "the 940px floor must not reintroduce default-window overflow");
   assert.equal(css.includes("@media (max-width: 760px)"), false, "the 760px breakpoint is below the 860px minimum window");
@@ -1814,24 +1830,32 @@ test("A3: table buttons, status and tags stay on one line without widening the t
     "the removed target-type column must not leave dead cell rules behind");
   const actions = ruleBody(css, ".alias-actions {");
   assert.match(actions, /flex-wrap:\s*wrap;/);
-  assert.match(actions, /width:\s*146px;/, "the actions column reserves the confirm width in both states");
+  assert.equal(/width:\s*146px/.test(actions), false,
+    "the actions column no longer forces Delete onto a second line");
   assert.match(ruleBody(css, ".status-text {"), /white-space:\s*nowrap;/);
   assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /white-space:\s*nowrap;/);
   assert.match(css, /\.alias-table button, \.alias-actions button, \.btn-details \{ white-space: nowrap; \}/);
-  assert.match(css, /\.alias-actions button \{ min-width: 56px; padding: var\(--space-1\) var\(--space-1-5\); min-height: 28px; font-size: var\(--font-md\); \}/,
-    "action buttons never fit three or two-in-one-row differently between locales",
+  assert.match(css, /\.alias-actions button \{ min-width: 0; padding: var\(--space-1\) var\(--space-1-5\); min-height: 28px; font-size: var\(--font-sm\); \}/,
+    "compact action buttons keep Disable, Edit and Delete on one line",
   );
   assert.match(css, /--font-md:\s*14px;/);
   assert.match(css, /--space-1:\s*4px;/);
   assert.match(css, /--space-1-5:\s*6px;/);
-  assert.match(css, /\.alias-table \.cell-name, \.alias-table \.cell-target, \.alias-table \.cell-description \{ overflow-wrap: anywhere; \}/,
-    "long-text cells must beat the table-wide overflow-wrap: normal rule");
+  assert.match(ruleBody(css, ".alias-table {"), /table-layout:\s*fixed;/,
+    "fixed layout gives every column a stable width in every language");
+  assert.ok(css.includes(".alias-table { min-width: 760px; }"), "the table keeps a readable floor at the minimum window");
+  assert.match(css, /\.alias-table \.col-description \{ width: auto; \}/);
+  assert.match(css, /\.alias-table \.cell-name, \.alias-table \.cell-target \{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/,
+    "long names and targets truncate with a tooltip instead of wrapping letter by letter");
+  assert.match(css, /\.alias-table \.cell-description \{ overflow-wrap: anywhere; \}/);
+  assert.match(css, /\.cell-clamp \{[\s\S]*?-webkit-line-clamp: 3;/,
+    "long descriptions are clamped to three lines");
   assert.equal(css.includes(".cell-target, .cell-description { overflow-wrap: anywhere; }"), false,
     "the lower-specificity long-text rule would be overridden by .alias-table td");
   assert.equal(css.includes(".alias-table td { overflow-wrap: anywhere; }"), false,
     "anywhere wrapping must be limited to long-text cells");
   const table = await source("AliasTable");
-  for (const fragment of ['className="tag-chip-list"', 'className="tag-chip"']) {
+  for (const fragment of ['className="tag-chip-list"', 'className="tag-chip"', 'className="cell-clamp"', "<colgroup>", "col-description", "title={alias.name}", "title={alias.executable}", "title={alias.description}"]) {
     assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
   }
   for (const removed of ["cell-target-type", "cell-shells"]) {
@@ -2235,7 +2259,7 @@ test("B3: wizard focuses a scrollable summary and links inline field errors", as
     'id="alias-target-type-error"',
     'aria-describedby={fieldErrors.shells ? "alias-shells-error" : undefined}',
     'id="alias-shells-error"',
-    'aria-invalid={fieldErrors.restriction ? true : undefined}',
+    'aria-invalid={fieldErrors.restriction || restrictionPathInvalid ? true : undefined}',
     'id="alias-restriction-error"',
     'role="alert"',
     "wizard.unableToSave",
@@ -2374,7 +2398,7 @@ test("B7: in-progress copy stays on the primary action", async () => {
   const wizard = await source("AliasWizard");
   assert.equal(wizard.includes('{saving ? t("common.saving") : t("common.cancel")}'), false,
     "Cancel must keep its label while saving");
-  assert.match(wizard, /onClick=\{onCancel\} disabled=\{saving\}>\s*\{t\("common\.cancel"\)\}\s*<\/button>/);
+  assert.match(wizard, /onClick=\{requestCancel\} disabled=\{saving\}>\s*\{t\("common\.cancel"\)\}\s*<\/button>/);
   assert.ok(wizard.includes('{saving ? t("common.saving") : t("common.save")}'));
   assert.ok(wizard.includes("onClick={save} disabled={saving} aria-busy={saving}"));
 
@@ -2690,21 +2714,23 @@ test("Tauri runtime detection and picked import response normalize defensively",
 test("native import picker errors map internal codes to localized copy without leaking paths", () => {
   assert.equal(
     pickedImportErrorMessage("import_invalid_file:notes.txt", "en"),
-    "Choose a .json or .toml file.",
+    "Choose a .json or .toml file. Selected: notes.txt",
   );
   assert.equal(
     pickedImportErrorMessage(String.raw`import_invalid_file:C:\secret\notes.txt`, "zh"),
-    "请选择 .json 或 .toml 文件。",
+    "请选择 .json 或 .toml 文件。所选文件：notes.txt",
+    "only the basename is echoed, never the directory",
   );
-  for (const [reason, language, pattern] of ([
-    ["import_too_large:big.json", "en", /16 MiB/],
-    ["import_too_large:big.json", "zh", /16 MiB/],
-    ["import_unreadable:bad.json: file is not valid UTF-8", "en", /UTF-8/],
-    ["import_unreadable:bad.json: permission denied", "zh", /UTF-8/],
-  ] as Array<[string, "en" | "zh", RegExp]>)) {
+  for (const [reason, language, pattern, name] of ([
+    ["import_too_large:big.json", "en", /16 MiB/, "big.json"],
+    ["import_too_large:big.json", "zh", /16 MiB/, "big.json"],
+    ["import_unreadable:bad.json: file is not valid UTF-8", "en", /UTF-8/, "bad.json"],
+    ["import_unreadable:bad.json: permission denied", "zh", /UTF-8/, "bad.json"],
+  ] as Array<[string, "en" | "zh", RegExp, string]>)) {
     const message = pickedImportErrorMessage(reason, language);
     assert.doesNotMatch(message, /^import_/, `${reason} must not show the internal code`);
-    assert.doesNotMatch(message, /notes\.txt|bad\.json|big\.json/, "file names/paths are not echoed");
+    assert.ok(message.includes(name), "the failed file name is preserved so the user can identify it");
+    assert.doesNotMatch(message, /secret|C:\\/i, "full paths are never echoed");
     assert.match(message, pattern);
     assert.notEqual(message, reason);
   }
@@ -3140,7 +3166,7 @@ test("R5: settings load failure is announced and offers a focused retry", async 
 
 test("R6: alias names are row headers without changing the visual cell style", async () => {
   const table = await source("AliasTable");
-  assert.ok(table.includes('<th scope="row" className="cell-name">{alias.name}</th>'));
+  assert.ok(table.includes('<th scope="row" className="cell-name" title={alias.name}>{alias.name}</th>'));
   assert.equal(table.includes('<td className="cell-name">{alias.name}</td>'), false,
     "the alias name cell must be a row header");
   assert.equal((table.match(/scope="col"/g) || []).length, 7, "column headers keep their scope");
@@ -3265,8 +3291,8 @@ test("R9: async previews, results and rescans announce completion", async () => 
     'data-testid="shell-setup-preview-status-alt"',
     'data-testid="shell-setup-result-status"',
     'data-testid="shell-setup-result-status-alt"',
-    'latest.t("shellSetup.wizardPreviewReady", { count: next.length })',
-    'latest.t("shellSetup.wizardResultReady", { count: results.length })',
+    'latest.t("shellSetup.wizardPreviewReady", { shells: shellCountLabel(next.length, latest.language()) })',
+    'latest.t("shellSetup.wizardResultReady", { shells: shellCountLabel(results.length, latest.language()) })',
     '{plans.length > 0 && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}',
     '{plans.length > 0 && previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}',
     '{outcomes.length > 0 && resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}',
@@ -3539,7 +3565,7 @@ test("B1: Import, Doctor and Uninstall busy actions keep a sensible focus landin
     "ref={summaryRef} role=\"status\" className=\"import-summary\" tabIndex={-1}",
     "ref={confirmButtonRef}",
     "disabled={busy === \"confirm\"}",
-    "disabled={!report || confirmed || busy !== null}",
+    "disabled={!report || confirmed || busy !== null || !counts || counts.imported === 0}",
   ]) {
     assert.ok(importer.includes(fragment), `ImportPanel is missing ${fragment}`);
   }
@@ -3590,7 +3616,7 @@ test("B1: Import, Doctor and Uninstall busy actions keep a sensible focus landin
     "fallback: () => errorRef.current ?? confirmButtonRef.current,",
     "ref={errorRef} className=\"form-error\" role=\"alert\" tabIndex={-1}",
     "ref={confirmButtonRef}",
-    "disabled={busy || !impact || !impact.canApply}",
+    "disabled={busy || !impact || !impact.canApply || (purge && !purgeAcknowledged)}",
   ]) {
     assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
   }
@@ -3689,11 +3715,11 @@ test("C1: localized errors and notices re-render on language switch instead of b
     "setLoadSucceeded(true);",
     "setLoadSucceeded(false);",
     't("aliases.loadError", { error: String(reason) })',
-    "const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language) : null;",
+    "const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language, syncOperation) : null;",
     "{error.render(language, t)}",
     "error || !loadSucceeded ? null : filtered ? (",
     "showRowError(localized((lang) => preflightMessage(result.preflight, lang)))",
-    "showAutoSync(result.autoSync);",
+    'showAutoSync(result.autoSync, "save");',
   ]) {
     assert.ok(aliases.includes(fragment), `AliasesPage is missing ${fragment}`);
   }
@@ -3713,8 +3739,9 @@ test("C1: localized errors and notices re-render on language switch instead of b
     "const [loaderError, setLoaderError] = useState<LocalizedMessage | null>(null);",
     'setNotice(localized((_lang, t) => t("shellSetup.status.disabled")))',
     'setError(localized((_lang, t) => t("shellSetup.rescanFailed", { error: String(reason) })))',
-    'setError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })))',
+    'showEditorError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })))',
     'setNotice(localized((lang, t) => t("shellSetup.resultConfigSaved", { shell: shellLabel(shell, lang) })))',
+    "shell-editor-error-${status.shell}",
     'setLoaderError(localized((lang, t) => t("shellSetup.loaderAction.applyFailed", {',
     "{notice.render(language, t)}",
     "{error.render(language, t)}",
@@ -3777,7 +3804,9 @@ test("C1: localized errors and notices re-render on language switch instead of b
     "{syncError.render(language, t)}",
     "{error.render(language, t)}",
     "const copy = async (text: string, label: () => string, key: string)",
-    '() => latest.t("generated.previewTitle")',
+    '() => latest.t("generated.maskedPreviewLabel")',
+    'data-testid="generated-preview-masked"',
+    'aria-label={t("generated.copyPreviewAria")}', 
     '() => reloadCommandLabel(result.shell, latest.language())',
     '() => reloadCommandLabel(shell, latest.language())',
     'setCopyError(localized((_lang, translate) => translate("generated.copyFailed", { label: label(), error: String(reason) })))',
@@ -4024,7 +4053,7 @@ test("C6: identifier and form fields opt out of spellcheck/autofill and carry na
     'name="alias-search"',
     'type="search"',
     'aria-label={t("aliases.search")}',
-    'placeholder={t("aliases.search")}',
+    'placeholder={t("aliases.searchPlaceholder")}',
     'autoComplete="off"',
     'autoCapitalize="off"',
     "spellCheck={false}",
@@ -4085,9 +4114,12 @@ test("C8: the restriction editor group is named and its fields carry hint/error 
     '<p className="hint" id="alias-restriction-hint">{t("wizard.restrictionHint")}</p>',
     'name="alias-restriction-mode"',
     'name="alias-restriction-path"',
-    'aria-invalid={fieldErrors.restriction ? true : undefined}',
-    'aria-describedby={fieldErrors.restriction ? "alias-restriction-hint alias-restriction-error" : "alias-restriction-hint"}',
+    'aria-invalid={fieldErrors.restriction || restrictionPathInvalid ? true : undefined}',
+    '"alias-restriction-hint"',
+    'fieldErrors.restriction ? "alias-restriction-error" : null',
+    'restrictionPathInvalid ? "alias-restriction-input-error" : null',
     'id="alias-restriction-error"',
+    'id="alias-restriction-input-error"',
   ]) {
     assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
   }
@@ -4209,8 +4241,12 @@ test("review final: alias load errors stay visible across language switches and 
     't("aliases.loadError", { error: String(reason) })',
     "{error.render(language, t)}",
     "error || !loadSucceeded ? null : filtered ? (",
-    "const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language) : null;",
-    "showAutoSync(result.autoSync);",
+    "const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language, syncOperation) : null;",
+    'showAutoSync(result.autoSync, "save");',
+    "aliases-load-error-state",
+    "aliases.retryLoad",
+    'tauriInvoke("open_config_dir")',
+    "onOpenDoctor",
   ]) {
     assert.ok(aliases.includes(fragment), `AliasesPage is missing ${fragment}`);
   }
@@ -4341,7 +4377,7 @@ test("review final 3: AliasWizard preview errors survive language switches via L
   const wizard = await source("AliasWizard");
   for (const fragment of [
     "const [previewError, setPreviewError] = useState<LocalizedMessage | null>(null);",
-    'setPreviewError(localized((lang) => validateAliasDraft(finalized, lang).join(" ")))',
+    'setPreviewError(localized((lang) => validateAliasDraft(finalized, lang, { allowRelativePaths, platform }).join(" ")))',
     "setPreviewError(localized(() => String(reason)))",
     '{previewError && <p className="form-error" role="alert">{t("wizard.previewFailed", { error: previewError.render(language, t) })}</p>}',
   ]) {
@@ -4352,6 +4388,635 @@ test("review final 3: AliasWizard preview errors survive language switches via L
   const wizardLang = wizard.slice(wizardLangStart, wizardLangEnd);
   assert.equal(wizardLang.includes("setPreviewError(null);"), false,
     "preview errors must be retained and retranslated on a language switch");
-  assert.ok(wizardLang.includes("setFieldErrors(next);") && wizardLang.includes("setError(issues.map"),
+  assert.ok(wizardLang.includes("setFieldErrors(next);") && wizardLang.includes('setError(t("wizard.validationSummary"))'),
     "field validation errors are recomputed in the new language");
+});
+
+
+// ── acceptance-defect regressions (Ubuntu UX review) ──────────────
+
+test("M-14: relative working directories follow allow_relative_paths in validation", () => {
+  const relative = { ...baseAlias(), working_directory: "relative/dir" };
+  const issues = aliasDraftIssues(relative, "en", { platform: "posix" });
+  assert.deepEqual(issues, [{
+    field: "working_directory",
+    message: "Working directory must be an absolute path (for example /home/user/project). Enable “Allow relative paths” in Settings to allow a relative path.",
+  }]);
+  assert.deepEqual(aliasDraftIssues(relative, "en", { platform: "posix", allowRelativePaths: true }), [],
+    "allow_relative_paths=true permits a relative working directory");
+  assert.equal(validateAliasDraft(relative, "zh", { platform: "posix" })[0], "工作目录必须是绝对路径（例如 /home/user/project）。如需使用相对路径，请在设置中启用“允许相对路径”。");
+  for (const absolute of ["/tmp/work", "~/work", "~"]) {
+    assert.deepEqual(aliasDraftIssues({ ...baseAlias(), working_directory: absolute }, "en", { platform: "posix" }), [], absolute);
+  }
+  // Platform-aware: a Windows drive path is not absolute on POSIX and vice versa.
+  assert.equal(aliasDraftIssues({ ...baseAlias(), working_directory: "C:\\work" }, "en", { platform: "posix" }).length, 1);
+  assert.equal(aliasDraftIssues({ ...baseAlias(), working_directory: "C:\\work" }, "en", { platform: "windows" }).length, 0);
+  assert.equal(aliasDraftIssues({ ...baseAlias(), working_directory: "/tmp/work" }, "en", { platform: "windows" }).length, 1);
+  for (const empty of [null, "", "   "]) {
+    assert.deepEqual(aliasDraftIssues({ ...baseAlias(), working_directory: empty }, "en", { platform: "posix" }), []);
+  }
+  assert.equal(isAbsoluteWorkingDirectory("~/project", "posix"), true);
+  assert.equal(isAbsoluteWorkingDirectory("relative", "posix"), false);
+
+  // The wizard wires the platform placeholder, the per-field error and the policy.
+  return source("AliasWizard").then((wizard) => {
+    for (const fragment of [
+      "allowRelativePaths = false",
+      "cwdPlaceholder(language, platform)",
+      'id="alias-working-directory"',
+      "aria-invalid={fieldErrors.working_directory ? true : undefined}",
+      'id="alias-working-directory-error"',
+      'id="alias-working-directory-hint"',
+      "wizard.workingDirectoryHint",
+      "wizard.workingDirectoryRelativeAllowed",
+      "aliasDraftIssues(finalized, language, { allowRelativePaths, platform })",
+    ]) {
+      assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+    }
+    assert.equal(wizard.includes('placeholder={t("wizard.cwdPlaceholder")}'), false,
+      "the Linux placeholder must not be the Windows-only example");
+  });
+});
+
+test("C-03: working-directory placeholder follows the host platform in both languages", () => {
+  assert.equal(cwdPlaceholder("en", "posix"), "e.g. /home/user/project");
+  assert.equal(cwdPlaceholder("zh", "posix"), "例如 /home/user/project");
+  assert.equal(cwdPlaceholder("en", "windows"), "e.g. C:\\projects\\example");
+  assert.equal(cwdPlaceholder("zh", "windows"), "例如 C:\\projects\\example");
+  assert.doesNotMatch(cwdPlaceholder("en", "posix"), /^C:/);
+  assert.match(cwdPlaceholder("zh", "posix"), /[一-鿿]/);
+});
+
+test("C-05: Add directory rejects relative restriction paths immediately", async () => {
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    "const [restrictionPathInvalid, setRestrictionPathInvalid] = useState(false);",
+    "if (!isAbsolutePath(path, platform)) {",
+    "setRestrictionPathInvalid(true);",
+    'id="alias-restriction-input-error"',
+    "wizard.restrictionPathAbsolute",
+    "setRestrictionPathInvalid(false)",
+    "restrictionPathInvalid ? true : undefined",
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  // The helper the immediate check relies on is platform-aware.
+  assert.equal(isAbsolutePath("/srv/work", "posix"), true);
+  assert.equal(isAbsolutePath("relative/path", "posix"), false);
+  assert.equal(isAbsolutePath("C:\\work", "windows"), true);
+});
+
+test("M-10: preflight with no enabled shells names the root cause instead of defaulting to Bash", () => {
+  const disabledOnly = {
+    ok: false,
+    problems: [{ shell: "bash", code: "shell_disabled", message: "raw", loaderTarget: null }],
+  };
+  const en = preflightMessage(disabledOnly, "en");
+  assert.match(en, /No shell is enabled in shell integration/);
+  assert.doesNotMatch(en, /Bash is not enabled/, "the draft's default shell must not be blamed");
+  assert.match(preflightMessage(disabledOnly, "zh"), /尚未启用任何 Shell/);
+  const mixed = {
+    ok: false,
+    problems: [
+      { shell: "bash", code: "shell_disabled", message: "raw", loaderTarget: null },
+      { shell: "zsh", code: "loader_missing", message: "raw", loaderTarget: "/home/me/.zshrc" },
+    ],
+  };
+  assert.match(preflightMessage(mixed, "en"), /Bash is not enabled/);
+  assert.match(preflightMessage(mixed, "en"), /Zsh has no installed loader block/);
+
+  return source("AliasWizard").then((wizard) => {
+    for (const fragment of [
+      "const noEnabledShells = shellStatuses.length > 0 && shellStatuses.every((status) => !status.enabled);",
+      'data-testid="wizard-no-enabled-shell"',
+      "wizard.noEnabledShellTitle",
+      "wizard.noEnabledShellBody",
+      "preflight.openSetup",
+    ]) {
+      assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+    }
+  });
+});
+
+test("M-09: the alias wizard guards unsaved drafts like Settings", async () => {
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    "const [pendingDiscard, setPendingDiscard] = useState(false);",
+    "const initialSnapshot = useRef<string>",
+    "const dirty = draftSnapshot(currentDraft()) !== initialSnapshot.current;",
+    "const requestCancel = () => {",
+    "if (dirty) {",
+    "setPendingDiscard(true);",
+    "keepEditingRef.current?.focus();",
+    'data-testid="wizard-discard-confirm"',
+    "wizard.discardConfirm",
+    "wizard.discardConfirmKeep",
+    "wizard.discardConfirmAction",
+    "onClick={requestCancel} disabled={saving}",
+    "else if (dirty) {",
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  // Cancel must not call onCancel directly while a draft may be dirty.
+  const cancelButtonStart = wizard.indexOf("ref={cancelButtonRef}");
+  const cancelButton = wizard.slice(cancelButtonStart, wizard.indexOf("</button>", cancelButtonStart));
+  assert.ok(cancelButton.includes("onClick={requestCancel}"));
+  assert.equal(cancelButton.includes("onClick={onCancel}"), false);
+});
+
+test("C-01: setup outcome loader errors are localized instead of showing raw 'unsafe path'", () => {
+  const coded = normalizeShellSetupOutcome({
+    shell: "bash",
+    loader_error: "unsafe path",
+    loader_error_code: "loader_unsafe",
+  });
+  const en = setupOutcomeLoaderErrorText(coded, "en");
+  assert.match(en ?? "", /unpaired Alias Manager markers/);
+  assert.doesNotMatch(en ?? "", /unsafe path/);
+  const zh = setupOutcomeLoaderErrorText(coded, "zh");
+  assert.match(zh ?? "", /标记不成对/);
+  const lines = shellSetupOutcomeLines(coded, "en").join("\n");
+  assert.doesNotMatch(lines, /unsafe path/);
+  assert.match(lines, /unpaired Alias Manager markers/);
+
+  // Legacy payloads without a structured code still map the known core text.
+  const legacy = normalizeShellSetupOutcome({ shell: "bash", loader_error: "unsafe path" });
+  assert.match(setupOutcomeLoaderErrorText(legacy, "en") ?? "", /unpaired/);
+  const unknown = normalizeShellSetupOutcome({ shell: "bash", loader_error: "disk on fire" });
+  assert.equal(setupOutcomeLoaderErrorText(unknown, "en"), "disk on fire");
+  assert.equal(setupOutcomeLoaderErrorText(normalizeShellSetupOutcome({ shell: "bash" }), "en"), null);
+
+  return Promise.all([source("ShellStartupBanner"), source("ShellSettingsPanel"), source("ShellSetupWizard")]).then(([banner, panel, setup]) => {
+    for (const text of [banner, panel, setup]) {
+      assert.ok(text.includes("setupOutcomeLoaderErrorText"));
+    }
+    assert.equal(banner.includes("<p className=\"form-error\">{outcome.loaderError}</p>"), false,
+      "the raw loader error is never rendered verbatim");
+    assert.ok(banner.includes("outcome.loaderError && !outcome.loaderErrorCode"),
+      "recognized loader codes rely on the already-localized outcome line");
+  });
+});
+
+test("M-04: sync failures carry specific codes and localized messages", () => {
+  assert.equal(syncMissingTarget("target is missing: C:\\Tools\\app.exe"), "C:\\Tools\\app.exe");
+  assert.equal(syncMissingTarget("something else"), "");
+  assert.equal(
+    syncFailureMessage("sync_target_missing", "en", "target is missing: C:\\Tools\\app.exe"),
+    "Target is missing: C:\\Tools\\app.exe",
+  );
+  assert.equal(
+    syncFailureMessage("sync_target_missing", "zh", "target is missing: C:\\Tools\\app.exe"),
+    "目标不存在：C:\\Tools\\app.exe",
+  );
+  assert.equal(syncFailureMessage("sync_target_missing", "en"), "A required target executable is missing. Check the alias target.");
+  assert.match(syncFailureMessage("sync_syntax", "en"), /syntax check/i);
+  assert.match(syncFailureMessage("sync_syntax", "zh"), /语法检查/);
+  assert.match(syncFailureMessage("sync_invalid_alias", "en"), /could not be rendered/);
+  assert.match(syncFailureMessage("sync_unsupported", "en"), /no generated definition support/);
+  assert.notEqual(syncFailureMessage("sync_syntax", "en"), syncFailureMessage("sync_failed", "en"),
+    "syntax failures must not be reported as the generic render error");
+
+  const ok = { shell: "bash", status: "ok", error: null, error_code: null, generated_path: "/cfg/generated/bash.sh", reload_command: "source /cfg/generated/bash.sh", loader_installed: true, loader_error_code: null };
+  const failed = { ...ok, status: "failed", error: "target is missing: /no/such/app", error_code: "sync_target_missing", reload_command: "source /cfg/generated/bash.sh" };
+  const unsupported = { ...ok, shell: "powershell5", loader_installed: false, loader_error_code: "loader_unsupported", reload_command: ". '/cfg/generated/powershell5.ps1'" };
+  assert.equal(showsSyncReloadCommand(ok), true);
+  assert.equal(showsSyncReloadCommand(failed), false, "failed result cards hide reload and Copy (M-11)");
+  assert.equal(showsSyncReloadCommand(unsupported), false, "no reload command for a shell with no loadable profile");
+  assert.equal(showsSyncReloadCommand({ ...ok, reload_command: "" }), false);
+
+  return source("GeneratedFilePanel").then((generated) => {
+    for (const fragment of [
+      "showsSyncReloadCommand(result)",
+      "result.status !== \"failed\" && result.generated_path",
+      "syncFailureMessage(result.error_code, language, result.error)",
+      "generated.previewMasked",
+      'data-testid="generated-preview-masked"',
+      'latest.t("generated.maskedPreviewLabel")',
+      't("generated.copyPreviewAria")',
+    ]) {
+      assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
+    }
+    assert.equal(generated.includes("{result.reload_command && ("), false,
+      "reload commands are gated by showsSyncReloadCommand, not shown for every result");
+  });
+});
+
+test("M-05: generated preview and wizard preview state that sensitive values are masked", async () => {
+  const generated = await source("GeneratedFilePanel");
+  assert.match(t("en", "generated.previewMasked"), /masked|\*\*\*/);
+  assert.match(t("zh", "generated.previewMasked"), /脱敏|\*\*\*/);
+  assert.equal(t("en", "generated.copyPreviewAria"), "Copy masked preview");
+  assert.equal(t("zh", "generated.copyPreviewAria"), "复制脱敏预览");
+  assert.equal(t("en", "generated.maskedPreviewLabel"), "masked preview");
+  assert.ok(generated.includes('aria-label={t("generated.copyPreviewAria")}'));
+  const wizard = await source("AliasWizard");
+  assert.ok(wizard.includes("wizard.previewMaskedHint"));
+});
+
+test("M-07/M-08: import report counts only independent warnings and separates completion copy", async () => {
+  const report = normalizeImportReport({
+    imported: ["ok"],
+    skipped: ["dup", "bad", "win"],
+    warnings: [
+      "name conflict skipped: dup",
+      "invalid alias rejected: bad (invalid alias name)",
+      "target path cannot run on this platform: win (C:\\Tools\\app.exe)",
+      "sensitive environment variable omitted: API_TOKEN",
+      "renamed due to name conflict: old -> new",
+    ],
+    unsupported: ["legacy"],
+    auto_sync: { attempted: false, skipped_reason: "preview" },
+  });
+  const view = importReportView(report, "en");
+  assert.equal(view.entries.length, 3);
+  assert.deepEqual(view.entries.map((entry) => entry.reason), [
+    "name conflict",
+    "invalid alias",
+    "target cannot run on this platform",
+  ]);
+  assert.deepEqual(view.warnings, [
+    "Sensitive environment variable omitted: API_TOKEN",
+    "Renamed due to a name conflict: old → new",
+  ], "skipped/invalid/platform reasons must not be repeated as warnings");
+  assert.deepEqual(view.counts, { imported: 1, skipped: 3, warnings: 2, unsupported: 1 });
+  const zhView = importReportView(report, "zh");
+  assert.equal(zhView.entries[2].reason, "目标无法在此平台运行");
+  assert.match(zhView.warnings[0], /已忽略敏感环境变量/);
+  assert.match(zhView.warnings[1], /重命名/);
+
+  // All-conflict file: Skipped list explains everything, Warnings is empty.
+  const allConflict = normalizeImportReport({
+    imported: [],
+    skipped: ["a", "b"],
+    warnings: ["name conflict skipped: a", "name conflict skipped: b"],
+  });
+  const conflictView = importReportView(allConflict, "en");
+  assert.equal(conflictView.counts.imported, 0);
+  assert.equal(conflictView.counts.warnings, 0, "no duplicated warnings inflate the count");
+  assert.equal(conflictView.entries.length, 2);
+
+  assert.equal(t("en", "import.summary", { status: "", imported: 5, skipped: 1, warnings: 0, unsupported: 0 }), " 5 to import, 1 skipped, 0 warnings, 0 unsupported.");
+  assert.match(t("en", "import.summaryComplete", { status: "", imported: 5, skipped: 1, warnings: 0, unsupported: 0 }), /5 imported, 1 skipped/);
+  assert.match(t("zh", "import.summaryComplete", { status: "", imported: 5, skipped: 1, warnings: 0, unsupported: 0 }), /已导入 5 个/);
+  assert.match(t("en", "import.nothingToImport"), /Nothing to import/);
+
+  return source("ImportPanel").then((importer) => {
+    for (const fragment of [
+      "const reportView = report ? importReportView(report, language) : null;",
+      't(confirmed ? "import.summaryComplete" : "import.summary"',
+      "!confirmed && counts.imported === 0",
+      'data-testid="import-nothing-to-import"',
+      "disabled={!report || confirmed || busy !== null || !counts || counts.imported === 0}",
+      "reportView?.entries ?? []",
+      "reportView?.warnings ?? []",
+      "import.nothingToImport",
+    ]) {
+      assert.ok(importer.includes(fragment), `ImportPanel is missing ${fragment}`);
+    }
+    assert.equal(importer.includes("items={report.warnings}"), false,
+      "raw warnings (including skipped duplicates) are never rendered directly");
+    assert.equal(importer.includes("importReportCounts"), false);
+  });
+});
+
+test("m-05: malformed import files show actionable copy with raw serde text in technical detail", async () => {
+  const raw = "serialization error: invalid type: map, expected a sequence at line 1 column 0";
+  const en = importFailureMessage(raw, "en");
+  assert.equal(en.text, t("en", "import.parseError"));
+  assert.equal(en.detail, raw);
+  assert.doesNotMatch(en.text, /serialization error/);
+  const zh = importFailureMessage(raw, "zh");
+  assert.equal(zh.text, t("zh", "import.parseError"));
+  assert.match(zh.text, /解析/);
+  assert.deepEqual(importFailureMessage("boom", "en"), { text: "boom", detail: null });
+  const importer = await source("ImportPanel");
+  for (const fragment of [
+    "importFailureMessage",
+    "const [errorDetail, setErrorDetail] = useState<string | null>(null);",
+    "import.technicalDetail",
+    "{errorDetail}",
+  ]) {
+    assert.ok(importer.includes(fragment), `ImportPanel is missing ${fragment}`);
+  }
+});
+
+test("C-07: Doctor findings sort errors before warnings and ties by shell", () => {
+  const sorted = normalizeDoctorFindings([
+    { shell: "zsh", severity: "warning", code: "generated_missing", message: "m1" },
+    { shell: "zsh", severity: "error", code: "sync_failed", message: "m2" },
+    { shell: "bash", severity: "warning", code: "stale", message: "m3" },
+    { shell: null, severity: "info", code: "custom", message: "m4" },
+    { shell: "bash", severity: "warning", code: "generated_missing", message: "m5" },
+  ]);
+  assert.deepEqual(sorted.map((finding) => `${finding.severity}:${finding.shell ?? "global"}:${finding.code}`), [
+    "error:zsh:sync_failed",
+    "warning:bash:generated_missing",
+    "warning:bash:stale",
+    "warning:zsh:generated_missing",
+    "info:global:custom",
+  ]);
+  // Input order must no longer matter.
+  const reversed = [...sorted].reverse();
+  assert.deepEqual(normalizeDoctorFindings(reversed).map((finding) => finding.code), sorted.map((finding) => finding.code));
+});
+
+test("m-03/m-04/N-06: Doctor hides duplicate code labels, shows visible rescan feedback, and explains manual boundary once", async () => {
+  const doctor = await source("DoctorPanel");
+  for (const fragment of [
+    "const codeLabel = findingCodeLabel(finding.code, language);",
+    "codeLabel !== text.title",
+    "doctor.findingCode",
+    "finding-code-detail",
+    "const [rescanNotice, setRescanNotice] = useState<LocalizedMessage | null>(null);",
+    'data-testid="doctor-rescan-notice"',
+    "rescanNotice.render(language, t)",
+    "setRescanNotice(localized(",
+    'data-testid="doctor-manual-hint"',
+  ]) {
+    assert.ok(doctor.includes(fragment), `DoctorPanel is missing ${fragment}`);
+  }
+  assert.equal((doctor.match(/t\("doctor\.manualHint"\)/g) ?? []).length, 1,
+    "the manual hint is shown once at page level, not repeated under every finding");
+  assert.equal(doctor.includes("findingCodeLabel(finding.code, language)}</span>"), false,
+    "known finding codes no longer repeat the localized title");
+  const manualIndex = doctor.indexOf('data-testid="doctor-manual-hint"');
+  const listIndex = doctor.indexOf('className="finding-list"');
+  assert.ok(manualIndex > 0 && manualIndex < listIndex);
+  // Known codes localize identically for title and code, unknown codes differ.
+  const known = normalizeDoctorFindings([{ code: "stale", severity: "warning", message: "m", action: "执行同步" }])[0];
+  assert.equal(findingCodeLabel("stale", "en"), doctorFindingText(known, "en").title);
+  const unknown = normalizeDoctorFindings([{ code: "custom_code", severity: "info", message: "m" }])[0];
+  assert.equal(findingCodeLabel("custom_code", "en"), doctorFindingText(unknown, "en").title,
+    "unknown codes show their raw code as both label and title; the body still lists the code");
+});
+
+test("M-12: editor validation errors render inline near the path fields and focus/scroll", async () => {
+  const panel = await source("ShellSettingsPanel");
+  for (const fragment of [
+    "const [editorError, setEditorError] = useState<LocalizedMessage | null>(null);",
+    "const [editorErrorToken, setEditorErrorToken] = useState(0);",
+    "const editorErrorRef = useRef<HTMLParagraphElement | null>(null);",
+    "const showEditorError = (message: LocalizedMessage) => {",
+    "element.focus({ preventScroll: true });",
+    "revealInMainScroll(element, stickySectionOffset(element));",
+    "data-testid={`shell-editor-error-${status.shell}`}",
+    "editorError.render(language, t)",
+    'aria-invalid={editorError ? true : undefined}',
+    "showEditorError(localized((lang, t) => t(\"shellSetup.applyFailed\"",
+    "shellSetup.useDefaults",
+    "clearAllOverrides",
+    "setEditorError(null);",
+  ]) {
+    assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
+  }
+  // Preview/apply failures in the editor no longer go to the far-away panel alert.
+  const previewStart = panel.indexOf("const preview = async");
+  const previewBody = panel.slice(previewStart, panel.indexOf("const startEditing", previewStart));
+  assert.ok(previewBody.includes("showEditorError("));
+  assert.equal(previewBody.includes("setError(localized("), false);
+  const applyStart = panel.indexOf("const apply = async");
+  const applyBody = panel.slice(applyStart, panel.indexOf("const openLoaderPlan", applyStart));
+  assert.ok(applyBody.includes("showEditorError("));
+  assert.equal(applyBody.includes("setError(localized("), false);
+  // The editor error sits between the path inputs and the use-default hint.
+  const errorIndex = panel.indexOf("data-testid={`shell-editor-error-${status.shell}`}");
+  assert.ok(panel.indexOf("name={`shell-${status.shell}-profile`}") < errorIndex);
+  assert.ok(errorIndex < panel.indexOf("shellSetup.useDefault"));
+  // Full custom paths are available via tooltips.
+  assert.ok(panel.includes("title={override.executable || status.executable || \"\"}"));
+  assert.ok(panel.includes("title={override.profile || status.loader_target || plan?.defaultProfile || \"\"}"));
+});
+
+test("m-08: Update setup is disabled when a shell has no profile target", async () => {
+  const panel = await source("ShellSettingsPanel");
+  assert.match(
+    panel,
+    /disabled=\{busy !== null \|\| status\.wsl \|\| !status\.loader_target\}[\s\S]{0,240}t\("shellSetup\.updateAria"/,
+    "Update setup must not open a meaningless editor for PS 5.1 without a profile target",
+  );
+});
+
+test("m-01/m-11/N-03: uninstall modes stack vertically and purge needs an explicit acknowledgement", async () => {
+  const uninstall = await source("UninstallPanel");
+  for (const fragment of [
+    "const [purgeAcknowledged, setPurgeAcknowledged] = useState(false);",
+    "if (purge && !purgeAcknowledged) return;",
+    'className="field-group uninstall-mode"',
+    'name="uninstall-purge-acknowledge"',
+    "uninstall.purgeConfirmCheck",
+    "purge && !purgeAcknowledged",
+    'className="btn-danger btn-danger-solid"',
+  ]) {
+    assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
+  }
+
+  const checkIndex = uninstall.indexOf('name="uninstall-purge-acknowledge"');
+  const confirmIndex = uninstall.indexOf('className="btn-danger btn-danger-solid"');
+  assert.ok(checkIndex > 0 && checkIndex < confirmIndex, "the acknowledgement precedes Confirm purge");
+  assert.equal(t("en", "uninstall.purgeConfirmCheck").includes("aliases.db"), false);
+  assert.equal(aliasCountLabel(1, "en"), "Showing 1 alias");
+  assert.equal(aliasCountLabel(3, "en"), "Showing 3 aliases");
+  assert.equal(aliasCountLabel(3, "zh"), "当前显示 3 个别名");
+  assert.match(t("zh", "uninstall.purgeConfirmCheck"), /永久删除/);
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".uninstall-mode label.check-row {"), /display:\s*flex;/);
+  assert.match(ruleBody(css, ".uninstall-mode label.check-row + label.check-row {"), /margin-top:\s*10px;/);
+  assert.match(css, /\.btn-danger-solid,\s*\.btn-danger\.btn-danger-solid \{[^}]*background:\s*var\(--danger\);/);
+  assert.match(ruleBody(css, ".danger-zone .form-actions {"), /gap:\s*var\(--space-4\);/);
+});
+
+test("N-02: risk summary cards use user language instead of implementation file names", () => {
+  const risk = uninstallRiskSummary(true, "en");
+  const text = [...risk.kept, ...risk.removed].join(" | ");
+  assert.doesNotMatch(text, /\.lock|operation\.journal|aliases\.db/);
+  const zhText = [...uninstallRiskSummary(false, "zh").kept, ...uninstallRiskSummary(false, "zh").removed].join(" | ");
+  assert.doesNotMatch(zhText, /\.lock|operation\.journal|aliases\.db/);
+  // The detailed impact preview still lists the real retained files.
+  const plan = normalizeUninstallPreview({
+    mode: "retain",
+    retainedDataFiles: ["/cfg/aliases.db", "/cfg/aliases.db.open.lock"],
+  });
+  assert.deepEqual(uninstallRetainedDataFiles(plan), ["/cfg/aliases.db", "/cfg/aliases.db.open.lock"]);
+});
+
+test("C-02: a failed save clears the previous success notice; success and failure never coexist", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const aliasesStart = app.indexOf("export function AliasesPage");
+  const aliasesEnd = app.indexOf("export function PlaceholderPage", aliasesStart);
+  const aliases = app.slice(aliasesStart, aliasesEnd);
+  const saveStart = aliases.indexOf("const saveAlias = async");
+  const saveBody = aliases.slice(saveStart, aliases.indexOf("const toggleEnabled", saveStart));
+  assert.ok(saveBody.indexOf("setSyncAutoSync(null);") > saveBody.indexOf("catch (reason)"),
+    "a failed save clears the stale success banner");
+  const rowErrorStart = aliases.indexOf("const showRowError =");
+  const rowErrorBody = aliases.slice(rowErrorStart, aliases.indexOf("const cancelDelete", rowErrorStart));
+  assert.ok(rowErrorBody.includes("setSyncAutoSync(null);"));
+  assert.ok(aliases.includes("{!error && syncNotice && syncNotice.tone !== \"none\" && ("));
+  assert.ok(aliases.includes("setSyncAutoSync(null); setWizard({ mode: \"create\" })"));
+  assert.ok(aliases.includes("setSyncAutoSync(null); setWizard({ mode: \"edit\", alias })"));
+  // Operation-specific wording flows into the notice.
+  assert.ok(aliases.includes('showAutoSync(result.autoSync, "delete")'));
+  assert.ok(aliases.includes('showAutoSync(result.autoSync, "toggle")'));
+  assert.ok(aliases.includes("autoSyncNotice(syncAutoSync, language, syncOperation)"));
+});
+
+test("C-09: auto-sync wording follows the operation (saved / deleted / updated / imported)", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of [
+    'showAutoSync(result.autoSync, "delete")',
+    'showAutoSync(result.autoSync, "toggle")',
+    'showAutoSync(result.autoSync, "save")',
+    'import type { AliasDto, AliasRowAction, AutoSync, AutoSyncOperation,',
+  ]) {
+    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
+  }
+  const importer = await source("ImportPanel");
+  assert.ok(importer.includes('autoSyncNotice(report.auto_sync, language, "import")'));
+  for (const key of ["autoSync.success.delete", "autoSync.success.toggle", "autoSync.success.import", "autoSync.partial.delete", "autoSync.partial.toggle", "autoSync.partial.import", "autoSync.error.delete", "autoSync.error.toggle", "autoSync.error.import"] as const) {
+    assert.ok(t("en", key).trim().length > 0, key);
+    assert.notEqual(t("en", key), t("zh", key), `${key} must be translated`);
+  }
+});
+
+test("m-02/N-05/M-15/N-01: list count, limit notice placement, collapsible tags and page order", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const aliasesStart = app.indexOf("export function AliasesPage");
+  const aliasesEnd = app.indexOf("export function PlaceholderPage", aliasesStart);
+  const aliases = app.slice(aliasesStart, aliasesEnd);
+  assert.ok(aliases.includes('data-testid="alias-count"'));
+  assert.ok(aliases.includes("aliasCountLabel(aliases.length, language)"));
+  assert.ok(aliases.includes('data-testid="result-limit-notice"'));
+  assert.ok(aliases.indexOf('data-testid="result-limit-notice"') < aliases.indexOf("<AliasTable"),
+    "the 200-result limit notice sits above the table, not after 200 rows");
+  assert.ok(aliases.includes("disabled={loadFailed}"));
+  assert.ok(aliases.includes("aliases.importHint"));
+  assert.ok(aliases.includes('aria-describedby="aliases-import-hint"'));
+  assert.ok(aliases.includes('id="aliases-import-hint"'));
+
+  const facet = await source("TagFacet");
+  for (const fragment of [
+    "const VISIBLE_TAG_LIMIT = 8;",
+    "const [showAll, setShowAll] = useState(false);",
+    "tagFacet.showAll",
+    "tagFacet.showFewer",
+    "selected.includes(tag)",
+    'aria-expanded={showAll}',
+    "disabled={disabled}",
+  ]) {
+    assert.ok(facet.includes(fragment), `TagFacet is missing ${fragment}`);
+  }
+  assert.equal(t("en", "tagFacet.showAll", { count: 32 }), "Show all 32");
+  assert.equal(t("zh", "tagFacet.showFewer"), "收起");
+
+  assert.ok(app.indexOf("<GeneratedFilePanel /><ImportPanel") > app.indexOf('page !== "sync"'));
+});
+
+test("m-10: corrupt-database state disables filters and offers Retry / Open config folder / Doctor", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const aliasesStart = app.indexOf("export function AliasesPage");
+  const aliasesEnd = app.indexOf("export function PlaceholderPage", aliasesStart);
+  const aliases = app.slice(aliasesStart, aliasesEnd);
+  for (const fragment of [
+    "const loadFailed = Boolean(error) && !loadSucceeded && !loading;",
+    'data-testid="aliases-load-error-state"',
+    "aliases.loadErrorTitle",
+    "aliases.loadRecoveryHint",
+    "aliases.retryLoad",
+    "aliases.openConfigDir",
+    "aliases.goToDoctor",
+    'tauriInvoke("open_config_dir")',
+    "onOpenDoctor",
+    "disabled={loadFailed}",
+    "disabled={loadFailed || !aliasFiltersActive(query, fuzzy, selectedTags)}",
+  ]) {
+    assert.ok(aliases.includes(fragment), `AliasesPage is missing ${fragment}`);
+  }
+  assert.ok(app.includes('onOpenDoctor={() => setPage("doctor")}'));
+  assert.ok(app.includes("allowRelativePaths={externalSettings?.allow_relative_paths ?? false}"));
+  assert.ok(app.includes("onSettingsSaved={handleSettingsSaved}"));
+  assert.ok(app.includes("setExternalSettings(saved);"));
+  assert.ok(app.includes("const [externalSettings, setExternalSettings] = useState<Settings | null>(null);"));
+  assert.equal(t("en", "aliases.loadErrorTitle"), "Aliases could not be loaded");
+  assert.match(t("zh", "aliases.loadRecoveryHint"), /重试加载/);
+});
+
+test("C-10/C-11/m-06/N-04: search placeholder, reload terminology, language hint and status toggle", async () => {
+  assert.equal(t("en", "aliases.searchPlaceholder"), "Name, target, description, or tag");
+  assert.equal(t("zh", "aliases.searchPlaceholder"), "名称、目标、描述或标签");
+  assert.notEqual(t("en", "aliases.searchPlaceholder"), t("en", "aliases.search"));
+  assert.notEqual(t("zh", "aliases.searchPlaceholder"), t("zh", "aliases.search"));
+  const search = await source("SearchBar");
+  assert.ok(search.includes('placeholder={t("aliases.searchPlaceholder")}'));
+  assert.ok(search.includes('disabled={disabled}'));
+
+  assert.equal(t("en", "settings.languageHint"), "Applies immediately.");
+  assert.match(t("en", "settings.hint"), /Language applies immediately/);
+  assert.match(t("zh", "settings.hint"), /语言会立即生效/);
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes('t("settings.languageHint")'));
+
+  // Chinese reload terminology is unified on 重新加载.
+  const i18nSource = await readFile(new URL("./i18n.ts", import.meta.url), "utf8");
+  assert.equal(i18nSource.includes("重载"), false, "no mixed 重载/重新加载 terminology remains");
+
+  const css = await stylesText();
+  const toggle = ruleBody(css, ".status-drawer-toggle {");
+  assert.match(toggle, /border:\s*1px solid var\(--border-control\);/);
+  assert.match(toggle, /background:\s*var\(--surface-control\);/);
+  assert.match(toggle, /border-radius:\s*var\(--radius-pill\);/);
+});
+
+test("m-13: the sticky Settings section nav is opaque and lifted from the page", async () => {
+  const css = await stylesText();
+  const nav = ruleBody(css, ".page-section-nav {");
+  assert.match(nav, /background:\s*var\(--surface-raised\);/);
+  assert.match(nav, /box-shadow:\s*var\(--shadow-nav\);/);
+  assert.match(css, /--shadow-nav:\s*0 2px 8px rgba\(22, 32, 51, \.10\);/);
+  assert.match(css, /\.alias-count \{/);
+  assert.match(css, /\.load-error-state \{/);
+  assert.match(css, /\.inline-notice \{/);
+  assert.match(css, /\.report-grid \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.match(css, /@media \(max-width: 640px\)[\s\S]*?\.report-grid \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+});
+
+
+test("m-12: Sync page exports all aliases through a native save dialog with explicit secret-omission copy", async () => {
+  const generated = await source("GeneratedFilePanel");
+  for (const fragment of [
+    'tauriInvoke("export_aliases")',
+    "const [exporting, setExporting] = useState(false);",
+    "const [exportNotice, setExportNotice] = useState<LocalizedMessage | null>(null);",
+    "const [exportError, setExportError] = useState<LocalizedMessage | null>(null);",
+    "const exportFocusRef = useRef<BusyFocusRequest | null>(null);",
+    "useBusyFocus(exporting, exportFocusRef);",
+    "const exportAliases = async (trigger?: Element | null) => {",
+    "generated.exportTitle",
+    "generated.exportHint",
+    "generated.exporting",
+    "generated.export",
+    "generated.exportedOne",
+    "generated.exportedMany",
+    "generated.exportFailed",
+    'data-testid="export-notice"',
+    "disabled={busy !== null || exporting}",
+    "aria-busy={exporting || undefined}",
+  ]) {
+    assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
+  }
+  const commandStart = generated.indexOf("const exportAliases = async");
+  const commandBody = generated.slice(commandStart, generated.indexOf("const copy = async", commandStart));
+  assert.ok(commandBody.indexOf('tauriInvoke("export_aliases")') > 0);
+  assert.ok(commandBody.includes("typeof source.path === \"string\""), "a cancelled dialog returns null and shows no notice");
+  assert.match(t("en", "generated.exportHint"), /Sensitive environment variables/);
+  assert.match(t("en", "generated.exportedMany", { count: 3, path: "/tmp/out.json" }), /Exported 3 aliases to \/tmp\/out\.json/);
+  assert.match(t("en", "generated.exportedOne", { path: "/tmp/out.json" }), /Exported 1 alias to/);
+  assert.match(t("zh", "generated.exportedMany", { count: 3, path: "/tmp/out.json" }), /敏感环境变量已省略/);
+  assert.notEqual(t("en", "generated.export"), t("zh", "generated.export"));
+
+  const main = await readFile(new URL("../../src-tauri/src/main.rs", import.meta.url), "utf8");
+  assert.ok(main.includes("commands::export_aliases"), "export_aliases must be registered");
+  const commands = await readFile(new URL("../../src-tauri/src/commands.rs", import.meta.url), "utf8");
+  assert.match(commands, /pub fn export_aliases\(window: tauri::Window\)/);
+  assert.match(commands, /export_aliases[^]*Database::open_read_only/, "export must not create a missing database");
+  assert.match(commands, /transfer::export_json[^]*transfer::export_toml|transfer::export_toml[^]*transfer::export_json/);
 });

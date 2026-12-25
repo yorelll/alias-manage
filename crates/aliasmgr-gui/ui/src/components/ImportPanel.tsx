@@ -5,8 +5,8 @@ import {
   EMPTY_IMPORT_SELECTION,
   autoSyncNotice,
   importContentArgs,
-  importReportCounts,
-  importSkipEntries,
+  importFailureMessage,
+  importReportView,
   isImportableFilename,
   isTauriRuntime,
   localized,
@@ -60,6 +60,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
   const [selection, dispatchSelection] = useReducer(reduceImportSelection, EMPTY_IMPORT_SELECTION);
   const { file, report, confirmed } = selection;
   const [error, setError] = useState<LocalizedMessage | null>(null);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [busy, setBusy] = useState<"preview" | "confirm" | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const chooseButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -77,8 +78,15 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     requestToken.current += 1;
     dispatchSelection({ type: "reset" });
     setError(null);
+    setErrorDetail(null);
     setBusy(null);
     if (inputRef.current) inputRef.current.value = "";
+  };
+
+  const showFailure = (reason: unknown) => {
+    const primary = importFailureMessage(reason, language);
+    setError(localized((lang) => importFailureMessage(reason, lang).text));
+    setErrorDetail(primary.detail);
   };
 
   // Both the native Rust dialog and the browser file input converge here so
@@ -88,18 +96,20 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     try {
       if (!isImportableFilename(name)) {
         dispatchSelection({ type: "reset" });
-        setError(localized((_lang, translate) => translate("import.invalidFile")));
+        setError(localized((_lang, translate) => translate("import.invalidFileNamed", { name })));
+        setErrorDetail(null);
         return;
       }
       dispatchSelection({ type: "preview-start", file: { name, content } });
       setError(null);
+      setErrorDetail(null);
       const result = await tauriInvoke("import_preview_content", importContentArgs(content, name));
       if (requestToken.current !== token) return;
       dispatchSelection({ type: "preview-success", report: normalizeImportReport(result) });
     } catch (reason) {
       if (requestToken.current === token) {
         dispatchSelection({ type: "preview-failed" });
-        setError(localized(() => String(reason)));
+        showFailure(reason);
       }
     } finally {
       if (requestToken.current === token) setBusy(null);
@@ -114,7 +124,8 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     const token = ++requestToken.current;
     if (!isImportableFilename(selected.name)) {
       dispatchSelection({ type: "reset" });
-      setError(localized((_lang, translate) => translate("import.invalidFile")));
+      setError(localized((_lang, translate) => translate("import.invalidFileNamed", { name: selected.name })));
+      setErrorDetail(null);
       setBusy(null);
       event.target.value = "";
       return;
@@ -130,7 +141,8 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     } catch (reason) {
       if (requestToken.current === token) {
         dispatchSelection({ type: "reset" });
-        setError(localized(() => String(reason)));
+        setError(localized((_lang, translate) => translate("import.unreadableNamed", { name: selected.name })));
+        setErrorDetail(String(reason));
         setBusy(null);
       }
       return;
@@ -170,6 +182,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
         // so old file stats cannot outlive the cleared report.
         dispatchSelection({ type: "reset" });
         setError(localized((lang) => pickedImportErrorMessage(reason, lang)));
+        setErrorDetail(null);
         setBusy(null);
       }
     }
@@ -184,20 +197,22 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     const token = ++requestToken.current;
     setBusy("confirm");
     setError(null);
+    setErrorDetail(null);
     try {
       const result = await tauriInvoke("import_confirm_content", importContentArgs(file.content, file.name));
       if (requestToken.current !== token) return;
       dispatchSelection({ type: "confirmed", report: normalizeImportReport(result) });
       onImported?.();
     } catch (reason) {
-      if (requestToken.current === token) setError(localized(() => String(reason)));
+      if (requestToken.current === token) showFailure(reason);
     } finally {
       if (requestToken.current === token) setBusy(null);
     }
   };
 
-  const counts = report ? importReportCounts(report) : null;
-  const syncNotice = report && confirmed ? autoSyncNotice(report.auto_sync, language) : null;
+  const reportView = report ? importReportView(report, language) : null;
+  const counts = reportView?.counts ?? null;
+  const syncNotice = report && confirmed ? autoSyncNotice(report.auto_sync, language, "import") : null;
 
   return (
     <section className="panel" aria-labelledby="import-title">
@@ -257,11 +272,17 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
         </p>
       )}
       {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error.render(language, t)}</p>}
+      {error && errorDetail && (
+        <details className="import-error-detail">
+          <summary>{t("import.technicalDetail")}</summary>
+          <pre className="code-block">{errorDetail}</pre>
+        </details>
+      )}
 
       {report && counts && (
         <div className="import-report">
           <p ref={summaryRef} role="status" className="import-summary" tabIndex={-1}>
-            {t("import.summary", {
+            {t(confirmed ? "import.summaryComplete" : "import.summary", {
               status: t(confirmed ? "import.complete" : "import.previewOnly"),
               imported: counts.imported,
               skipped: counts.skipped,
@@ -269,10 +290,15 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
               unsupported: counts.unsupported,
             })}
           </p>
+          {!confirmed && counts.imported === 0 && (
+            <p className="hint warning" data-testid="import-nothing-to-import">
+              {t("import.nothingToImport")}
+            </p>
+          )}
           <div className="report-grid">
             <ReportList title={t("import.imported")} items={report.imported} />
-            <SkipList entries={importSkipEntries(report, language)} />
-            <ReportList title={t("import.warnings")} items={report.warnings} />
+            <SkipList entries={reportView?.entries ?? []} />
+            <ReportList title={t("import.warnings")} items={reportView?.warnings ?? []} />
             <ReportList title={t("import.unsupported")} items={report.unsupported} />
           </div>
         </div>
@@ -306,7 +332,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
           type="button"
           className="btn-primary"
           onClick={confirm}
-          disabled={!report || confirmed || busy !== null}
+          disabled={!report || confirmed || busy !== null || !counts || counts.imported === 0}
           aria-busy={busy === "confirm"}
         >
           {busy === "confirm" ? t("import.importingShort") : t("import.confirm")}

@@ -42,6 +42,34 @@ export function navLabel(language: Language, id: Page): string {
   return t(language, item?.labelKey ?? "nav.aliases");
 }
 
+/** Pluralized shell count for English; Chinese uses a classifier-free label. */
+export function shellCountLabel(count: number, language: Language = DEFAULT_LANGUAGE): string {
+  if (language === "zh") return `${count} 个 Shell`;
+  return `${count} ${count === 1 ? "shell" : "shells"}`;
+}
+
+/** Pluralized finding count for English notices. */
+export function findingCountLabel(count: number, language: Language = DEFAULT_LANGUAGE): string {
+  if (language === "zh") return `${count} 个问题`;
+  return `${count} ${count === 1 ? "finding" : "findings"}`;
+}
+
+/** Pluralized preview result count for English notices. */
+export function resultCountLabel(count: number, language: Language = DEFAULT_LANGUAGE): string {
+  if (language === "zh") return `${count} 个结果`;
+  return `${count} ${count === 1 ? "result" : "results"}`;
+}
+
+/** Pluralized alias count shown above the alias table. */
+export function aliasCountLabel(count: number, language: Language = DEFAULT_LANGUAGE): string {
+  return t(language, count === 1 ? "aliases.countOne" : "aliases.countMany", { count });
+}
+
+/** Platform-aware example path for the working-directory field. */
+export function cwdPlaceholder(language: Language = DEFAULT_LANGUAGE, platform: PathPlatform = detectPathPlatform()): string {
+  return t(language, platform === "windows" ? "wizard.cwdPlaceholderWindows" : "wizard.cwdPlaceholderPosix");
+}
+
 export type RestrictionMode = "whitelist" | "blacklist";
 
 export interface PathRestriction {
@@ -882,6 +910,7 @@ export function setupErrorMessage(reason: unknown, language: Language = DEFAULT_
   const text = typeof reason === "string" ? reason : String(reason);
   const separator = text.indexOf(":");
   const code = separator >= 0 ? text.slice(0, separator) : text;
+  const detail = separator >= 0 ? text.slice(separator + 1).trim() : "";
   switch (code) {
     case "setup_not_ready": return t(language, "shellSetup.errorNotReady");
     case "setup_unsupported": return t(language, "shellSetup.errorUnsupported");
@@ -889,6 +918,8 @@ export function setupErrorMessage(reason: unknown, language: Language = DEFAULT_
     case "setup_unsafe": return loaderErrorMessage("loader_unsafe", language);
     case "setup_permission": return t(language, "shellSetup.errorPermission");
     case "setup_missing": return t(language, "shellSetup.errorMissing");
+    case "setup_executable_missing": return t(language, "shellSetup.errorExecutableMissing", { path: detail });
+    case "setup_profile_missing": return t(language, "shellSetup.errorProfileMissing", { path: detail });
     case "setup_io": return t(language, "shellSetup.errorIo");
     default: return text || t(language, "shellSetup.errorFailed");
   }
@@ -942,6 +973,11 @@ export function preflightProblemText(problem: AliasShellProblem, language: Langu
 
 export function preflightMessage(preflight: AliasPreflight, language: Language = DEFAULT_LANGUAGE): string {
   if (preflight.ok) return "";
+  // When every problem is "shell not enabled" the root cause is that no shell
+  // is enabled at all; naming only the draft's default shell misleads users.
+  if (preflight.problems.length > 0 && preflight.problems.every((problem) => problem.code === "shell_disabled")) {
+    return `${t(language, "preflight.blocked")} ${t(language, "preflight.noShellEnabled")}`;
+  }
   return `${t(language, "preflight.blocked")} ${preflight.problems.map((problem) => preflightProblemText(problem, language)).join(" ")}`;
 }
 
@@ -971,21 +1007,35 @@ export interface AutoSyncNotice {
   reloadCommands: string[];
 }
 
+export type AutoSyncOperation = "save" | "delete" | "toggle" | "import";
+
+function autoSyncKey(operation: AutoSyncOperation, base: "success" | "partial" | "error"): TranslationKey {
+  if (operation === "save") return `autoSync.${base}` as TranslationKey;
+  return `autoSync.${base}.${operation}` as TranslationKey;
+}
+
 /** Render an auto-sync result; failures are never hidden behind a success. */
-export function autoSyncNotice(autoSync: AutoSync, language: Language = DEFAULT_LANGUAGE): AutoSyncNotice {
+export function autoSyncNotice(
+  autoSync: AutoSync,
+  language: Language = DEFAULT_LANGUAGE,
+  operation: AutoSyncOperation = "save",
+): AutoSyncNotice {
   if (!autoSync.attempted) {
     return { tone: "none", text: "", reloadCommands: [] };
   }
   const run = autoSync.run;
+  // Only shells whose generated file was written and whose loader is actually
+  // installed get a reload command; a shell with no loadable profile would
+  // only produce a command that cannot work.
   const reloadCommands = run
     ? run.results
-        .filter((result) => result.status !== "failed" && result.reload_command)
+        .filter((result) => result.status !== "failed" && result.loader_installed && result.reload_command)
         .map((result) => `${shellLabel(result.shell, language)}: ${result.reload_command}`)
     : [];
   if (autoSync.error) {
     return {
       tone: "warning",
-      text: t(language, "autoSync.error", { error: autoSync.error }),
+      text: t(language, autoSyncKey(operation, "error"), { error: autoSync.error }),
       reloadCommands,
     };
   }
@@ -1001,8 +1051,8 @@ export function autoSyncNotice(autoSync: AutoSync, language: Language = DEFAULT_
   if (run.failed) {
     const failures = run.results
       .filter((result) => result.status === "failed")
-      .map((result) => `${shellLabel(result.shell, language)}: ${syncFailureMessage(result.error_code, language)}`);
-    const text = t(language, "autoSync.partial", { failures: failures.join("; ") });
+      .map((result) => `${shellLabel(result.shell, language)}: ${syncFailureMessage(result.error_code, language, result.error)}`);
+    const text = t(language, autoSyncKey(operation, "partial"), { failures: failures.join("; ") });
     return {
       tone: "warning",
       text: loaderWarnings.length > 0
@@ -1016,7 +1066,7 @@ export function autoSyncNotice(autoSync: AutoSync, language: Language = DEFAULT_
     return {
       tone: "warning",
       text: t(language, "autoSync.notLoaded", {
-        count: run.results.length,
+        synced: shellCountLabel(run.results.length, language),
         revision: run.revision,
         shells: loaderWarnings.join("; "),
       }),
@@ -1025,8 +1075,8 @@ export function autoSyncNotice(autoSync: AutoSync, language: Language = DEFAULT_
   }
   return {
     tone: "ok",
-    text: t(language, "autoSync.success", {
-      count: run.results.length,
+    text: t(language, autoSyncKey(operation, "success"), {
+      shells: shellCountLabel(run.results.length, language),
       revision: run.revision,
     }),
     reloadCommands,
@@ -1115,7 +1165,7 @@ export function shellSetupOutcomeLines(
       `${t(language, "shellSetup.resultSync")}: ${
         failures.length > 0
           ? t(language, "shellSetup.resultSyncFailed", { error: failures.join("; ") })
-          : t(language, "shellSetup.resultSyncOk", { count: outcome.sync.results.length })
+          : t(language, "shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })
       }`,
     );
   }
@@ -1451,27 +1501,93 @@ export function pickedImportErrorMessage(
   const text = typeof reason === "string" ? reason : String(reason);
   const separator = text.indexOf(":");
   const code = separator >= 0 ? text.slice(0, separator) : text;
+  const rest = separator >= 0 ? text.slice(separator + 1) : "";
+  // Backend codes are `code:file_name` or `code:file_name: detail`. The name is
+  // a basename only (never a path) and lets the error banner identify which
+  // file could not be read, matching the parse-error state that keeps it.
+  // Split the name from an optional ": detail" suffix. A Windows drive path
+  // (C:\file.json) keeps its leading `X:` inside the name.
+  let nameSeparator = rest.indexOf(":");
+  if (nameSeparator === 1 && /^[A-Za-z]:[\\/]/.test(rest)) {
+    const next = rest.indexOf(":", 2);
+    nameSeparator = next;
+  }
+  const rawName = (nameSeparator >= 0 ? rest.slice(0, nameSeparator) : rest).trim();
+  // Defense in depth: only the basename is ever echoed, even if a caller
+  // passes a full path in the synthetic error string.
+  const name = rawName.split(/[\\/]/).pop()?.trim() ?? "";
   switch (code) {
     case "import_invalid_file":
-      return t(language, "import.invalidFile");
+      return name ? t(language, "import.invalidFileNamed", { name }) : t(language, "import.invalidFile");
     case "import_too_large":
-      return t(language, "import.tooLarge");
+      return name ? t(language, "import.tooLargeNamed", { name }) : t(language, "import.tooLarge");
     case "import_unreadable":
-      return t(language, "import.unreadable");
+      return name ? t(language, "import.unreadableNamed", { name }) : t(language, "import.unreadable");
     default:
       return text;
   }
 }
 
+/** Extract the missing target from a raw `target is missing: <path>` detail. */
+export function syncMissingTarget(detail: string | null | undefined): string {
+  const text = (detail ?? "").trim();
+  const prefix = "target is missing:";
+  return text.startsWith(prefix) ? text.slice(prefix.length).trim() : "";
+}
+
 /** Localized headline for a per-shell sync failure code. */
-export function syncFailureMessage(code: string | null | undefined, language: Language = DEFAULT_LANGUAGE): string {
+export function syncFailureMessage(
+  code: string | null | undefined,
+  language: Language = DEFAULT_LANGUAGE,
+  detail?: string | null,
+): string {
   switch (code) {
     case "sync_permission": return t(language, "sync.error.permission");
     case "sync_missing": return t(language, "sync.error.missing");
     case "sync_io": return t(language, "sync.error.io");
+    case "sync_target_missing": {
+      const target = syncMissingTarget(detail);
+      return target
+        ? t(language, "sync.error.targetMissingNamed", { target })
+        : t(language, "sync.error.targetMissing");
+    }
+    case "sync_syntax": return t(language, "sync.error.syntax");
+    case "sync_invalid_alias": return t(language, "sync.error.invalidAlias");
+    case "sync_unsupported": return t(language, "sync.error.unsupported");
     case "sync_failed": return t(language, "sync.error.render");
     default: return t(language, "sync.error.failed");
   }
+}
+
+/** Whether a sync result card should offer its reload command and Copy button. */
+export function showsSyncReloadCommand(result: SyncShellResult): boolean {
+  return result.status !== "failed"
+    && Boolean(result.reload_command)
+    && result.loader_error_code !== "loader_unsupported";
+}
+
+/** Text for a setup outcome's loader error, localized when a code is known. */
+export function setupOutcomeLoaderErrorText(
+  outcome: ShellSetupOutcome,
+  language: Language = DEFAULT_LANGUAGE,
+): string | null {
+  if (!outcome.loaderError) return null;
+  if (outcome.loaderErrorCode) return loaderErrorMessage(outcome.loaderErrorCode, language);
+  return localizeCoreErrorText(outcome.loaderError, language);
+}
+
+/** Map raw core error strings (older payloads without a code) to localized copy. */
+export function localizeCoreErrorText(text: string, language: Language = DEFAULT_LANGUAGE): string {
+  const normalized = text.trim().toLowerCase();
+  if (normalized === "unsafe path" || normalized.includes("unpaired") || normalized.includes("marker")) {
+    return loaderErrorMessage("loader_unsafe", language);
+  }
+  if (normalized === "shell is not installed" || normalized.includes("no loadable profile")) {
+    return loaderErrorMessage("loader_unsupported", language);
+  }
+  if (normalized === "permission denied") return loaderErrorMessage("loader_permission", language);
+  if (normalized === "configuration error") return loaderErrorMessage("loader_config", language);
+  return text;
 }
 
 /** Localized message for a sync command rejection (`sync_*` code). */
@@ -1793,8 +1909,12 @@ export function isAbsolutePath(
   return value.startsWith("/");
 }
 
-export function validateAliasDraft(draft: AliasDto, language: Language = DEFAULT_LANGUAGE): string[] {
-  return aliasDraftIssues(draft, language).map((issue) => issue.message);
+export function validateAliasDraft(
+  draft: AliasDto,
+  language: Language = DEFAULT_LANGUAGE,
+  options: { allowRelativePaths?: boolean; platform?: PathPlatform } = {},
+): string[] {
+  return aliasDraftIssues(draft, language, options).map((issue) => issue.message);
 }
 
 export type AliasSaveFocusTarget = "error" | "preflight";
@@ -1806,7 +1926,15 @@ export function aliasSaveFocusTarget(result: Pick<SaveAliasOutcome, "error" | "p
   return null;
 }
 
-export type AliasDraftField = "name" | "executable" | "shells" | "target_type" | "restriction";
+export type AliasDraftField = "name" | "executable" | "shells" | "target_type" | "restriction" | "working_directory";
+
+/** Frontend mirror of core's absolute working-directory rule (`~` allowed). */
+export function isAbsoluteWorkingDirectory(value: string, platform: PathPlatform = detectPathPlatform()): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return true;
+  return isAbsolutePath(trimmed, platform);
+}
 
 export interface AliasDraftIssue {
   field: AliasDraftField;
@@ -1817,7 +1945,11 @@ export interface AliasDraftIssue {
  * Validation issues keyed by the field they belong to, so the wizard can mark
  * and describe each invalid control while still showing one summary alert.
  */
-export function aliasDraftIssues(draft: AliasDto, language: Language = DEFAULT_LANGUAGE): AliasDraftIssue[] {
+export function aliasDraftIssues(
+  draft: AliasDto,
+  language: Language = DEFAULT_LANGUAGE,
+  options: { allowRelativePaths?: boolean; platform?: PathPlatform } = {},
+): AliasDraftIssue[] {
   const issues: AliasDraftIssue[] = [];
   if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(draft.name)) {
     issues.push({ field: "name", message: t(language, "validation.name") });
@@ -1833,6 +1965,11 @@ export function aliasDraftIssues(draft: AliasDto, language: Language = DEFAULT_L
   }
   if (draft.target_type === "raw_shell_command") {
     issues.push({ field: "target_type", message: t(language, "validation.rawShell") });
+  }
+  const workingDirectory = (draft.working_directory ?? "").trim();
+  if (workingDirectory && !(options.allowRelativePaths ?? false)
+    && !isAbsoluteWorkingDirectory(workingDirectory, options.platform ?? detectPathPlatform())) {
+    issues.push({ field: "working_directory", message: t(language, "validation.workingDirectory") });
   }
   const restriction = normalizeRestriction(draft.restriction);
   if (restriction) {
@@ -1928,11 +2065,18 @@ function importWarningReasonForName(warning: string, name: string, language: Lan
   const invalid = "invalid alias rejected: ";
   if (warning === `${invalid}${name}`) return t(language, "import.skipInvalidAlias");
   if (warning.startsWith(`${invalid}${name} (`) && warning.endsWith(")")) {
-    // The parenthesized detail is backend text; keep it as the fallback.
-    return warning.slice(`${invalid}${name} (`.length, -1).trim() || t(language, "import.skipInvalidAlias");
+    // The parenthesized detail is backend text; map the common validation
+    // reasons to localized copy and keep anything else as the fallback.
+    const detail = warning.slice(`${invalid}${name} (`.length, -1).trim();
+    const localizedDetail = detail === "invalid alias name" || detail === "invalid alias record";
+    return localizedDetail || !detail ? t(language, "import.skipInvalidAlias") : detail;
   }
   const relative = "relative path requires a selected base directory: ";
   if (warning === `${relative}${name}`) return t(language, "import.skipRelativeBase");
+  const platform = "target path cannot run on this platform: ";
+  if (warning.startsWith(`${platform}${name} (`) && warning.endsWith(")")) {
+    return t(language, "import.skipPlatformTarget");
+  }
   return null;
 }
 
@@ -1962,6 +2106,95 @@ export function importSkipEntries(report: ImportReport, language: Language = DEF
     }
     return { name, reason: null };
   });
+}
+
+/** True for a backend warning that only repeats a skipped item's reason. */
+function importSkippedWarning(warning: string, skippedNames: string[]): boolean {
+  const prefixes = [
+    "name conflict skipped: ",
+    "invalid alias rejected: ",
+    "relative path requires a selected base directory: ",
+    "target path cannot run on this platform: ",
+  ];
+  return skippedNames.some((name) => {
+    if (prefixes.some((prefix) => warning === `${prefix}${name}`)) return true;
+    const invalid = "invalid alias rejected: ";
+    if (warning.startsWith(`${invalid}${name} (`) && warning.endsWith(")")) return true;
+    const platform = "target path cannot run on this platform: ";
+    return warning.startsWith(`${platform}${name} (`) && warning.endsWith(")");
+  });
+}
+
+/**
+ * Localized independent warnings for the import report. Warnings that merely
+ * repeat a Skipped entry's reason are omitted so genuinely independent
+ * warnings (omitted secrets, renamed records, platform targets) stand out.
+ */
+export function importIndependentWarnings(report: ImportReport, language: Language = DEFAULT_LANGUAGE): string[] {
+  const skippedNames = report.skipped.map((value) => value.trim());
+  const platform = "target path cannot run on this platform: ";
+  const sensitive = "sensitive environment variable omitted: ";
+  const renamed = "renamed due to name conflict: ";
+  return report.warnings
+    .map((warning) => warning.trim())
+    .filter((warning) => warning.length > 0 && !importSkippedWarning(warning, skippedNames))
+    .map((warning) => {
+      if (warning.startsWith(sensitive)) {
+        return t(language, "import.warnSensitive", { key: warning.slice(sensitive.length) });
+      }
+      if (warning.startsWith(renamed)) {
+        const detail = warning.slice(renamed.length);
+        const arrow = detail.indexOf(" -> ");
+        if (arrow >= 0) {
+          return t(language, "import.warnRenamed", {
+            from: detail.slice(0, arrow),
+            to: detail.slice(arrow + 4),
+          });
+        }
+      }
+      if (warning.startsWith(platform)) {
+        const detail = warning.slice(platform.length).trim();
+        const open = detail.indexOf(" (");
+        if (open >= 0 && detail.endsWith(")")) {
+          return t(language, "import.warnPlatformTarget", {
+            name: detail.slice(0, open),
+            target: detail.slice(open + 2, -1),
+          });
+        }
+        return t(language, "import.warnPlatformTarget", { name: detail, target: "" });
+      }
+      return warning;
+    });
+}
+
+/** Derived report counts/list used by the UI: skipped reasons are not warnings. */
+export function importReportView(report: ImportReport, language: Language = DEFAULT_LANGUAGE): {
+  entries: ImportSkipEntry[];
+  warnings: string[];
+  counts: { imported: number; skipped: number; warnings: number; unsupported: number };
+} {
+  const entries = importSkipEntries(report, language);
+  const warnings = importIndependentWarnings(report, language);
+  return {
+    entries,
+    warnings,
+    counts: {
+      imported: report.imported.length,
+      skipped: report.skipped.length,
+      warnings: warnings.length,
+      unsupported: report.unsupported.length,
+    },
+  };
+}
+
+/** Localized import preview/confirm failure; parse errors get actionable copy. */
+export function importFailureMessage(reason: unknown, language: Language = DEFAULT_LANGUAGE): { text: string; detail: string | null } {
+  const raw = typeof reason === "string" ? reason : String(reason);
+  const looksLikeParseError = /serialization error|invalid type|invalid value|expected .* at line|TOML parse|expected a sequence|missing field|invalid TOML/i.test(raw);
+  if (looksLikeParseError) {
+    return { text: t(language, "import.parseError"), detail: raw };
+  }
+  return { text: raw, detail: null };
 }
 
 export function isImportableFilename(filename: string): boolean {
@@ -2045,7 +2278,7 @@ export interface DoctorFinding {
 
 export function normalizeDoctorFindings(value: unknown): DoctorFinding[] {
   if (!Array.isArray(value)) return [];
-  return value.filter(isRecord).map((entry) => ({
+  const findings = value.filter(isRecord).map((entry) => ({
     shell: textOrNull(entry.shell),
     severity: typeof entry.severity === "string" && entry.severity ? entry.severity.toLowerCase() : "info",
     code: typeof entry.code === "string" ? entry.code : "",
@@ -2053,6 +2286,14 @@ export function normalizeDoctorFindings(value: unknown): DoctorFinding[] {
     action: textOrNull(entry.action),
     detail: textOrNull(entry.detail),
   }));
+  // Errors first, then warnings, then info; ties sort by shell and code so the
+  // list is stable regardless of backend probe order.
+  return findings.sort((left, right) => (
+    severityRank(left.severity) - severityRank(right.severity)
+    || (left.shell ?? "").localeCompare(right.shell ?? "")
+    || left.code.localeCompare(right.code)
+    || left.message.localeCompare(right.message)
+  ));
 }
 
 export function severityCounts(findings: DoctorFinding[]): Record<string, number> {
@@ -2099,7 +2340,9 @@ export function doctorFindingText(finding: DoctorFinding, language: Language = D
     return {
       title: t(language, titleKey),
       message: hasTranslation(messageKey) ? t(language, messageKey) : finding.message,
-      action: hasTranslation(actionKey) ? t(language, actionKey) : finding.action,
+      // A finding with no backend action (e.g. an enabled shell that is not
+      // installed) must not grow an install button through localization.
+      action: finding.action && hasTranslation(actionKey) ? t(language, actionKey) : finding.action,
     };
   }
   return {

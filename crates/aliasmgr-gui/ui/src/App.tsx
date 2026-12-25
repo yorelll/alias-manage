@@ -12,11 +12,12 @@ import { ShellSetupWizard } from "./components/ShellSetupWizard";
 import { ShellStartupBanner } from "./components/ShellStartupBanner";
 import { UninstallPanel } from "./components/UninstallPanel";
 import { Icon } from "./components/Icon";
-import type { AliasDto, AliasRowAction, AutoSync, LocalizedMessage, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
+import type { AliasDto, AliasRowAction, AutoSync, AutoSyncOperation, LocalizedMessage, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
 import {
   type StartupStatus,
   type Page,
   NAV_ITEMS,
+  aliasCountLabel,
   autoSyncNotice,
   createAliasPayload,
   aliasFiltersActive,
@@ -135,7 +136,7 @@ function revealSettingsSection(id: string) {
 
 type WizardState = { mode: "create" } | { mode: "edit"; alias: AliasDto };
 
-export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpenImport, onOpenShellSetup, shellStatuses = [] }: { refreshToken?: number; externalRefreshToken?: number; onOpenImport?: () => void; onOpenShellSetup?: () => void; shellStatuses?: ShellStatus[] }) {
+export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpenImport, onOpenShellSetup, onOpenDoctor, shellStatuses = [], allowRelativePaths = false }: { refreshToken?: number; externalRefreshToken?: number; onOpenImport?: () => void; onOpenShellSetup?: () => void; onOpenDoctor?: () => void; shellStatuses?: ShellStatus[]; allowRelativePaths?: boolean }) {
   const { language, t } = useI18n();
   const [aliases, setAliases] = useState<AliasDto[]>([]);
   const [tagCounts, setTagCounts] = useState<Record<string, number>>({});
@@ -150,6 +151,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
   const [loadSucceeded, setLoadSucceeded] = useState(false);
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [syncAutoSync, setSyncAutoSync] = useState<AutoSync | null>(null);
+  const [syncOperation, setSyncOperation] = useState<AutoSyncOperation>("save");
   const [reloadToken, setReloadToken] = useState(0);
   const [busyAliases, setBusyAliases] = useState<Record<string, AliasRowAction>>({});
   const [searching, setSearching] = useState(false);
@@ -264,6 +266,9 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
   };
 
   const showRowError = (message: LocalizedMessage) => {
+    // A failed action supersedes any previous success notice so success and
+    // failure signals never appear together.
+    setSyncAutoSync(null);
     setError(message);
     setErrorFocusToken((value) => value + 1);
   };
@@ -277,8 +282,9 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
     setDeleteArmed(false);
   };
 
-  const showAutoSync = (autoSync: AutoSync) => {
+  const showAutoSync = (autoSync: AutoSync, operation: AutoSyncOperation = "save") => {
     setSyncAutoSync(autoSync);
+    setSyncOperation(operation);
   };
 
   const executeDelete = async (alias: AliasDto) => {
@@ -287,7 +293,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
       const result = normalizeDeleteAliasResult(
         await tauriInvoke("delete_alias", { id: alias.id }),
       );
-      showAutoSync(result.autoSync);
+      showAutoSync(result.autoSync, "delete");
       setDeletedAliasId(alias.id);
       cancelDelete();
       setError(null);
@@ -328,7 +334,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
         setError(null);
         return { error: null, preflight: result.preflight };
       }
-      showAutoSync(result.autoSync);
+      showAutoSync(result.autoSync, "save");
       cancelDelete();
       setWizard(null);
       setError(null);
@@ -336,6 +342,8 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
       return { error: null, preflight: null };
     } catch (reason) {
       const message = String(reason);
+      // Clear the previous success banner: this save did not succeed.
+      setSyncAutoSync(null);
       setError(localized(() => message));
       return { error: message, preflight: null };
     }
@@ -351,7 +359,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
         showRowError(localized((lang) => preflightMessage(result.preflight, lang)));
         return;
       }
-      showAutoSync(result.autoSync);
+      showAutoSync(result.autoSync, "toggle");
       cancelDelete();
       setError(null);
       refresh();
@@ -363,7 +371,8 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
   };
 
   const filtered = usesFilteredSearch(query, selectedTags);
-  const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language) : null;
+  const loadFailed = Boolean(error) && !loadSucceeded && !loading;
+  const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language, syncOperation) : null;
 
   return (
     <div data-testid="aliases-page" tabIndex={-1}>
@@ -371,9 +380,18 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
         <h1 className="page-title" ref={titleRef} tabIndex={-1}>{t("aliases.title")}</h1>
         <div className="page-actions">
           {onOpenImport && (
-            <button type="button" className="btn-secondary" onClick={onOpenImport}>{t("aliases.import")}</button>
+            <>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={onOpenImport}
+                title={t("aliases.importHint")}
+                aria-describedby="aliases-import-hint"
+              >{t("aliases.import")}</button>
+              <span id="aliases-import-hint" className="visually-hidden">{t("aliases.importHint")}</span>
+            </>
           )}
-          <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setWizard({ mode: "create" }); }}><Icon name="plus" size={16} />{t("aliases.add")}</button>
+          <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setSyncAutoSync(null); setWizard({ mode: "create" }); }}><Icon name="plus" size={16} />{t("aliases.add")}</button>
         </div>
       </div>
       {error && (
@@ -387,7 +405,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           {error.render(language, t)}
         </p>
       )}
-      {syncNotice && syncNotice.tone !== "none" && (
+      {!error && syncNotice && syncNotice.tone !== "none" && (
         <div
           className={`auto-sync-notice auto-sync-${syncNotice.tone}`}
           role={syncNotice.tone === "warning" ? "alert" : "status"}
@@ -411,13 +429,14 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           query={query}
           fuzzy={fuzzy}
           limit={SEARCH_LIMIT}
+          disabled={loadFailed}
           onChange={(value) => { setQuery(value.query); setFuzzy(value.fuzzy); }}
         />
-        <TagFacet counts={tagCounts} selected={selectedTags} onChange={setSelectedTags} />
+        <TagFacet counts={tagCounts} selected={selectedTags} disabled={loadFailed} onChange={setSelectedTags} />
         <button
           type="button"
           className="btn-secondary"
-          disabled={!aliasFiltersActive(query, fuzzy, selectedTags)}
+          disabled={loadFailed || !aliasFiltersActive(query, fuzzy, selectedTags)}
           onClick={() => {
             const cleared = clearAliasFilters();
             setQuery(cleared.query);
@@ -431,6 +450,29 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
       <p className="visually-hidden" role="status" data-testid="alias-search-status">
         {searching ? t(loadingReason === "search" ? "aliases.searching" : "aliases.refreshing") : ""}
       </p>
+      {loadFailed && (
+        <div className="load-error-state" role="alert" data-testid="aliases-load-error-state">
+          <p><strong>{t("aliases.loadErrorTitle")}</strong></p>
+          <p className="hint">{t("aliases.loadRecoveryHint")}</p>
+          <div className="form-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => { setError(null); refresh(); }}
+            >{t("aliases.retryLoad")}</button>
+            <button
+              type="button"
+              onClick={() => { void tauriInvoke("open_config_dir").catch(() => undefined); }}
+            >{t("aliases.openConfigDir")}</button>
+            {onOpenDoctor && (
+              <button type="button" onClick={onOpenDoctor}>{t("aliases.goToDoctor")}</button>
+            )}
+          </div>
+        </div>
+      )}
+      {!loading && loadSucceeded && aliases.length > 0 && (
+        <p className="alias-count" data-testid="alias-count">{aliasCountLabel(aliases.length, language)}</p>
+      )}
       {wizard && (
         <AliasWizard
           key={wizard.mode === "edit" ? wizard.alias.id : "create"}
@@ -440,6 +482,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           onSave={saveAlias}
           onOpenShellSetup={onOpenShellSetup}
           shellStatuses={shellStatuses}
+          allowRelativePaths={allowRelativePaths}
         />
       )}
       {loading ? (
@@ -452,11 +495,16 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
         )
       ) : (
         <>
+          {filtered && aliases.length === SEARCH_LIMIT && (
+            <p className="result-limit-notice" role="status" data-testid="result-limit-notice">
+              {t("aliases.resultLimit", { limit: SEARCH_LIMIT })}
+            </p>
+          )}
           <AliasTable
             aliases={aliases}
             busyAliases={busyAliases}
             searching={searching}
-            onEdit={(alias) => { cancelDelete(); setWizard({ mode: "edit", alias }); }}
+            onEdit={(alias) => { cancelDelete(); setSyncAutoSync(null); setWizard({ mode: "edit", alias }); }}
             onToggle={toggleEnabled}
             onDelete={requestDelete}
             onCancelDelete={cancelDelete}
@@ -465,9 +513,6 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
             deletedAliasId={deletedAliasId}
             onDeleteFocusFallback={focusAliasesTitle}
           />
-          {filtered && aliases.length === SEARCH_LIMIT && (
-            <p className="result-limit-notice" role="status">{t("aliases.resultLimit", { limit: SEARCH_LIMIT })}</p>
-          )}
         </>
       )}
     </div>
@@ -706,6 +751,14 @@ export function App() {
     baselineLanguageRef.current = baseline;
   }, []);
 
+  // Keep the shared settings snapshot current after a Settings save so the
+  // alias wizard immediately honours a changed allow_relative_paths value.
+  const handleSettingsSaved = useCallback((saved: Settings) => {
+    baselineLanguageRef.current = saved.language;
+    languageRef.current = saved.language;
+    setExternalSettings(saved);
+  }, []);
+
   // Retry on the startup error banner keeps focus on the button while the
   // request runs; on success it lands on the current page heading, and on
   // failure back on the still-visible Retry button.
@@ -889,12 +942,13 @@ export function App() {
           )}
             {/* Pages stay mounted so drafts survive navigation; inactive pages
                 are hidden from layout, the accessibility tree, and tab order. */}
-            <div hidden={page !== "aliases"} data-page="aliases"><AliasesPage refreshToken={dataVersion} externalRefreshToken={dataVersion} onOpenImport={openImportPage} onOpenShellSetup={openShellSetup} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} /></div>
+            <div hidden={page !== "aliases"} data-page="aliases"><AliasesPage refreshToken={dataVersion} externalRefreshToken={dataVersion} onOpenImport={openImportPage} onOpenShellSetup={openShellSetup} onOpenDoctor={() => setPage("doctor")} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} allowRelativePaths={externalSettings?.allow_relative_paths ?? false} /></div>
             <div hidden={page !== "sync"} data-page="sync" ref={syncPageRef} tabIndex={-1}>
               <div className="page-header">
                 <h1 className="page-title" tabIndex={-1}>{i18n.t("sync.title")}</h1>
               </div>
-              <ImportPanel onImported={invalidateAliasData} /><GeneratedFilePanel />
+              {/* Sync is the page's primary action; Import is secondary below it. */}
+              <GeneratedFilePanel /><ImportPanel onImported={invalidateAliasData} />
             </div>
             <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel active={page === "doctor"} refreshToken={dataVersion} onSharedDataChanged={refreshShellState} /></div>
             <div hidden={page !== "settings"} data-page="settings">
@@ -924,6 +978,7 @@ export function App() {
                 externalSettings={externalSettings}
                 onDirtyChange={handleSettingsDirtyChange}
                 onBaselineLanguageChange={handleBaselineLanguageChange}
+                onSettingsSaved={handleSettingsSaved}
               />
               <UninstallPanel onUninstalled={invalidateAliasData} />
             </div>

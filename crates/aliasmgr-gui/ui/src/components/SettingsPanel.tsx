@@ -35,6 +35,7 @@ export function SettingsPanel({
   externalSettings = null,
   onDirtyChange,
   onBaselineLanguageChange,
+  onSettingsSaved,
 }: {
   focusShellsToken?: number;
   onShellsChanged?: () => void;
@@ -48,6 +49,9 @@ export function SettingsPanel({
   onDirtyChange?: (dirty: boolean) => void;
   /** Reports the persisted `loaded.language` baseline for dirty comparisons. */
   onBaselineLanguageChange?: (language: Language) => void;
+  /** Shares the persisted settings snapshot so other pages (for example the
+   * alias wizard's working-directory policy) see saved changes immediately. */
+  onSettingsSaved?: (settings: Settings) => void;
 }) {
   const { language, setLanguage, t } = useI18n();
   const latest = useLatestI18n();
@@ -273,6 +277,7 @@ export function SettingsPanel({
       setLoaded({ ...stored });
       setDraft({ ...stored });
       setLanguage(stored.language);
+      onSettingsSaved?.({ ...stored });
       setSaved(translate(stored.language, "settings.saved", { directory: stored.config_directory }));
     } catch (reason) {
       // Keep the draft intact so the user can correct the path and retry.
@@ -370,6 +375,7 @@ export function SettingsPanel({
           >
             {LANGUAGES.map((option) => <option key={option.value} value={option.value}>{t(option.labelKey)}</option>)}
           </select>
+          <span className="hint">{t("settings.languageHint")}</span>
         </label>
 
         <label className="field">
