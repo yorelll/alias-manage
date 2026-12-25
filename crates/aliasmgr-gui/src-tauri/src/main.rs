@@ -46,6 +46,8 @@ fn main() {
             commands::import_pick_file,
             commands::config_get,
             commands::config_save,
+            commands::open_config_dir,
+            commands::export_aliases,
             commands::uninstall_preview,
             commands::uninstall_confirm,
             commands::overridden_definitions,

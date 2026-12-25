@@ -296,6 +296,22 @@ fn conflicts_within_file(name: &str, powershell: bool, accepted: &[AliasRecord])
         .any(|record| record.name.to_lowercase() == folded && contains_powershell(&record.shells))
 }
 
+/// Returns the target when it is an absolute path for another platform's
+/// filesystem (Windows drive or UNC path on a non-Windows host).
+fn incompatible_platform_target(executable: &str) -> Option<&str> {
+    if cfg!(windows) {
+        return None;
+    }
+    let trimmed = executable.trim();
+    let bytes = trimmed.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    let unc = trimmed.starts_with("\\\\");
+    (drive || unc).then_some(trimmed)
+}
+
 pub fn import_records(
     mut aliases: Vec<AliasRecord>,
     existing: &BTreeMap<String, AliasRecord>,
@@ -313,6 +329,18 @@ pub fn import_records(
             report.warnings.push(format!(
                 "relative path requires a selected base directory: {}",
                 sanitized_name(&alias.name)
+            ));
+            report.skipped.push(alias.name);
+            continue;
+        }
+        // A Windows drive/UNC target cannot run on a POSIX host (the generated
+        // shell wrapper would fail validation at sync time and break every
+        // shell in the batch). Skip it up front with an explicit reason.
+        if let Some(target) = incompatible_platform_target(&alias.executable) {
+            report.warnings.push(format!(
+                "target path cannot run on this platform: {} ({})",
+                sanitized_name(&alias.name),
+                sanitized_name(target)
             ));
             report.skipped.push(alias.name);
             continue;
@@ -1102,6 +1130,40 @@ mod tests {
             warning.contains("not absolute on this platform"),
             "{warning}"
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_target_paths_are_skipped_with_a_platform_warning() {
+        let windows_alias = AliasRecord {
+            name: "edge-windows-path".into(),
+            executable: r"C:\Tools\app.exe".into(),
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        let report =
+            import_records(vec![windows_alias], &BTreeMap::new(), ConflictStrategy::Ask).unwrap();
+        assert!(report.imported.is_empty());
+        assert_eq!(report.skipped, vec!["edge-windows-path".to_string()]);
+        assert!(report.accepted_records.is_empty());
+        let warning = report
+            .warnings
+            .iter()
+            .find(|warning| warning.contains("target path cannot run on this platform"))
+            .unwrap_or_else(|| panic!("missing platform warning: {:?}", report.warnings));
+        assert!(warning.contains("edge-windows-path"), "{warning}");
+        assert!(warning.contains(r"C:\Tools\app.exe"), "{warning}");
+
+        // POSIX targets still import normally on POSIX hosts.
+        let posix_alias = AliasRecord {
+            name: "posix-ok".into(),
+            executable: "/usr/bin/env".into(),
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        let report =
+            import_records(vec![posix_alias], &BTreeMap::new(), ConflictStrategy::Ask).unwrap();
+        assert_eq!(report.imported, vec!["posix-ok".to_string()]);
     }
 
     #[cfg(unix)]

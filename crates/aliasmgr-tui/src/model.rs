@@ -234,6 +234,8 @@ fn field_for_error(error: &AliasError) -> Option<Field> {
                 Some(Field::Shells)
             } else if message.contains("restriction") {
                 Some(Field::RestrictionPaths)
+            } else if message.contains("working directory") {
+                Some(Field::WorkingDirectory)
             } else {
                 None
             }
@@ -330,8 +332,21 @@ impl AliasDraft {
         language: Language,
         base: &AliasRecord,
     ) -> Result<AliasRecord, DraftError> {
+        self.to_record_with_policy(language, base, true)
+    }
+
+    /// Builds a validated record using the shared `runtime.allow_relative_paths`
+    /// policy: a relative working directory is rejected unless the setting is on.
+    pub fn to_record_with_policy(
+        &self,
+        language: Language,
+        base: &AliasRecord,
+        allow_relative_paths: bool,
+    ) -> Result<AliasRecord, DraftError> {
         let record = self.build_record_in(language, base)?;
         validate_alias(&record).map_err(DraftError::from)?;
+        aliasmgr_core::validation::validate_working_directory(&record, allow_relative_paths)
+            .map_err(DraftError::from)?;
         Ok(record)
     }
 
@@ -1421,6 +1436,45 @@ mod tests {
             editor.validate_now().unwrap().working_directory.as_deref(),
             Some("/tmp/work")
         );
+    }
+
+    #[test]
+    fn relative_working_directory_follows_the_shared_policy() {
+        let mut editor = Editor::new(None);
+        editor.draft.name = "gs".into();
+        editor.draft.executable = "git".into();
+        editor.draft.working_directory = "relative/dir".into();
+        let error = editor
+            .draft
+            .to_record_with_policy(Language::En, &editor.base, false)
+            .unwrap_err();
+        assert_eq!(error.field, Some(Field::WorkingDirectory));
+        assert!(error
+            .message
+            .contains("working directory must be an absolute path"));
+        assert!(
+            editor
+                .draft
+                .to_record_with_policy(Language::En, &editor.base, true)
+                .is_ok(),
+            "allow_relative_paths=true permits the draft"
+        );
+
+        let absolute = if cfg!(windows) {
+            "C:\\work"
+        } else {
+            "/tmp/work"
+        };
+        editor.draft.working_directory = absolute.into();
+        assert!(editor
+            .draft
+            .to_record_with_policy(Language::En, &editor.base, false)
+            .is_ok());
+        editor.draft.working_directory = "~/project".into();
+        assert!(editor
+            .draft
+            .to_record_with_policy(Language::En, &editor.base, false)
+            .is_ok());
     }
 
     #[test]

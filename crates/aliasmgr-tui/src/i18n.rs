@@ -302,7 +302,7 @@ text_keys! {
     EffectBackups => ("  backups.rc_keep/generated_keep/db_keep and logs.keep_files apply to future rotations.", "  backups.rc_keep/generated_keep/db_keep 与 logs.keep_files 作用于后续轮转。"),
     EffectDefaultShell => ("  runtime.default_shell is saved to shared config but is not currently consumed by the CLI or this TUI.", "  runtime.default_shell 会保存到共享配置，但目前 CLI 与 TUI 不会使用它。"),
     EffectLanguage => ("  runtime.language is the shared language mode (default en, en/zh). L toggles it here; changing Settings persists it immediately for CLI, GUI and this TUI.", "  runtime.language 是共享语言模式（默认 en，支持 en/zh）。在此按 L 可切换；在设置中更改会立即持久化，供 CLI、GUI 和本 TUI 使用。"),
-    EffectAllowRelative => ("  allow_relative_paths is a shared config switch; the TUI does not gate its own input on it.", "  allow_relative_paths 是共享配置开关；TUI 不会据此限制自身输入。"),
+    EffectAllowRelative => ("  allow_relative_paths also governs alias working directories: when off, the TUI, CLI and GUI reject relative working directories.", "  allow_relative_paths 同时约束别名工作目录：关闭时，TUI、CLI 与 GUI 都会拒绝相对工作目录。"),
     EffectAutoSync => ("  runtime.auto_sync runs one background sync after each successful TUI write; s remains the manual retry.", "  runtime.auto_sync 会在每次成功的 TUI 写入后运行一次后台同步；s 仍可手动重试。"),
     EffectShellPanel => ("  Shell integration panel: enabled intent, detection, loader status/path, path overrides, preview + apply.", "  Shell 集成面板：启用意图、检测、加载器状态/路径、路径覆盖、预览与应用。"),
     SettingsFieldShellIntegration => ("shells.enabled (shell integration panel)", "shells.enabled（Shell 集成面板）"),

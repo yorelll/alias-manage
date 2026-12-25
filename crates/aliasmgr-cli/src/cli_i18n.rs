@@ -18,7 +18,12 @@
 //! hold both `en` and `zh` values side by side, so no locale-specific user
 //! text is scattered through the command implementations.
 
-use aliasmgr_core::{config::AppPaths, error::AliasError};
+use aliasmgr_core::{
+    config::AppPaths,
+    doctor::{DoctorFinding, STALE_ACTION_MANUAL, STALE_ACTION_SYNC},
+    error::AliasError,
+    model::ShellKind,
+};
 use clap::{Command, CommandFactory};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -903,6 +908,87 @@ pub fn import_sync_shells(language: CliLanguage, failures: &str) -> String {
             "imported records were saved, but these shells failed to sync: {failures}. Run `aliasmgr sync` or `aliasmgr doctor`."
         )
     }
+}
+
+fn doctor_shell_name(shell: &ShellKind) -> &'static str {
+    match shell {
+        ShellKind::Bash => "Bash",
+        ShellKind::Zsh => "Zsh",
+        ShellKind::PowerShell5 => "PowerShell 5.1",
+        ShellKind::PowerShell7 => "PowerShell 7",
+        ShellKind::Fish => "Fish",
+        ShellKind::PosixSh => "POSIX sh",
+    }
+}
+
+/// Localized headline for a Doctor finding. English mode maps the stable
+/// finding code so `doctor` and `doctor --format json` follow the configured
+/// language instead of leaking the core's Chinese fallback text; Chinese mode
+/// keeps the core wording unchanged.
+pub fn doctor_finding_message(language: CliLanguage, finding: &DoctorFinding) -> String {
+    if language.is_zh() {
+        return finding.message.clone();
+    }
+    let shell = finding
+        .shell
+        .as_ref()
+        .map(doctor_shell_name)
+        .unwrap_or("Global");
+    match finding.code {
+        "database_missing" => "Database file is missing".into(),
+        "generated_missing" => format!("Generated file missing: {shell}"),
+        "generated_unreadable" => format!("Generated file unreadable: {shell}"),
+        "generated_modified" => format!("Generated file modified: {shell}"),
+        "render_failed" => format!("Failed to render expected content: {shell}"),
+        "sync_failed" => format!("Sync failed for {shell}"),
+        "loader_missing" => format!("Loader block not installed for {shell}"),
+        "loader_unsafe" => format!("Shell {shell} loader block markers are invalid"),
+        "loader_permission" => format!("Shell {shell} profile access denied"),
+        "loader_io" => format!("Shell {shell} profile read failed"),
+        "loader_unreadable" => format!("Shell {shell} profile unreadable"),
+        "config_invalid" => "Configuration file is invalid".into(),
+        "loader_shared_path" => {
+            "Shell profile path is shared by multiple shells and can only load part of the generated files"
+                .into()
+        }
+        "stale" => format!("Generated file for {shell} is out of date"),
+        "unreliable_filesystem" => "Filesystem reliability cannot be established".into(),
+        _ => finding.message.clone(),
+    }
+}
+
+/// Localized suggested action for a Doctor finding (English mapping; Chinese
+/// keeps the core action text).
+pub fn doctor_finding_action(language: CliLanguage, finding: &DoctorFinding) -> Option<String> {
+    let action = finding.action.as_ref()?;
+    if language.is_zh() {
+        return Some(action.clone());
+    }
+    if finding.code == "stale" {
+        return Some(if action == STALE_ACTION_SYNC {
+            "Run sync".into()
+        } else if action == STALE_ACTION_MANUAL {
+            "This shell has no aliases; delete its generated file manually, or create an alias and sync again".into()
+        } else {
+            action.clone()
+        });
+    }
+    let mapped = match finding.code {
+        "database_missing" => "Create or choose a config directory",
+        "generated_missing" | "generated_unreadable" | "generated_modified" | "stale" => {
+            "Run sync for this shell"
+        }
+        "sync_failed" | "render_failed" => "Check the error detail, then run sync again",
+        "loader_missing" => "Reinstall shell integration",
+        "loader_unsafe" => "Fix the Alias Manager markers, then retry",
+        "loader_permission" => "Fix the shell profile permissions, then retry",
+        "loader_io" | "loader_unreadable" => "Check that the shell profile is readable, then retry",
+        "config_invalid" => "Fix config.toml, then retry",
+        "loader_shared_path" => "Configure a distinct profile path for each shell",
+        "unreliable_filesystem" => "Move the config directory to a local disk",
+        _ => return Some(action.clone()),
+    };
+    Some(mapped.into())
 }
 
 /// Formats an `AliasError` for stderr. English keeps the core `Display` text

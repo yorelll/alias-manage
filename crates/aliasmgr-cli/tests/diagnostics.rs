@@ -5,7 +5,9 @@ fn doctor_reports_missing_configuration_and_reload_print_is_stable() {
     let root = std::env::temp_dir().join(format!("aliasmgr-doctor-{}", std::process::id()));
     let root_string = root.to_string_lossy().to_string();
     let findings = commands::doctor(Some(&root_string)).unwrap();
-    assert!(findings.iter().any(|finding| finding.contains("数据库")));
+    assert!(findings
+        .iter()
+        .any(|finding| finding.contains("Database file is missing")));
     assert!(commands::reload_print(Some(&root_string), "bash").contains("bash.sh"));
     assert!(commands::reload_print(Some(&root_string), "zsh").contains("zsh.sh"));
     assert!(commands::reload_print(Some(&root_string), "powershell5").contains("powershell5.ps1"));
@@ -197,7 +199,7 @@ fn doctor_probes_installed_and_uninstalled_loaders_and_only_referenced_shells() 
     assert!(
         findings
             .iter()
-            .any(|finding| finding.contains("加载块未安装")),
+            .any(|finding| finding.contains("Loader block not installed for Bash")),
         "a synced shell without a loader must be reported: {findings:?}"
     );
     assert!(
@@ -212,7 +214,7 @@ fn doctor_probes_installed_and_uninstalled_loaders_and_only_referenced_shells() 
     assert!(
         findings
             .iter()
-            .all(|finding| !finding.contains("加载块未安装")),
+            .all(|finding| !finding.contains("Loader block not installed for Bash")),
         "an installed loader must clear the finding: {findings:?}"
     );
 
@@ -221,7 +223,7 @@ fn doctor_probes_installed_and_uninstalled_loaders_and_only_referenced_shells() 
     assert!(
         findings
             .iter()
-            .any(|finding| finding.contains("加载块未安装")),
+            .any(|finding| finding.contains("Loader block not installed for Bash")),
         "an uninstalled loader must be reported again: {findings:?}"
     );
     let _ = std::fs::remove_dir_all(root);
@@ -245,7 +247,9 @@ fn doctor_reports_manual_generated_file_edits() {
 
     let clean = commands::doctor(Some(&config_dir)).unwrap();
     assert!(
-        !clean.iter().any(|finding| finding.contains("校验和不匹配")),
+        !clean
+            .iter()
+            .any(|finding| finding.contains("Generated file modified")),
         "clean generated file must not be reported: {clean:?}"
     );
 
@@ -257,7 +261,7 @@ fn doctor_reports_manual_generated_file_edits() {
     assert!(
         findings
             .iter()
-            .any(|finding| finding.contains("生成文件校验和不匹配（可能被手工修改）")),
+            .any(|finding| finding.contains("Generated file modified: Bash")),
         "tampered file must be reported: {findings:?}"
     );
     let _ = std::fs::remove_dir_all(root);

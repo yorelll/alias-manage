@@ -12,7 +12,7 @@ use aliasmgr_core::{
     },
     shell_setup,
     storage::Database,
-    validation::validate_alias,
+    validation::{validate_alias, validate_working_directory},
 };
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -45,6 +45,14 @@ fn database(config_dir: Option<&str>) -> Result<Database, AliasError> {
 
 fn paths_for(config_dir: Option<&str>) -> AppPaths {
     AppPaths::discover(config_dir.map(Path::new))
+}
+
+/// Shared `runtime.allow_relative_paths` switch for working-directory checks.
+fn allow_relative_paths(config_dir: Option<&str>) -> Result<bool, AliasError> {
+    Ok(paths_for(config_dir)
+        .load_config()?
+        .runtime
+        .allow_relative_paths)
 }
 
 /// Reads the shared language mode, normalizing legacy/corrupt values to `en`.
@@ -313,6 +321,7 @@ pub fn add(config_dir: Option<&str>, args: &AddArgs) -> Result<AliasRecord, Alia
     }
     normalize_restriction(&mut alias.restriction);
     validate_alias(&alias)?;
+    validate_working_directory(&alias, allow_relative_paths(config_dir)?)?;
     preflight_target_shells(
         config_dir,
         &alias.shells,
@@ -496,6 +505,7 @@ pub fn update(config_dir: Option<&str>, args: &UpdateArgs) -> Result<AliasRecord
         alias.pass_args = true;
     }
     validate_alias(&alias)?;
+    validate_working_directory(&alias, allow_relative_paths(config_dir)?)?;
     preflight_target_shells(
         config_dir,
         &alias.shells,
@@ -541,6 +551,7 @@ pub fn rename_with_sync(
     }
     alias.name = new.into();
     validate_alias(&alias)?;
+    validate_working_directory(&alias, allow_relative_paths(config_dir)?)?;
     alias.record_checksum = record_checksum(&alias)?;
     let changed = database.update_alias(&alias)?;
     if changed {
@@ -861,23 +872,27 @@ fn diagnose_findings(
 }
 
 pub fn doctor(config_dir: Option<&str>) -> Result<Vec<String>, AliasError> {
+    let language = cli_i18n::current_language();
     Ok(diagnose_findings(config_dir)?
         .into_iter()
-        .map(|finding| match finding.detail {
-            Some(detail)
-                if matches!(
-                    finding.code,
-                    "sync_failed"
-                        | "config_invalid"
-                        | "loader_unsafe"
-                        | "loader_permission"
-                        | "loader_io"
-                        | "loader_unreadable"
-                ) =>
-            {
-                format!("{}: {detail}", finding.message)
+        .map(|finding| {
+            let message = cli_i18n::doctor_finding_message(language, &finding);
+            match finding.detail {
+                Some(detail)
+                    if matches!(
+                        finding.code,
+                        "sync_failed"
+                            | "config_invalid"
+                            | "loader_unsafe"
+                            | "loader_permission"
+                            | "loader_io"
+                            | "loader_unreadable"
+                    ) =>
+                {
+                    format!("{message}: {detail}")
+                }
+                _ => message,
             }
-            _ => finding.message,
         })
         .collect())
 }
@@ -895,14 +910,18 @@ struct DoctorFindingJson {
 /// Machine-readable Doctor report for non-interactive use. Supplying
 /// `--format` never opens the interactive screen.
 pub fn doctor_json(config_dir: Option<&str>) -> Result<String, AliasError> {
+    let language = cli_i18n::current_language();
     let findings = diagnose_findings(config_dir)?
         .into_iter()
         .map(|finding| DoctorFindingJson {
-            shell: finding.shell.map(|shell| shell.as_str().to_string()),
+            shell: finding
+                .shell
+                .as_ref()
+                .map(|shell| shell.as_str().to_string()),
             severity: finding.severity,
             code: finding.code,
-            message: finding.message,
-            action: finding.action,
+            message: cli_i18n::doctor_finding_message(language, &finding),
+            action: cli_i18n::doctor_finding_action(language, &finding),
             detail: finding.detail,
         })
         .collect::<Vec<_>>();

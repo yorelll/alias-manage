@@ -155,7 +155,7 @@ fn deletions_keep_revisions_monotonic_and_doctor_detects_staleness() {
     assert!(
         findings
             .iter()
-            .any(|finding| finding.contains("过期") && finding.contains("Bash")),
+            .any(|finding| finding.contains("out of date") && finding.contains("Bash")),
         "delete must leave bash stale: {findings:?}"
     );
 

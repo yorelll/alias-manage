@@ -548,6 +548,27 @@ pub struct ShellSyncOutcome {
     pub loader_error_code: Option<String>,
 }
 
+/// Stable code for a generated-content failure reported inside a sync receipt.
+/// Render/validation errors carry only their message, so classify by the
+/// stable core error prefixes; front ends localize the resulting code.
+fn render_failure_code(message: &str) -> &'static str {
+    if message.starts_with("target is missing:") {
+        "sync_target_missing"
+    } else if message.starts_with("generated file failed syntax check:") {
+        "sync_syntax"
+    } else if message.starts_with("invalid alias")
+        || message.starts_with("invalid argument template")
+        || message.starts_with("advanced shell mode")
+        || message.starts_with("name is reserved")
+    {
+        "sync_invalid_alias"
+    } else if message.starts_with("shell is not installed") {
+        "sync_unsupported"
+    } else {
+        "sync_failed"
+    }
+}
+
 /// Stable code for an I/O failure that can be attributed to one shell.
 fn io_failure_code(error: &AliasError) -> Option<&'static str> {
     match error {
@@ -769,8 +790,14 @@ fn sync_with_database_shells(
         };
         for result in receipt.results {
             let generated_path = paths.generated_path(result.shell.as_str());
-            let error_code =
-                (result.status == ShellStatus::Failed).then(|| "sync_failed".to_string());
+            let error_code = (result.status == ShellStatus::Failed).then(|| {
+                result
+                    .error
+                    .as_deref()
+                    .map(render_failure_code)
+                    .unwrap_or("sync_failed")
+                    .to_string()
+            });
             results.push(ShellSyncOutcome {
                 shell: result.shell,
                 status: result.status,
@@ -1844,7 +1871,7 @@ mod tests {
     }
 
     #[test]
-    fn syntax_failures_carry_the_generic_sync_failed_code() {
+    fn render_failures_carry_specific_stable_codes() {
         let root = sync_root("failure-code");
         let database = crate::storage::Database::open(root.join("aliases.db")).unwrap();
         database
@@ -1856,11 +1883,69 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        // A path-like target that does not exist fails validation with the
+        // real "target is missing" reason instead of a generic render error.
+        let missing = if cfg!(windows) {
+            "C:\\definitely-missing\\app.exe"
+        } else {
+            "/definitely-missing/app"
+        };
+        database
+            .insert_alias(&AliasRecord {
+                name: "missing".into(),
+                executable: missing.into(),
+                shells: vec![ShellKind::Zsh],
+                ..Default::default()
+            })
+            .unwrap();
         drop(database);
 
         let run = sync_config_dir(&root).unwrap();
+        let bad = run
+            .results
+            .iter()
+            .find(|result| result.shell == ShellKind::Zsh)
+            .unwrap();
+        assert_eq!(bad.status, ShellStatus::Failed);
+        // Both aliases render into the same shell file; whichever fails first
+        // determines the code, so check the classifier directly as well.
+        assert!(matches!(
+            render_failure_code("target is missing: C:\\Tools\\app.exe"),
+            "sync_target_missing"
+        ));
+        assert!(matches!(
+            render_failure_code("generated file failed syntax check: boom"),
+            "sync_syntax"
+        ));
+        assert!(matches!(
+            render_failure_code("advanced shell mode is unsupported"),
+            "sync_invalid_alias"
+        ));
+        assert!(matches!(
+            render_failure_code("shell is not installed"),
+            "sync_unsupported"
+        ));
+        assert!(matches!(
+            render_failure_code("something else"),
+            "sync_failed"
+        ));
+
+        // Only the missing target remains: its failure carries the precise code.
+        let database = crate::storage::Database::open(root.join("aliases.db")).unwrap();
+        let bad = database.get_alias_by_name("bad").unwrap().unwrap();
+        database.delete_alias(bad.id).unwrap();
+        drop(database);
+        let run = sync_config_dir(&root).unwrap();
         assert_eq!(run.results[0].status, ShellStatus::Failed);
-        assert_eq!(run.results[0].error_code.as_deref(), Some("sync_failed"));
+        assert_eq!(
+            run.results[0].error_code.as_deref(),
+            Some("sync_target_missing")
+        );
+        assert!(run.results[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("target is missing"));
         let _ = fs::remove_dir_all(root);
     }
 

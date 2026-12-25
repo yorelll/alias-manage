@@ -3572,8 +3572,18 @@ impl App {
             }
         }
         let language = self.lang;
+        let allow_relative_paths = aliasmgr_core::config::AppPaths {
+            root: self.root.clone(),
+        }
+        .load_config()
+        .map(|config| config.runtime.allow_relative_paths)
+        .unwrap_or(false);
         let prepared = match &mut self.screen {
-            Screen::Editor(editor) => match editor.draft.to_record_in(language, &editor.base) {
+            Screen::Editor(editor) => match editor.draft.to_record_with_policy(
+                language,
+                &editor.base,
+                allow_relative_paths,
+            ) {
                 Ok(record) => {
                     editor.error = None;
                     editor.saving = true;

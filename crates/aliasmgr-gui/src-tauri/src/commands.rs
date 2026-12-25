@@ -358,6 +358,14 @@ fn render_shell_preview(alias: &AliasRecord, shell: &ShellKind) -> Result<String
 #[tauri::command]
 pub fn preview_alias(alias: AliasDto) -> Result<Vec<ShellPreviewDto>, String> {
     let record = dto_to_alias(alias)?;
+    // Same working-directory policy as create/update so Preview cannot accept
+    // a draft that Save will reject.
+    let allow_relative = AppPaths::discover(None)
+        .load_config()
+        .map(|config| config.runtime.allow_relative_paths)
+        .unwrap_or(false);
+    aliasmgr_core::validation::validate_working_directory(&record, allow_relative)
+        .map_err(|error| error.to_string())?;
     // Previews are display output: mask sensitive environment values with the
     // same rule the CLI `get` command and export/import filtering use, while
     // leaving the user's draft and the rendered command structure intact.
@@ -392,6 +400,11 @@ pub fn create_alias(mut alias: AliasDto) -> Result<SaveAliasResult, String> {
     let config = current_shell_config(&paths)?;
     alias.id = uuid::Uuid::new_v4().to_string();
     let record = dto_to_alias(alias)?;
+    aliasmgr_core::validation::validate_working_directory(
+        &record,
+        config.runtime.allow_relative_paths,
+    )
+    .map_err(|error| error.to_string())?;
     let preflight = preflight_for(&paths, &config, &record.shells)?;
     if !preflight.ok {
         return Ok(SaveAliasResult {
@@ -423,6 +436,11 @@ pub fn update_alias(alias: AliasDto) -> Result<SaveAliasResult, String> {
     let paths = AppPaths::discover(None);
     let config = current_shell_config(&paths)?;
     let record = dto_to_alias(alias)?;
+    aliasmgr_core::validation::validate_working_directory(
+        &record,
+        config.runtime.allow_relative_paths,
+    )
+    .map_err(|error| error.to_string())?;
     let preflight = preflight_for(&paths, &config, &record.shells)?;
     if !preflight.ok {
         return Ok(SaveAliasResult {
@@ -1231,6 +1249,43 @@ pub fn shell_dismiss_detected(shells: Vec<String>) -> Result<Vec<ShellStatusDto>
     shell_statuses(&paths, &config)
 }
 
+/// Validate typed executable/profile overrides before planning or applying a
+/// shell setup. Returns stable `setup_*` codes the editor localizes next to the
+/// offending field; empty values and the clear sentinel mean "use defaults".
+fn validate_shell_path_overrides(
+    executable: Option<&str>,
+    profile: Option<&str>,
+) -> Result<(), String> {
+    let check_absolute = |label: &str, raw: &str| -> Result<PathBuf, String> {
+        let path = aliasmgr_core::config::expand_home_path(std::path::Path::new(raw));
+        if !path.is_absolute() {
+            return Err(format!(
+                "setup_config: {label} must be absolute (a leading ~ is expanded): {raw}"
+            ));
+        }
+        Ok(path)
+    };
+    let is_real =
+        |value: &str| !value.is_empty() && value != aliasmgr_core::shell_setup::CLEAR_OVERRIDE;
+    if let Some(raw) = executable.map(str::trim).filter(|value| is_real(value)) {
+        let path = check_absolute("executable path", raw)?;
+        if !path.is_file() {
+            return Err(format!("setup_executable_missing: {}", path.display()));
+        }
+    }
+    if let Some(raw) = profile.map(str::trim).filter(|value| is_real(value)) {
+        let path = check_absolute("profile path", raw)?;
+        if path.exists() {
+            if !path.is_file() {
+                return Err(format!("setup_profile_missing: {}", path.display()));
+            }
+        } else if !path.parent().is_some_and(|parent| parent.is_dir()) {
+            return Err(format!("setup_profile_missing: {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
 /// Tauri command: preview one shell setup without writing anything.
 #[tauri::command(async)]
 pub fn shell_setup_plan(
@@ -1239,6 +1294,7 @@ pub fn shell_setup_plan(
     profile: Option<String>,
 ) -> Result<ShellSetupPlanDto, String> {
     let kind = shell_from_str(&shell)?;
+    validate_shell_path_overrides(executable.as_deref(), profile.as_deref())?;
     let executable = non_empty_path(executable);
     let profile = non_empty_path(profile);
     let paths = AppPaths::discover(None);
@@ -1349,6 +1405,7 @@ pub fn shell_setup_apply(
     profile: Option<String>,
 ) -> Result<ShellSetupOutcomeDto, String> {
     let kind = shell_from_str(&shell)?;
+    validate_shell_path_overrides(executable.as_deref(), profile.as_deref())?;
     let options = ShellSetupOptions {
         executable: non_empty_path(executable),
         profile: non_empty_path(profile),
@@ -1729,6 +1786,98 @@ pub fn import_confirm(file: String) -> Result<ImportPreviewDto, String> {
         auto_sync_full(&paths)
     };
     Ok(import_dto(report.into_public(), auto_sync))
+}
+
+/// Write the shared CLI-compatible export file (format from the extension;
+/// anything other than `.toml` is JSON). Sensitive environment variables are
+/// omitted by the core exporter, exactly like `aliasmgr export`.
+fn export_records_to_path(path: &std::path::Path, aliases: &[AliasRecord]) -> Result<(), String> {
+    let normalized = if path.extension().is_none() {
+        path.with_extension("json")
+    } else {
+        path.to_path_buf()
+    };
+    let is_toml = normalized
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"));
+    if is_toml {
+        transfer::export_toml(&normalized, aliases)
+    } else {
+        transfer::export_json(&normalized, aliases)
+    }
+    .map_err(|error| error.to_string())
+}
+
+/// Serializable result of a GUI export.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportOutcomeDto {
+    pub path: String,
+    pub count: usize,
+}
+
+/// Tauri command: export every alias through the native save dialog.
+///
+/// Reads the existing database read-only (a missing database exports an empty
+/// file instead of being created). Returns `None` when the dialog is cancelled.
+#[tauri::command(async)]
+pub fn export_aliases(window: tauri::Window) -> Result<Option<ExportOutcomeDto>, String> {
+    let paths = AppPaths::discover(None);
+    let database_path = paths.root.join("aliases.db");
+    let aliases = if database_path.exists() {
+        let database =
+            Database::open_read_only(&database_path).map_err(|error| error.to_string())?;
+        database.list_aliases().map_err(|error| error.to_string())?
+    } else {
+        Vec::new()
+    };
+    let dialog = rfd::FileDialog::new()
+        .add_filter("Alias Manager export (JSON)", &["json"])
+        .add_filter("Alias Manager export (TOML)", &["toml"])
+        .set_file_name("aliases-export.json")
+        .set_parent(&window);
+    let Some(selected) = dialog.save_file() else {
+        return Ok(None);
+    };
+    // A save-dialog result without an extension defaults to JSON.
+    let target = if selected.extension().is_none() {
+        selected.with_extension("json")
+    } else {
+        selected
+    };
+    export_records_to_path(&target, &aliases)?;
+    Ok(Some(ExportOutcomeDto {
+        path: target.to_string_lossy().into_owned(),
+        count: aliases.len(),
+    }))
+}
+
+/// Open the resolved config directory in the platform file manager. Used by
+/// the aliases error state when the database cannot be loaded. The path is
+/// resolved by AppPaths, never supplied by the frontend.
+#[tauri::command(async)]
+pub fn open_config_dir() -> Result<String, String> {
+    let paths = AppPaths::discover(None);
+    if !paths.root.exists() {
+        return Err("config directory does not exist".into());
+    }
+    let mut command = if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(&paths.root);
+        command
+    } else if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("open");
+        command.arg(&paths.root);
+        command
+    } else {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(&paths.root);
+        command
+    };
+    command
+        .spawn()
+        .map_err(|error| format!("could not open the config directory: {error}"))?;
+    Ok(paths.root.to_string_lossy().into_owned())
 }
 
 #[tauri::command(async)]
@@ -3795,7 +3944,11 @@ mod tests {
         assert_eq!(bash.status, "ok");
         assert_eq!(bash.error_code, None);
         assert_eq!(zsh.status, "failed");
-        assert_eq!(zsh.error_code.as_deref(), Some("sync_failed"));
+        assert_eq!(
+            zsh.error_code.as_deref(),
+            Some("sync_invalid_alias"),
+            "an unsupported alias mode carries a specific code, not the generic render failure"
+        );
         assert!(zsh
             .error
             .as_deref()
@@ -6001,5 +6154,238 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
         let error = read_picked_import_file(&directory).unwrap_err();
         assert!(error.starts_with("import_unreadable:dir.json"), "{error}");
         let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn sync_aliases_reports_a_missing_target_with_its_path() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("sync-target-missing");
+        let database = Database::open(config.root.join("aliases.db")).unwrap();
+        let missing = if cfg!(windows) {
+            r"C:\definitely-missing\app.exe"
+        } else {
+            "/definitely-missing/app"
+        };
+        database
+            .insert_alias(&AliasRecord {
+                name: "gone".into(),
+                executable: missing.into(),
+                shells: vec![ShellKind::Zsh],
+                ..Default::default()
+            })
+            .unwrap();
+        drop(database);
+
+        let run = sync_aliases().unwrap();
+        assert!(run.failed);
+        let zsh = run
+            .results
+            .iter()
+            .find(|result| result.shell == "zsh")
+            .unwrap();
+        assert_eq!(zsh.status, "failed");
+        assert_eq!(zsh.error_code.as_deref(), Some("sync_target_missing"));
+        assert!(zsh
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("target is missing"));
+        assert!(zsh.error.as_deref().unwrap_or("").contains(missing));
+    }
+
+    #[test]
+    fn alias_working_directory_policy_matches_allow_relative_paths() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("cwd-policy");
+        configure_powershell_profiles(&config.root);
+
+        let mut dto = preview_dto();
+        dto.working_directory = Some("relative/dir".into());
+        let error = preview_alias(dto.clone()).unwrap_err();
+        assert!(
+            error.contains("working directory must be an absolute path"),
+            "{error}"
+        );
+        assert!(error.contains("allow_relative_paths"), "{error}");
+
+        let mut absolute = dto.clone();
+        absolute.working_directory = Some(config.root.join("work").to_string_lossy().into_owned());
+        assert!(preview_alias(absolute).is_ok());
+
+        let paths = AppPaths {
+            root: config.root.clone(),
+        };
+        let mut saved = paths.load_config().unwrap();
+        saved.runtime.allow_relative_paths = true;
+        saved.save(&paths).unwrap();
+        assert!(
+            preview_alias(dto).is_ok(),
+            "allow_relative_paths=true must permit a relative working directory in the GUI"
+        );
+    }
+
+    #[test]
+    fn shell_setup_overrides_report_specific_missing_path_errors() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let temp = TempConfig::new("shell-override-errors");
+        let paths = AppPaths {
+            root: temp.root.clone(),
+        };
+        save_shell_config(&paths, &shell_config(&temp.root));
+
+        let missing_executable = temp.root.join("no-such-bash");
+        let error = shell_setup_plan(
+            "bash".into(),
+            Some(missing_executable.to_string_lossy().into_owned()),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.starts_with("setup_executable_missing:"), "{error}");
+        assert!(error.contains("no-such-bash"), "{error}");
+        let apply_error = shell_setup_apply(
+            "bash".into(),
+            Some(missing_executable.to_string_lossy().into_owned()),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            apply_error.starts_with("setup_executable_missing:"),
+            "{apply_error}"
+        );
+
+        let missing_profile = temp.root.join("missing-dir").join("bashrc");
+        let error = shell_setup_plan(
+            "bash".into(),
+            None,
+            Some(missing_profile.to_string_lossy().into_owned()),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("setup_profile_missing:"), "{error}");
+        let apply_error = shell_setup_apply(
+            "bash".into(),
+            None,
+            Some(missing_profile.to_string_lossy().into_owned()),
+        )
+        .unwrap_err();
+        assert!(
+            apply_error.starts_with("setup_profile_missing:"),
+            "{apply_error}"
+        );
+
+        let relative =
+            shell_setup_plan("bash".into(), None, Some("relative/.bashrc".into())).unwrap_err();
+        assert!(relative.starts_with("setup_config:"), "{relative}");
+        assert!(relative.contains("must be absolute"), "{relative}");
+
+        // Existing executable and a profile with an existing parent directory
+        // are still accepted (a new profile file may be created).
+        let executable = fake_shell(&temp.root, "bash-real");
+        let new_profile = temp.root.join("new-bashrc");
+        let plan = shell_setup_plan(
+            "bash".into(),
+            Some(executable.to_string_lossy().into_owned()),
+            Some(new_profile.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.preview_target.as_deref(),
+            Some(new_profile.to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
+    fn export_records_to_path_writes_json_or_toml_without_sensitive_values() {
+        let root = std::env::temp_dir().join(format!(
+            "aliasmgr-gui-export-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut alias = AliasRecord {
+            name: "deploy".into(),
+            executable: "git".into(),
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        alias
+            .environment
+            .insert("API_TOKEN".into(), "super-secret".into());
+        alias.environment.insert("MODE".into(), "fast".into());
+        let aliases = vec![alias];
+
+        let json_path = root.join("aliases-export.json");
+        export_records_to_path(&json_path, &aliases).unwrap();
+        let json_text = std::fs::read_to_string(&json_path).unwrap();
+        assert!(json_text.contains("\"deploy\""));
+        assert!(json_text.contains("MODE"));
+        assert!(
+            !json_text.contains("super-secret"),
+            "secrets must be omitted"
+        );
+        assert!(!json_text.contains("API_TOKEN"));
+        let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+        assert_eq!(
+            parsed["format_version"],
+            aliasmgr_core::transfer::FORMAT_VERSION
+        );
+        assert_eq!(
+            parsed["aliases"].as_array().map(|items| items.len()),
+            Some(1)
+        );
+
+        let toml_path = root.join("aliases-export.toml");
+        export_records_to_path(&toml_path, &aliases).unwrap();
+        let toml_text = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(toml_text.contains("deploy"));
+        assert!(!toml_text.contains("super-secret"));
+        assert!(!toml_text.contains("API_TOKEN"));
+
+        // A path without an extension defaults to JSON.
+        let bare = root.join("aliases-export");
+        export_records_to_path(&bare, &aliases).unwrap();
+        assert!(bare.with_extension("json").exists());
+
+        // An empty database exports an empty but valid file.
+        let empty = root.join("empty.json");
+        export_records_to_path(&empty, &[]).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&empty).unwrap()).unwrap();
+        assert_eq!(
+            parsed["aliases"].as_array().map(|items| items.len()),
+            Some(0)
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn doctor_reports_a_finding_for_an_enabled_shell_without_a_loader() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("doctor-enabled-shell");
+        let paths = AppPaths {
+            root: config.root.clone(),
+        };
+        let mut shell_config = aliasmgr_core::config::AppConfig::default();
+        shell_config.shells.enabled = vec!["bash".into()];
+        shell_config.shells.bash_rc_path = Some(config.root.join("bashrc"));
+        shell_config.save(&paths).unwrap();
+
+        let findings = doctor_status().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.code == "loader_missing" && finding.shell.as_deref() == Some("bash")),
+            "an enabled shell with a missing loader must never yield an empty Doctor while the banner warns: {findings:?}"
+        );
     }
 }

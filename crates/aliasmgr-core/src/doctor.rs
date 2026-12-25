@@ -9,6 +9,7 @@ use crate::{
     error::AliasError,
     integration,
     model::{AliasRecord, ShellKind},
+    shell_setup,
     shells::common,
     storage::Database,
     sync,
@@ -279,12 +280,38 @@ pub fn diagnose(
             findings.push(value);
         }
         Ok(config) => {
+            // Enabled shells are exactly what the startup banner checks: an
+            // enabled shell whose loader is invalid or missing must produce a
+            // Doctor finding too, even when no alias targets it yet.
+            let enabled = shell_setup::enabled_shells(&config);
+            let mut probed_shells = loader_shells.clone();
+            for kind in &enabled {
+                probed_shells.insert(kind.clone());
+            }
             let mut groups: BTreeMap<PathBuf, Vec<ShellKind>> = BTreeMap::new();
-            for shell in &loader_shells {
+            for shell in &probed_shells {
                 match integration::loader_target(&config, &paths, shell.as_str()) {
                     Ok(target) => groups.entry(target.path).or_default().push(shell.clone()),
                     // No profile exists for this shell on this platform.
-                    Err(AliasError::ShellNotInstalled) => {}
+                    Err(AliasError::ShellNotInstalled) => {
+                        if enabled.contains(shell) {
+                            let mut value = finding(
+                                Some(shell.clone()),
+                                "warning",
+                                "loader_missing",
+                                format!(
+                                    "Shell {} 加载块未安装（未检测到可执行文件）",
+                                    shell_label(shell)
+                                ),
+                            );
+                            value.action = Some("安装该 Shell 并重新安装 Shell 集成".into());
+                            value.detail = Some(format!(
+                                "shell {} has no profile target on this platform",
+                                shell_label(shell)
+                            ));
+                            findings.push(value);
+                        }
+                    }
                     Err(error) => findings.push(loader_read_finding(shell, &error)),
                 }
             }
@@ -541,6 +568,28 @@ mod tests {
                 && finding_code(&findings, "config_invalid").is_none(),
             "marker errors must have their own headline: {findings:?}"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn enabled_shell_without_a_loader_reports_a_finding_even_without_aliases() {
+        let root = temp_root("enabled-no-loader");
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let mut config = crate::config::AppConfig::default();
+        config.shells.enabled = vec!["bash".into()];
+        config.shells.bash_rc_path = Some(root.join("bashrc"));
+        config.save(&paths).unwrap();
+        let database = Database::open(root.join("aliases.db")).unwrap();
+        let findings = diagnose(&root, true, &database, &[]).unwrap();
+        let missing = finding_code(&findings, "loader_missing")
+            .unwrap_or_else(|| panic!("enabled shell must be diagnosed: {findings:?}"));
+        assert_eq!(missing.shell, Some(ShellKind::Bash));
+        // The startup banner and Doctor now agree: an enabled shell with an
+        // invalid/missing loader is never reported as "No diagnostic findings".
+        assert!(findings
+            .iter()
+            .any(|finding| finding.shell == Some(ShellKind::Bash)));
         let _ = std::fs::remove_dir_all(root);
     }
 

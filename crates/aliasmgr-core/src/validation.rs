@@ -96,6 +96,45 @@ pub fn validate_restriction(alias: &AliasRecord) -> Result<(), AliasError> {
     Ok(())
 }
 
+/// True when `value` is an absolute working directory for this host. A leading
+/// `~` is accepted because generated shell wrappers expand it at run time.
+pub fn is_absolute_working_directory(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+        return true;
+    }
+    Path::new(trimmed).is_absolute()
+}
+
+/// Enforces the shared `runtime.allow_relative_paths` switch on the alias
+/// working directory. GUI, CLI and TUI all call this before saving; a relative
+/// working directory resolves against whatever directory the caller happens to
+/// be in, so it is rejected unless the user explicitly opted in.
+pub fn validate_working_directory(
+    alias: &AliasRecord,
+    allow_relative_paths: bool,
+) -> Result<(), AliasError> {
+    if allow_relative_paths {
+        return Ok(());
+    }
+    let Some(working_directory) = alias.working_directory.as_deref() else {
+        return Ok(());
+    };
+    let trimmed = working_directory.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if !is_absolute_working_directory(trimmed) {
+        return Err(AliasError::InvalidAliasRecord(format!(
+            "working directory must be an absolute path (enable runtime.allow_relative_paths to allow relative paths): {trimmed}"
+        )));
+    }
+    Ok(())
+}
+
 pub fn validate_alias(alias: &AliasRecord) -> Result<(), AliasError> {
     validate_alias_name(&alias.name)?;
     if alias.executable.trim().is_empty() {
@@ -173,6 +212,43 @@ mod tests {
         ));
         value.fixed_args = vec!["{{{{args}}}}".into()];
         assert!(validate_alias(&value).is_ok());
+    }
+
+    #[test]
+    fn working_directory_must_be_absolute_unless_relative_paths_are_allowed() {
+        let mut value = alias("cm");
+        let absolute = if cfg!(windows) {
+            "C:\\work"
+        } else {
+            "/tmp/work"
+        };
+        value.working_directory = Some(absolute.into());
+        assert!(validate_working_directory(&value, false).is_ok());
+        assert!(validate_working_directory(&value, true).is_ok());
+        value.working_directory = Some("relative/dir".into());
+        assert!(matches!(
+            validate_working_directory(&value, false),
+            Err(AliasError::InvalidAliasRecord(message))
+                if message.contains("working directory must be an absolute path")
+                    && message.contains("allow_relative_paths")
+        ));
+        assert!(
+            validate_working_directory(&value, true).is_ok(),
+            "allow_relative_paths=true must permit a relative working directory"
+        );
+        for allowed in ["~", "~/project", "~\\project"] {
+            value.working_directory = Some(allowed.into());
+            assert!(
+                validate_working_directory(&value, false).is_ok(),
+                "{allowed} expands to the home directory"
+            );
+        }
+        for ignored in [None, Some("".into()), Some("   ".into())] {
+            value.working_directory = ignored;
+            assert!(validate_working_directory(&value, false).is_ok());
+        }
+        assert!(is_absolute_working_directory(absolute));
+        assert!(!is_absolute_working_directory("tmp"));
     }
 
     #[test]

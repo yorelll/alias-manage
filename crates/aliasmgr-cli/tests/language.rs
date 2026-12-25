@@ -724,6 +724,54 @@ fn chinese_lifecycle_messages_errors_and_preflight_follow_the_mode() {
 }
 
 #[test]
+fn doctor_json_follows_the_configured_language() {
+    let zh_root = temp_root("zh-doctor-json");
+    write_config(&zh_root, Some("zh"));
+    let zh_output = run(&zh_root, &["doctor", "--format", "json"]);
+    assert!(
+        zh_output.status.success(),
+        "doctor failed: {}",
+        stderr(&zh_output)
+    );
+    let zh_value: serde_json::Value = serde_json::from_slice(&zh_output.stdout).unwrap();
+    let zh_missing = zh_value
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "database_missing")
+        .unwrap();
+    assert_eq!(zh_missing["message"], "数据库文件缺失");
+
+    let en_root = temp_root("en-doctor-json");
+    write_config(&en_root, Some("en"));
+    let en_output = run(&en_root, &["doctor", "--format", "json"]);
+    assert!(
+        en_output.status.success(),
+        "doctor failed: {}",
+        stderr(&en_output)
+    );
+    let en_value: serde_json::Value = serde_json::from_slice(&en_output.stdout).unwrap();
+    let en_missing = en_value
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "database_missing")
+        .unwrap();
+    assert_eq!(en_missing["message"], "Database file is missing");
+    assert_eq!(en_missing["action"], "Create or choose a config directory");
+    assert_eq!(en_missing["code"], "database_missing");
+    let en_text = serde_json::to_string(&en_value).unwrap();
+    assert!(
+        !en_text
+            .chars()
+            .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)),
+        "English configuration must not leak Chinese core text: {en_text}"
+    );
+    let _ = std::fs::remove_dir_all(zh_root);
+    let _ = std::fs::remove_dir_all(en_root);
+}
+
+#[test]
 fn doctor_command_keeps_behavior_in_chinese_mode() {
     let root = temp_root("zh-doctor");
     write_config(&root, Some("zh"));

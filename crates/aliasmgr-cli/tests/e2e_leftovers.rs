@@ -242,7 +242,7 @@ fn binary_doctor_reports_a_tampered_generated_file() {
         stderr(&doctor)
     );
     assert!(
-        stdout(&doctor).contains("生成文件校验和不匹配（可能被手工修改）"),
+        stdout(&doctor).contains("Generated file modified"),
         "stdout: {}",
         stdout(&doctor)
     );

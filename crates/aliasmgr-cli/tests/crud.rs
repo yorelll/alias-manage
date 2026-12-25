@@ -374,3 +374,62 @@ fn missing_aliases_report_not_found_for_lifecycle_commands() {
     ));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn relative_working_directory_follows_allow_relative_paths() {
+    let root = std::env::temp_dir().join(format!(
+        "aliasmgr-cli-cwd-policy-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ));
+    let config_dir = root.to_string_lossy().to_string();
+    let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+
+    let mut relative = args("relcwd");
+    relative.cwd = Some("relative/dir".into());
+    let error = commands::add(Some(&config_dir), &relative).unwrap_err();
+    assert!(
+        matches!(&error, AliasError::InvalidAliasRecord(message)
+            if message.contains("working directory must be an absolute path")
+                && message.contains("allow_relative_paths")),
+        "unexpected error: {error}"
+    );
+    assert!(
+        !root.join("aliases.db").exists(),
+        "a rejected draft must not be stored"
+    );
+
+    // Absolute and home-relative directories are accepted with the default setting.
+    let mut absolute = args("abscwd");
+    absolute.cwd = Some(if cfg!(windows) {
+        r"C:\work".into()
+    } else {
+        "/tmp/work".into()
+    });
+    assert!(commands::add(Some(&config_dir), &absolute).is_ok());
+    let mut home = args("homecwd");
+    home.cwd = Some("~/project".into());
+    assert!(commands::add(Some(&config_dir), &home).is_ok());
+
+    // Update must enforce the same rule.
+    let mut update = update_args("abscwd");
+    update.cwd = Some("relative/other".into());
+    let error = commands::update(Some(&config_dir), &update).unwrap_err();
+    assert!(
+        matches!(error, AliasError::InvalidAliasRecord(_)),
+        "{error}"
+    );
+
+    // Opting in through the shared config allows relative working directories.
+    let mut config = paths.load_config().unwrap();
+    config.runtime.allow_relative_paths = true;
+    config.save(&paths).unwrap();
+    assert!(commands::add(Some(&config_dir), &relative).is_ok());
+    let stored = commands::get(Some(&config_dir), "relcwd").unwrap();
+    assert_eq!(stored.working_directory.as_deref(), Some("relative/dir"));
+
+    let _ = std::fs::remove_dir_all(root);
+}
