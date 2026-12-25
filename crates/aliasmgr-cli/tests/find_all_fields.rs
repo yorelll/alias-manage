@@ -303,3 +303,83 @@ fn find_default_all_matches_description_tags_shells_and_target_type() {
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn delimiter_only_queries_do_not_match_every_enum_value() {
+    let root = temp_root("delimiters");
+    let config = root.join("config");
+    let tool = if cfg!(windows) { "cmd" } else { "/bin/echo" };
+    for args in [
+        vec![
+            "add",
+            "b1",
+            "--exec",
+            tool,
+            "--shell",
+            "bash",
+            "--target-type",
+            "batch",
+            "--allow-missing-loader",
+            "--no-sync",
+        ],
+        vec![
+            "add",
+            "b2",
+            "--exec",
+            tool,
+            "--shell",
+            "powershell5",
+            "--allow-missing-loader",
+            "--no-sync",
+        ],
+        vec![
+            "add",
+            "b3",
+            "--exec",
+            tool,
+            "--shell",
+            "bash",
+            "--target-type",
+            "python_script",
+            "--allow-missing-loader",
+            "--no-sync",
+        ],
+    ] {
+        let add = run(&config, &args);
+        assert!(add.status.success(), "add failed: {}", stderr(&add));
+    }
+
+    for query in [" ", "___"] {
+        for extra in [
+            vec![],
+            vec!["--field", "target_type"],
+            vec!["--field", "shells"],
+            vec!["--fuzzy"],
+        ] {
+            let mut args = vec!["find", query];
+            args.extend(extra.iter().copied());
+            assert_eq!(
+                find(&config, &args),
+                Vec::<String>::new(),
+                "separator-only query {query:?} args={extra:?}"
+            );
+        }
+    }
+
+    // "_" only matches direct substrings that actually contain "_":
+    // native_executable/python_script target types and the serde power_shell5.
+    assert_eq!(find(&config, &["find", "_"]), vec!["b2", "b3"]);
+    assert_eq!(
+        find(&config, &["find", "_", "--field", "target_type"]),
+        vec!["b2", "b3"]
+    );
+    assert_eq!(
+        find(&config, &["find", "_", "--field", "shells"]),
+        vec!["b2"]
+    );
+    // Normalized multi-word queries still match snake_case enum values.
+    assert_eq!(find(&config, &["find", "python script"]), vec!["b3"]);
+    assert_eq!(find(&config, &["find", "pythonscript"]), vec!["b3"]);
+
+    let _ = std::fs::remove_dir_all(root);
+}

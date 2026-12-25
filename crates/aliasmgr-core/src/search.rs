@@ -248,7 +248,10 @@ fn enum_field_score(values: &[String], query: &str, fuzzy: bool) -> i32 {
             if direct > 0 {
                 return direct;
             }
-            if normalized_query != query {
+            // A separator-only query normalizes to an empty string; never
+            // let `contains("")` match every enum value. Only the direct
+            // substring rule above applies to such queries.
+            if !normalized_query.is_empty() && normalized_query != query {
                 return field_value_score(&normalize_enum_text(value), &normalized_query, fuzzy);
             }
             0
@@ -938,6 +941,98 @@ mod tests {
                 false
             ),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn delimiter_only_queries_do_not_match_every_enum_value() {
+        use crate::model::{ShellKind, TargetType};
+        let records = vec![
+            rich_alias(
+                "native",
+                "tool",
+                "",
+                &[],
+                &[ShellKind::Bash],
+                TargetType::NativeExecutable,
+            ),
+            rich_alias(
+                "batch",
+                "tool",
+                "",
+                &[],
+                &[ShellKind::Fish],
+                TargetType::Batch,
+            ),
+            rich_alias(
+                "cmdlet",
+                "tool",
+                "",
+                &[],
+                &[ShellKind::Zsh],
+                TargetType::Cmdlet,
+            ),
+            rich_alias(
+                "ps",
+                "tool",
+                "",
+                &[],
+                &[ShellKind::PowerShell5],
+                TargetType::Batch,
+            ),
+            rich_alias(
+                "posix",
+                "tool",
+                "",
+                &[],
+                &[ShellKind::PosixSh],
+                TargetType::Batch,
+            ),
+        ];
+
+        for query in [" ", "___", "	", " _ "] {
+            for field in [
+                SearchField::All,
+                SearchField::TargetType,
+                SearchField::Shells,
+            ] {
+                for fuzzy in [false, true] {
+                    assert_eq!(
+                        names_for(&records, query, field, fuzzy),
+                        Vec::<String>::new(),
+                        "separator-only query {query:?} matched {field:?} (fuzzy={fuzzy})"
+                    );
+                }
+            }
+        }
+
+        // "_" only matches direct substrings that actually contain "_":
+        // native_executable, the serde shell spellings power_shell5/posix_sh.
+        assert_eq!(
+            names_for(&records, "_", SearchField::TargetType, false),
+            vec!["native"]
+        );
+        assert_eq!(
+            names_for(&records, "_", SearchField::Shells, false),
+            vec!["posix", "ps"]
+        );
+        assert_eq!(
+            names_for(&records, "_", SearchField::All, false),
+            vec!["native", "posix", "ps"]
+        );
+
+        // Normalized multi-word enum queries still work.
+        let python = rich_alias(
+            "py",
+            "tool",
+            "",
+            &[],
+            &[ShellKind::Bash],
+            TargetType::PythonScript,
+        );
+        assert_eq!(
+            names_for(&[python], "python script", SearchField::All, false),
+            vec!["py"]
         );
     }
 }
