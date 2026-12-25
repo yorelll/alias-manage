@@ -140,10 +140,12 @@ fn score_field(alias: &AliasRecord, query: &str, field: SearchField, fuzzy: bool
         return name_score;
     }
     if matches!(field, SearchField::All) && name_score > 0 {
+        // A name match always outranks a non-name field match: name tiers
+        // score 1000/800/600/400, above field exact (350) and substring (200).
         return name_score;
     }
     let fields = match field {
-        SearchField::Target | SearchField::All => vec![alias.executable.to_lowercase()],
+        SearchField::Target => vec![alias.executable.to_lowercase()],
         SearchField::Description => vec![alias.description.to_lowercase()],
         SearchField::Tags => alias.tags.iter().map(|tag| tag.to_lowercase()).collect(),
         SearchField::Shells => alias
@@ -152,6 +154,23 @@ fn score_field(alias: &AliasRecord, query: &str, field: SearchField, fuzzy: bool
             .map(|shell| format!("{shell:?}").to_lowercase())
             .collect(),
         SearchField::TargetType => vec![format!("{:?}", alias.target_type).to_lowercase()],
+        // `all` searches every documented field: name (above), target,
+        // description, tags, shells and target type.
+        SearchField::All => {
+            let mut values = vec![
+                alias.executable.to_lowercase(),
+                alias.description.to_lowercase(),
+                format!("{:?}", alias.target_type).to_lowercase(),
+            ];
+            values.extend(alias.tags.iter().map(|tag| tag.to_lowercase()));
+            values.extend(
+                alias
+                    .shells
+                    .iter()
+                    .map(|shell| format!("{shell:?}").to_lowercase()),
+            );
+            values
+        }
         SearchField::Name => Vec::new(),
     };
     fields
@@ -161,6 +180,8 @@ fn score_field(alias: &AliasRecord, query: &str, field: SearchField, fuzzy: bool
                 TAG_WEIGHT
             } else if value.contains(&query) {
                 FIELD_WEIGHT
+            } else if fuzzy && is_subsequence(&query, &value) {
+                EDIT_DISTANCE_WEIGHT
             } else {
                 0
             }
@@ -397,5 +418,266 @@ mod tests {
         for (left, right) in results.iter().zip(&again) {
             assert_eq!(left.alias.name, right.alias.name);
         }
+    }
+
+    fn rich_alias(
+        name: &str,
+        executable: &str,
+        description: &str,
+        tags: &[&str],
+        shells: &[crate::model::ShellKind],
+        target_type: crate::model::TargetType,
+    ) -> AliasRecord {
+        AliasRecord {
+            name: name.into(),
+            executable: executable.into(),
+            description: description.into(),
+            tags: tags.iter().map(|tag| (*tag).into()).collect(),
+            shells: shells.to_vec(),
+            target_type,
+            ..Default::default()
+        }
+    }
+
+    fn rich_aliases() -> Vec<AliasRecord> {
+        use crate::model::{ShellKind, TargetType};
+        vec![
+            rich_alias(
+                "a1",
+                "/bin/echo",
+                "alpha desc",
+                &["git", "vcs"],
+                &[ShellKind::Bash],
+                TargetType::NativeExecutable,
+            ),
+            rich_alias(
+                "a2",
+                "/bin/echo",
+                "beta desc",
+                &["git"],
+                &[ShellKind::Bash],
+                TargetType::NativeExecutable,
+            ),
+            rich_alias(
+                "a3",
+                "python3",
+                "gamma",
+                &["other"],
+                &[ShellKind::Zsh],
+                TargetType::PythonScript,
+            ),
+        ]
+    }
+
+    fn names_for(
+        records: &[AliasRecord],
+        query: &str,
+        field: SearchField,
+        fuzzy: bool,
+    ) -> Vec<String> {
+        search(
+            records,
+            &SearchQuery {
+                query: query.into(),
+                fuzzy,
+                field,
+                limit: 0,
+                ..Default::default()
+            },
+        )
+        .into_iter()
+        .map(|result| result.alias.name)
+        .collect()
+    }
+
+    #[test]
+    fn all_field_matches_description_tags_shells_and_target_type() {
+        let records = rich_aliases();
+        assert_eq!(
+            names_for(&records, "alpha", SearchField::All, false),
+            vec!["a1"]
+        );
+        assert_eq!(
+            names_for(&records, "git", SearchField::All, false),
+            vec!["a1", "a2"]
+        );
+        assert_eq!(
+            names_for(&records, "vcs", SearchField::All, false),
+            vec!["a1"]
+        );
+        assert_eq!(
+            names_for(&records, "zsh", SearchField::All, false),
+            vec!["a3"]
+        );
+        assert_eq!(
+            names_for(&records, "powershell", SearchField::All, false),
+            Vec::<String>::new(),
+            "no alias uses PowerShell"
+        );
+        assert_eq!(
+            names_for(&records, "python", SearchField::All, false),
+            vec!["a3"]
+        );
+        assert_eq!(
+            names_for(&records, "pythonscript", SearchField::All, false),
+            vec!["a3"]
+        );
+
+        // Exact scores: field value == query is TAG_WEIGHT; substring is
+        // FIELD_WEIGHT (and name tiers stay above both).
+        let score_of = |query: &str| {
+            search(
+                &records,
+                &SearchQuery {
+                    query: query.into(),
+                    limit: 0,
+                    ..Default::default()
+                },
+            )[0]
+            .score
+        };
+        assert_eq!(score_of("git"), TAG_WEIGHT);
+        assert_eq!(score_of("alpha"), FIELD_WEIGHT);
+        assert_eq!(score_of("zsh"), TAG_WEIGHT);
+        assert_eq!(score_of("pythonscript"), TAG_WEIGHT);
+        assert_eq!(score_of("a1"), EXACT_WEIGHT);
+    }
+
+    #[test]
+    fn fuzzy_all_and_field_queries_match_subsequences_and_keep_name_priority() {
+        let records = rich_aliases();
+        assert_eq!(
+            names_for(&records, "alpa", SearchField::All, false),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            names_for(&records, "alpa", SearchField::All, true),
+            vec!["a1"]
+        );
+        assert_eq!(
+            names_for(&records, "gt", SearchField::All, true),
+            vec!["a1", "a2"],
+            "fuzzy subsequence matches the git tag"
+        );
+        assert_eq!(
+            names_for(&records, "alpa", SearchField::Description, true),
+            vec!["a1"]
+        );
+        assert_eq!(
+            names_for(&records, "gma", SearchField::Description, true),
+            vec!["a3"]
+        );
+        assert_eq!(
+            names_for(&records, "gt", SearchField::Tags, true),
+            vec!["a1", "a2"]
+        );
+        assert_eq!(
+            search(
+                &records,
+                &SearchQuery {
+                    query: "alpa".into(),
+                    fuzzy: true,
+                    limit: 0,
+                    ..Default::default()
+                },
+            )[0]
+            .score,
+            EDIT_DISTANCE_WEIGHT,
+            "field fuzzy matches rank below field substring matches"
+        );
+
+        // Name fuzzy (400) outranks an exact field match (350) on the same alias.
+        use crate::model::{ShellKind, TargetType};
+        let alias = rich_alias(
+            "cbuild",
+            "tool",
+            "cbd",
+            &["cbd"],
+            &[ShellKind::Bash],
+            TargetType::NativeExecutable,
+        );
+        assert_eq!(
+            search(
+                &[alias],
+                &SearchQuery {
+                    query: "cbd".into(),
+                    fuzzy: true,
+                    limit: 0,
+                    ..Default::default()
+                },
+            )[0]
+            .score,
+            FUZZY_WEIGHT,
+            "name fuzzy match takes priority over description/tag exact matches"
+        );
+        let named = rich_alias(
+            "git-tool",
+            "tool",
+            "git",
+            &["git"],
+            &[ShellKind::Bash],
+            TargetType::NativeExecutable,
+        );
+        assert_eq!(
+            search(
+                &[named],
+                &SearchQuery {
+                    query: "git".into(),
+                    limit: 0,
+                    ..Default::default()
+                },
+            )[0]
+            .score,
+            PREFIX_WEIGHT,
+            "name prefix match outranks tag exact match"
+        );
+    }
+
+    #[test]
+    fn explicit_field_queries_still_filter_to_their_field() {
+        let records = rich_aliases();
+        for (field, query, expected) in [
+            (SearchField::Name, "a2", vec!["a2"]),
+            (SearchField::Target, "/bin/echo", vec!["a1", "a2"]),
+            (SearchField::Description, "alpha", vec!["a1"]),
+            (SearchField::Tags, "git", vec!["a1", "a2"]),
+            (SearchField::Shells, "zsh", vec!["a3"]),
+            (SearchField::TargetType, "pythonscript", vec!["a3"]),
+        ] {
+            assert_eq!(
+                names_for(&records, query, field, false),
+                expected,
+                "{field:?} query {query}"
+            );
+            for other in [
+                SearchField::Name,
+                SearchField::Target,
+                SearchField::Description,
+                SearchField::Tags,
+                SearchField::Shells,
+                SearchField::TargetType,
+            ] {
+                if other == field {
+                    continue;
+                }
+                assert_eq!(
+                    names_for(&records, query, other, false),
+                    Vec::<String>::new(),
+                    "{query} must not leak into {other:?} when {field:?} was requested"
+                );
+            }
+        }
+        assert_eq!(
+            names_for(&records, "alpha", SearchField::Name, false),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            names_for(&records, "git", SearchField::Name, false),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            names_for(&records, "alpha", SearchField::Target, false),
+            Vec::<String>::new()
+        );
     }
 }

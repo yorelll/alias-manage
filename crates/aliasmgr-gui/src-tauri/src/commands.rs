@@ -2255,6 +2255,69 @@ mod tests {
     }
 
     #[test]
+    fn search_aliases_all_field_matches_description_tags_shells_and_target_type() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("search-all-fields");
+        let database = Database::open(config.root.join("aliases.db")).unwrap();
+        let mut a1 = AliasRecord {
+            name: "a1".into(),
+            executable: "tool".into(),
+            description: "alpha desc".into(),
+            tags: vec!["git".into(), "vcs".into()],
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        let mut a2 = AliasRecord {
+            name: "a2".into(),
+            executable: "tool".into(),
+            description: "beta desc".into(),
+            tags: vec!["git".into()],
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        let a3 = AliasRecord {
+            name: "a3".into(),
+            executable: "python3".into(),
+            description: "gamma".into(),
+            tags: vec!["other".into()],
+            shells: vec![ShellKind::Zsh],
+            target_type: TargetType::PythonScript,
+            ..Default::default()
+        };
+        a1.record_checksum = aliasmgr_core::model::record_checksum(&a1).unwrap();
+        a2.record_checksum = aliasmgr_core::model::record_checksum(&a2).unwrap();
+        let mut a3 = a3;
+        a3.record_checksum = aliasmgr_core::model::record_checksum(&a3).unwrap();
+        for alias in [a1, a2, a3] {
+            database.insert_alias(&alias).unwrap();
+        }
+        drop(database);
+
+        let names = |query: &str, fuzzy: bool| {
+            search_aliases(SearchRequest {
+                query: query.into(),
+                fuzzy,
+                limit: 50,
+                tag_filter: vec![],
+            })
+            .unwrap()
+            .into_iter()
+            .map(|alias| alias.name)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(names("alpha", false), vec!["a1"]);
+        assert_eq!(names("git", false), vec!["a1", "a2"]);
+        assert_eq!(names("vcs", false), vec!["a1"]);
+        assert_eq!(names("zsh", false), vec!["a3"]);
+        assert_eq!(names("python", false), vec!["a3"]);
+        assert_eq!(names("alpa", false), Vec::<String>::new());
+        assert_eq!(names("alpa", true), vec!["a1"]);
+        assert_eq!(names("a3", false), vec!["a3"]);
+    }
+
+    #[test]
     fn content_import_preview_does_not_persist_or_create_the_database() {
         let _guard = ENV_LOCK
             .lock()

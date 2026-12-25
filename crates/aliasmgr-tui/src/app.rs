@@ -7865,6 +7865,95 @@ mod tests {
     }
 
     #[test]
+    fn filter_all_matches_description_tags_shells_and_target_type() {
+        let root = temp_root("search-all-fields");
+        let mut app = App::new(root.clone()).unwrap();
+        for alias in [
+            AliasRecord {
+                name: "a1".into(),
+                executable: "tool".into(),
+                description: "alpha desc".into(),
+                tags: vec!["git".into(), "vcs".into()],
+                shells: vec![aliasmgr_core::model::ShellKind::Bash],
+                ..Default::default()
+            },
+            AliasRecord {
+                name: "a2".into(),
+                executable: "tool".into(),
+                description: "beta desc".into(),
+                tags: vec!["git".into()],
+                shells: vec![aliasmgr_core::model::ShellKind::Bash],
+                ..Default::default()
+            },
+            AliasRecord {
+                name: "a3".into(),
+                executable: "python3".into(),
+                description: "gamma".into(),
+                tags: vec!["other".into()],
+                shells: vec![aliasmgr_core::model::ShellKind::Zsh],
+                target_type: aliasmgr_core::model::TargetType::PythonScript,
+                ..Default::default()
+            },
+        ] {
+            AliasService::new(&app.database).create(alias).unwrap();
+        }
+        app.reload();
+        let names = |app: &mut App, query: &str, fuzzy: bool, field: SearchField| {
+            app.filter.field = field;
+            app.filter.fuzzy = fuzzy;
+            app.filter.tags.clear();
+            app.filter.input.set_value(query);
+            app.recompute_visible();
+            visible_names(app)
+        };
+        assert_eq!(
+            names(&mut app, "alpha", false, SearchField::All),
+            vec!["a1"]
+        );
+        assert_eq!(
+            names(&mut app, "git", false, SearchField::All),
+            vec!["a1", "a2"]
+        );
+        assert_eq!(names(&mut app, "vcs", false, SearchField::All), vec!["a1"]);
+        assert_eq!(names(&mut app, "zsh", false, SearchField::All), vec!["a3"]);
+        assert_eq!(
+            names(&mut app, "python", false, SearchField::All),
+            vec!["a3"]
+        );
+        assert_eq!(
+            names(&mut app, "alpa", false, SearchField::All),
+            Vec::<String>::new()
+        );
+        assert_eq!(names(&mut app, "alpa", true, SearchField::All), vec!["a1"]);
+        assert_eq!(
+            names(&mut app, "python3", false, SearchField::Target),
+            vec!["a3"]
+        );
+        assert_eq!(
+            names(&mut app, "alpha", false, SearchField::Name),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            names(&mut app, "alpha", false, SearchField::Description),
+            vec!["a1"]
+        );
+        assert_eq!(
+            names(&mut app, "git", false, SearchField::Tags),
+            vec!["a1", "a2"]
+        );
+        assert_eq!(
+            names(&mut app, "zsh", false, SearchField::Shells),
+            vec!["a3"]
+        );
+        assert_eq!(
+            names(&mut app, "python", false, SearchField::TargetType),
+            vec!["a3"]
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn sort_cycle_covers_every_core_field_preserves_descending_and_matches_core() {
         let root = temp_root("sort-all");
         let mut app = App::new(root.clone()).unwrap();
