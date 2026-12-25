@@ -2286,11 +2286,29 @@ mod tests {
             target_type: TargetType::PythonScript,
             ..Default::default()
         };
+        let a4 = AliasRecord {
+            name: "a4".into(),
+            executable: "tool".into(),
+            description: "pwsh target".into(),
+            shells: vec![ShellKind::PowerShell5],
+            target_type: TargetType::PowerShellScript,
+            ..Default::default()
+        };
+        let a5 = AliasRecord {
+            name: "a5".into(),
+            executable: "tool".into(),
+            description: "cd target".into(),
+            shells: vec![ShellKind::PosixSh],
+            target_type: TargetType::ChangeDirectory,
+            ..Default::default()
+        };
         a1.record_checksum = aliasmgr_core::model::record_checksum(&a1).unwrap();
         a2.record_checksum = aliasmgr_core::model::record_checksum(&a2).unwrap();
         let mut a3 = a3;
         a3.record_checksum = aliasmgr_core::model::record_checksum(&a3).unwrap();
-        for alias in [a1, a2, a3] {
+        for alias in [a1, a2, a3, a4, a5] {
+            let mut alias = alias;
+            alias.record_checksum = aliasmgr_core::model::record_checksum(&alias).unwrap();
             database.insert_alias(&alias).unwrap();
         }
         drop(database);
@@ -2315,6 +2333,22 @@ mod tests {
         assert_eq!(names("alpa", false), Vec::<String>::new());
         assert_eq!(names("alpa", true), vec!["a1"]);
         assert_eq!(names("a3", false), vec!["a3"]);
+        // Target-type and shell names match CLI/serde snake_case and legacy
+        // no-underscore spellings.
+        assert_eq!(names("python_script", false), vec!["a3"]);
+        assert_eq!(names("pythonscript", false), vec!["a3"]);
+        assert_eq!(names("python script", false), vec!["a3"]);
+        assert_eq!(names("native_executable", false), vec!["a1", "a2"]);
+        assert_eq!(names("nativeexecutable", false), vec!["a1", "a2"]);
+        assert_eq!(names("powershell_script", false), vec!["a4"]);
+        assert_eq!(names("power_shell_script", false), vec!["a4"]);
+        assert_eq!(names("powershellscript", false), vec!["a4"]);
+        assert_eq!(names("change_directory", false), vec!["a5"]);
+        assert_eq!(names("powershell5", false), vec!["a4"]);
+        assert_eq!(names("power_shell5", false), vec!["a4"]);
+        assert_eq!(names("powershell 5", false), vec!["a4"]);
+        assert_eq!(names("posix_sh", false), vec!["a5"]);
+        assert_eq!(names("posixsh", false), vec!["a5"]);
     }
 
     #[test]

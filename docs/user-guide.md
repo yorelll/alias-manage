@@ -206,7 +206,7 @@ aliasmgr disable <NAME>
 
 `update` 只修改显式提供的字段；`--arg`/`--shell`/`--tag` 整体替换，`--env` 合并键，`--cwd` 替换。`update` 额外支持 `--clear-restriction`（与 `--restrict`/`--restrict-path` 互斥）；`add` 不接受该 flag（退出码 2）。`--restrict` 单独使用改变模式保留路径；`--restrict-path` 单独使用替换路径保留模式；记录原本没有限制时报错。
 
-`list` 排序字段：`name`（默认）、`updated_at`、`created_at`、`target_type`、`enabled`；`--tag` 多个为 AND。`find --field`：`all`（默认，同时搜索名称、目标、描述、标签、Shell 与目标类型）、`name`、`target`、`description`、`tags`、`shells`、`target_type`；名称命中优先于字段命中。非 `--fuzzy` 时字段值为精确匹配或子串匹配，`--fuzzy` 额外启用子序列匹配（名称与各字段）。
+`list` 排序字段：`name`（默认）、`updated_at`、`created_at`、`target_type`、`enabled`；`--tag` 多个为 AND。`find --field`：`all`（默认，同时搜索名称、目标、描述、标签、Shell 与目标类型）、`name`、`target`、`description`、`tags`、`shells`、`target_type`；名称命中优先于字段命中。非 `--fuzzy` 时字段值为精确匹配或子串匹配，`--fuzzy` 额外启用子序列匹配（名称与各字段）。`target_type` 与 Shell 名同时接受 CLI/配置拼写（如 `python_script`、`powershell5`、`posix_sh`）、JSON serde 拼写（如 `power_shell5`、`power_shell_script`）以及去下划线/空格写法（如 `pythonscript`、`posixsh`）。
 
 `remove` 在非交互环境需要 `--yes`（否则退出码 14）；会为每个绑定的 Shell 写入 tombstone，下一轮同步清理生成定义。
 

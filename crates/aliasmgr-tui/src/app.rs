@@ -7894,6 +7894,22 @@ mod tests {
                 target_type: aliasmgr_core::model::TargetType::PythonScript,
                 ..Default::default()
             },
+            AliasRecord {
+                name: "a4".into(),
+                executable: "tool".into(),
+                description: "pwsh target".into(),
+                shells: vec![aliasmgr_core::model::ShellKind::PowerShell5],
+                target_type: aliasmgr_core::model::TargetType::PowerShellScript,
+                ..Default::default()
+            },
+            AliasRecord {
+                name: "a5".into(),
+                executable: "tool".into(),
+                description: "cd target".into(),
+                shells: vec![aliasmgr_core::model::ShellKind::PosixSh],
+                target_type: aliasmgr_core::model::TargetType::ChangeDirectory,
+                ..Default::default()
+            },
         ] {
             AliasService::new(&app.database).create(alias).unwrap();
         }
@@ -7948,6 +7964,51 @@ mod tests {
         assert_eq!(
             names(&mut app, "python", false, SearchField::TargetType),
             vec!["a3"]
+        );
+        assert_eq!(
+            names(&mut app, "python_script", false, SearchField::All),
+            vec!["a3"]
+        );
+        assert_eq!(
+            names(&mut app, "pythonscript", false, SearchField::TargetType),
+            vec!["a3"]
+        );
+        assert_eq!(
+            names(&mut app, "native_executable", false, SearchField::All),
+            vec!["a1", "a2"]
+        );
+        assert_eq!(
+            names(&mut app, "powershell_script", false, SearchField::All),
+            vec!["a4"]
+        );
+        assert_eq!(
+            names(
+                &mut app,
+                "power_shell_script",
+                false,
+                SearchField::TargetType
+            ),
+            vec!["a4"]
+        );
+        assert_eq!(
+            names(&mut app, "change_directory", false, SearchField::TargetType),
+            vec!["a5"]
+        );
+        assert_eq!(
+            names(&mut app, "powershell5", false, SearchField::Shells),
+            vec!["a4"]
+        );
+        assert_eq!(
+            names(&mut app, "power_shell5", false, SearchField::All),
+            vec!["a4"]
+        );
+        assert_eq!(
+            names(&mut app, "posix_sh", false, SearchField::All),
+            vec!["a5"]
+        );
+        assert_eq!(
+            names(&mut app, "posixsh", false, SearchField::Shells),
+            vec!["a5"]
         );
         drop(app);
         let _ = std::fs::remove_dir_all(root);

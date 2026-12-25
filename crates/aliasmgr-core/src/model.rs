@@ -180,6 +180,41 @@ pub fn contains_powershell(shells: &[ShellKind]) -> bool {
         .any(|shell| matches!(shell, ShellKind::PowerShell5 | ShellKind::PowerShell7))
 }
 
+impl TargetType {
+    /// Stable snake_case name used by the CLI `--target-type`, the GUI and
+    /// user-facing documentation (for example `powershell_script`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TargetType::NativeExecutable => "native_executable",
+            TargetType::PythonScript => "python_script",
+            TargetType::PowerShellScript => "powershell_script",
+            TargetType::Batch => "batch",
+            TargetType::ShellScript => "shell_script",
+            TargetType::JavaJar => "java_jar",
+            TargetType::Cmdlet => "cmdlet",
+            TargetType::ChangeDirectory => "change_directory",
+            TargetType::RawShellCommand => "raw_shell_command",
+        }
+    }
+
+    /// Exact serde/JSON snake_case spelling. Usually the same as [`Self::as_str`]
+    /// except `PowerShellScript`, whose derived serde rename is
+    /// `power_shell_script`.
+    pub fn serde_name(&self) -> &'static str {
+        match self {
+            TargetType::NativeExecutable => "native_executable",
+            TargetType::PythonScript => "python_script",
+            TargetType::PowerShellScript => "power_shell_script",
+            TargetType::Batch => "batch",
+            TargetType::ShellScript => "shell_script",
+            TargetType::JavaJar => "java_jar",
+            TargetType::Cmdlet => "cmdlet",
+            TargetType::ChangeDirectory => "change_directory",
+            TargetType::RawShellCommand => "raw_shell_command",
+        }
+    }
+}
+
 impl ShellKind {
     /// Stable lowercase name used by the CLI, the GUI and stored metadata.
     pub fn as_str(&self) -> &'static str {
@@ -188,6 +223,20 @@ impl ShellKind {
             ShellKind::Zsh => "zsh",
             ShellKind::PowerShell5 => "powershell5",
             ShellKind::PowerShell7 => "powershell7",
+            ShellKind::Fish => "fish",
+            ShellKind::PosixSh => "posix_sh",
+        }
+    }
+
+    /// Exact serde/JSON snake_case spelling (`power_shell5`, `posix_sh`, ...).
+    /// Search accepts this alongside [`Self::as_str`] so JSON and CLI spellings
+    /// both match.
+    pub fn serde_name(&self) -> &'static str {
+        match self {
+            ShellKind::Bash => "bash",
+            ShellKind::Zsh => "zsh",
+            ShellKind::PowerShell5 => "power_shell5",
+            ShellKind::PowerShell7 => "power_shell7",
             ShellKind::Fish => "fish",
             ShellKind::PosixSh => "posix_sh",
         }
@@ -314,5 +363,54 @@ mod tests {
         let mut some = Some(restriction);
         normalize_restriction(&mut some);
         assert_eq!(some.unwrap().paths, vec!["/a", "/b"]);
+    }
+
+    #[test]
+    fn enum_spelling_helpers_match_serde_and_cli_names() {
+        use crate::model::TargetType;
+        let target_types = [
+            (TargetType::NativeExecutable, "native_executable"),
+            (TargetType::PythonScript, "python_script"),
+            (TargetType::PowerShellScript, "powershell_script"),
+            (TargetType::Batch, "batch"),
+            (TargetType::ShellScript, "shell_script"),
+            (TargetType::JavaJar, "java_jar"),
+            (TargetType::Cmdlet, "cmdlet"),
+            (TargetType::ChangeDirectory, "change_directory"),
+            (TargetType::RawShellCommand, "raw_shell_command"),
+        ];
+        for (target_type, cli_name) in &target_types {
+            assert_eq!(target_type.as_str(), *cli_name);
+            let serialized = serde_json::to_value(target_type).unwrap();
+            assert_eq!(
+                serialized.as_str(),
+                Some(target_type.serde_name()),
+                "{target_type:?} serde spelling drifted"
+            );
+        }
+        assert_eq!(
+            TargetType::PowerShellScript.serde_name(),
+            "power_shell_script"
+        );
+
+        let shells = [
+            (ShellKind::Bash, "bash"),
+            (ShellKind::Zsh, "zsh"),
+            (ShellKind::PowerShell5, "powershell5"),
+            (ShellKind::PowerShell7, "powershell7"),
+            (ShellKind::Fish, "fish"),
+            (ShellKind::PosixSh, "posix_sh"),
+        ];
+        for (shell, cli_name) in &shells {
+            assert_eq!(shell.as_str(), *cli_name);
+            let serialized = serde_json::to_value(shell).unwrap();
+            assert_eq!(
+                serialized.as_str(),
+                Some(shell.serde_name()),
+                "{shell:?} serde spelling drifted"
+            );
+        }
+        assert_eq!(ShellKind::PowerShell5.serde_name(), "power_shell5");
+        assert_eq!(ShellKind::PosixSh.serde_name(), "posix_sh");
     }
 }

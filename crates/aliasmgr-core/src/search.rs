@@ -144,47 +144,114 @@ fn score_field(alias: &AliasRecord, query: &str, field: SearchField, fuzzy: bool
         // score 1000/800/600/400, above field exact (350) and substring (200).
         return name_score;
     }
-    let fields = match field {
+    let raw_fields = match field {
         SearchField::Target => vec![alias.executable.to_lowercase()],
         SearchField::Description => vec![alias.description.to_lowercase()],
         SearchField::Tags => alias.tags.iter().map(|tag| tag.to_lowercase()).collect(),
-        SearchField::Shells => alias
-            .shells
-            .iter()
-            .map(|shell| format!("{shell:?}").to_lowercase())
-            .collect(),
-        SearchField::TargetType => vec![format!("{:?}", alias.target_type).to_lowercase()],
         // `all` searches every documented field: name (above), target,
-        // description, tags, shells and target type.
+        // description, tags, shells and target type. Shell and target-type
+        // spellings are handled separately below.
         SearchField::All => {
             let mut values = vec![
                 alias.executable.to_lowercase(),
                 alias.description.to_lowercase(),
-                format!("{:?}", alias.target_type).to_lowercase(),
             ];
             values.extend(alias.tags.iter().map(|tag| tag.to_lowercase()));
-            values.extend(
-                alias
-                    .shells
-                    .iter()
-                    .map(|shell| format!("{shell:?}").to_lowercase()),
-            );
             values
         }
-        SearchField::Name => Vec::new(),
+        SearchField::Name | SearchField::Shells | SearchField::TargetType => Vec::new(),
     };
-    fields
-        .into_iter()
-        .map(|value| {
-            if value == query {
-                TAG_WEIGHT
-            } else if value.contains(&query) {
-                FIELD_WEIGHT
-            } else if fuzzy && is_subsequence(&query, &value) {
-                EDIT_DISTANCE_WEIGHT
-            } else {
-                0
+    let mut best = raw_fields
+        .iter()
+        .map(|value| field_value_score(value, &query, fuzzy))
+        .max()
+        .unwrap_or(0);
+    if matches!(field, SearchField::Shells | SearchField::All) {
+        best = best.max(enum_field_score(&shell_search_values(alias), &query, fuzzy));
+    }
+    if matches!(field, SearchField::TargetType | SearchField::All) {
+        best = best.max(enum_field_score(
+            &target_type_search_values(alias),
+            &query,
+            fuzzy,
+        ));
+    }
+    best
+}
+
+fn field_value_score(value: &str, query: &str, fuzzy: bool) -> i32 {
+    if value == query {
+        TAG_WEIGHT
+    } else if value.contains(query) {
+        FIELD_WEIGHT
+    } else if fuzzy && is_subsequence(query, value) {
+        EDIT_DISTANCE_WEIGHT
+    } else {
+        0
+    }
+}
+
+/// Target-type search text: CLI/user snake_case (`powershell_script`),
+/// serde/JSON snake_case (`power_shell_script`) and the legacy Debug lowercase
+/// spelling (`powershellscript`), so existing queries and documented names
+/// both match.
+fn target_type_search_values(alias: &AliasRecord) -> Vec<String> {
+    let mut values = Vec::new();
+    for value in [
+        alias.target_type.as_str().to_string(),
+        alias.target_type.serde_name().to_string(),
+        format!("{:?}", alias.target_type).to_lowercase(),
+    ] {
+        if !values.contains(&value) {
+            values.push(value);
+        }
+    }
+    values
+}
+
+/// Shell search text: CLI/config (`powershell5`, `posix_sh`), serde/JSON
+/// (`power_shell5`, `posix_sh`) and legacy Debug lowercase (`powershell5`,
+/// `posixsh`) spellings.
+fn shell_search_values(alias: &AliasRecord) -> Vec<String> {
+    let mut values = Vec::new();
+    for shell in &alias.shells {
+        for value in [
+            shell.as_str().to_string(),
+            shell.serde_name().to_string(),
+            format!("{shell:?}").to_lowercase(),
+        ] {
+            if !values.contains(&value) {
+                values.push(value);
             }
+        }
+    }
+    values
+}
+
+fn normalize_enum_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| *character != '_' && !character.is_whitespace())
+        .collect()
+}
+
+/// Enum-field scoring keeps the existing exact/substring/fuzzy weights, and
+/// additionally compares separator-normalized text so `python script`,
+/// `python_script` and `pythonscript` all match (`posix sh` / `posix_sh` /
+/// `posixsh` for shells).
+fn enum_field_score(values: &[String], query: &str, fuzzy: bool) -> i32 {
+    let normalized_query = normalize_enum_text(query);
+    values
+        .iter()
+        .map(|value| {
+            let direct = field_value_score(value, query, fuzzy);
+            if direct > 0 {
+                return direct;
+            }
+            if normalized_query != query {
+                return field_value_score(&normalize_enum_text(value), &normalized_query, fuzzy);
+            }
+            0
         })
         .max()
         .unwrap_or(0)
@@ -677,6 +744,199 @@ mod tests {
         );
         assert_eq!(
             names_for(&records, "alpha", SearchField::Target, false),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn target_type_search_accepts_cli_serde_and_legacy_spellings() {
+        use crate::model::{ShellKind, TargetType};
+        let cases = [
+            (
+                TargetType::NativeExecutable,
+                "native_executable",
+                "native_executable",
+                "nativeexecutable",
+            ),
+            (
+                TargetType::PythonScript,
+                "python_script",
+                "python_script",
+                "pythonscript",
+            ),
+            (
+                TargetType::PowerShellScript,
+                "powershell_script",
+                "power_shell_script",
+                "powershellscript",
+            ),
+            (TargetType::Batch, "batch", "batch", "batch"),
+            (
+                TargetType::ShellScript,
+                "shell_script",
+                "shell_script",
+                "shellscript",
+            ),
+            (TargetType::JavaJar, "java_jar", "java_jar", "javajar"),
+            (TargetType::Cmdlet, "cmdlet", "cmdlet", "cmdlet"),
+            (
+                TargetType::ChangeDirectory,
+                "change_directory",
+                "change_directory",
+                "changedirectory",
+            ),
+            (
+                TargetType::RawShellCommand,
+                "raw_shell_command",
+                "raw_shell_command",
+                "rawshellcommand",
+            ),
+        ];
+        for (index, (target_type, cli, serde, legacy)) in cases.into_iter().enumerate() {
+            let record = rich_alias(
+                &format!("t{index}"),
+                "tool",
+                "",
+                &[],
+                &[ShellKind::Bash],
+                target_type.clone(),
+            );
+            let spaced = cli.replace('_', " ");
+            for (spelling, expected_score) in [
+                (cli, TAG_WEIGHT),
+                (serde, TAG_WEIGHT),
+                (legacy, TAG_WEIGHT),
+                (spaced.as_str(), TAG_WEIGHT),
+            ] {
+                for field in [SearchField::All, SearchField::TargetType] {
+                    let results = search(
+                        std::slice::from_ref(&record),
+                        &SearchQuery {
+                            query: spelling.into(),
+                            field,
+                            limit: 0,
+                            ..Default::default()
+                        },
+                    );
+                    assert_eq!(results.len(), 1, "{target_type:?} {field:?} {spelling}");
+                    assert_eq!(results[0].alias.name, record.name);
+                    assert_eq!(
+                        results[0].score, expected_score,
+                        "{target_type:?} {field:?} {spelling}"
+                    );
+                }
+                assert_eq!(
+                    names_for(
+                        std::slice::from_ref(&record),
+                        spelling,
+                        SearchField::Description,
+                        false
+                    ),
+                    Vec::<String>::new(),
+                    "{target_type:?} must not leak into description search"
+                );
+            }
+        }
+
+        let py = rich_alias(
+            "py",
+            "tool",
+            "",
+            &[],
+            &[ShellKind::Bash],
+            TargetType::PythonScript,
+        );
+        let sub = search(
+            std::slice::from_ref(&py),
+            &SearchQuery {
+                query: "python".into(),
+                limit: 0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sub.len(), 1);
+        assert_eq!(
+            sub[0].score, FIELD_WEIGHT,
+            "python substring still matches python_script"
+        );
+        assert_eq!(
+            names_for(&[py], "python_script", SearchField::All, false),
+            vec!["py"]
+        );
+    }
+
+    #[test]
+    fn shell_search_accepts_cli_serde_and_legacy_spellings_with_unchanged_weights() {
+        use crate::model::{ShellKind, TargetType};
+        let record = rich_alias(
+            "sh",
+            "tool",
+            "",
+            &[],
+            &[
+                ShellKind::Bash,
+                ShellKind::PowerShell5,
+                ShellKind::PowerShell7,
+                ShellKind::PosixSh,
+                ShellKind::Fish,
+            ],
+            TargetType::Cmdlet,
+        );
+        for (spelling, expected_score) in [
+            ("powershell5", TAG_WEIGHT),
+            ("power_shell5", TAG_WEIGHT),
+            ("powershell 5", TAG_WEIGHT),
+            ("powershell7", TAG_WEIGHT),
+            ("power_shell7", TAG_WEIGHT),
+            ("posix_sh", TAG_WEIGHT),
+            ("posixsh", TAG_WEIGHT),
+            ("posix sh", TAG_WEIGHT),
+            ("bash", TAG_WEIGHT),
+            ("powershell", FIELD_WEIGHT),
+            ("power_shell", FIELD_WEIGHT),
+            ("posix", FIELD_WEIGHT),
+        ] {
+            for field in [SearchField::All, SearchField::Shells] {
+                let results = search(
+                    std::slice::from_ref(&record),
+                    &SearchQuery {
+                        query: spelling.into(),
+                        field,
+                        limit: 0,
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(results.len(), 1, "{field:?} {spelling}");
+                assert_eq!(results[0].score, expected_score, "{field:?} {spelling}");
+            }
+        }
+        assert_eq!(
+            names_for(
+                std::slice::from_ref(&record),
+                "pwsh",
+                SearchField::All,
+                false
+            ),
+            Vec::<String>::new()
+        );
+        let fuzzy = search(
+            std::slice::from_ref(&record),
+            &SearchQuery {
+                query: "pwsh".into(),
+                fuzzy: true,
+                limit: 0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(fuzzy.len(), 1);
+        assert_eq!(fuzzy[0].score, EDIT_DISTANCE_WEIGHT);
+        assert_eq!(
+            names_for(
+                std::slice::from_ref(&record),
+                "posix_sh",
+                SearchField::Description,
+                false
+            ),
             Vec::<String>::new()
         );
     }

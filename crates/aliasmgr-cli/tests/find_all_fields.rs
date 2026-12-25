@@ -109,6 +109,90 @@ fn find_default_all_matches_description_tags_shells_and_target_type() {
             "--allow-missing-loader",
             "--no-sync",
         ],
+        vec![
+            "add",
+            "a4",
+            "--exec",
+            tool,
+            "--shell",
+            "bash",
+            "--description",
+            "pwsh target",
+            "--target-type",
+            "powershell_script",
+            "--allow-missing-loader",
+            "--no-sync",
+        ],
+        vec![
+            "add",
+            "a5",
+            "--exec",
+            tool,
+            "--shell",
+            "bash",
+            "--description",
+            "sh target",
+            "--target-type",
+            "shell_script",
+            "--allow-missing-loader",
+            "--no-sync",
+        ],
+        vec![
+            "add",
+            "a6",
+            "--exec",
+            tool,
+            "--shell",
+            "bash",
+            "--description",
+            "java target",
+            "--target-type",
+            "java_jar",
+            "--allow-missing-loader",
+            "--no-sync",
+        ],
+        vec![
+            "add",
+            "a7",
+            "--exec",
+            tool,
+            "--shell",
+            "bash",
+            "--description",
+            "cd target",
+            "--target-type",
+            "change_directory",
+            "--allow-missing-loader",
+            "--no-sync",
+        ],
+        vec![
+            "add",
+            "a8",
+            "--exec",
+            tool,
+            "--shell",
+            "bash",
+            "--description",
+            "batch target",
+            "--target-type",
+            "batch",
+            "--allow-missing-loader",
+            "--no-sync",
+        ],
+        vec![
+            "add",
+            "a9",
+            "--exec",
+            tool,
+            "--shell",
+            "powershell5",
+            "--description",
+            "shell five",
+            "--target-type",
+            "cmdlet",
+            "--allow-missing-loader",
+            "--no-sync",
+        ],
     ] {
         let add = run(&config, &args);
         assert!(add.status.success(), "add failed: {}", stderr(&add));
@@ -122,6 +206,35 @@ fn find_default_all_matches_description_tags_shells_and_target_type() {
     assert_eq!(find(&config, &["find", "zsh"]), vec!["a3"]);
     assert_eq!(find(&config, &["find", "python"]), vec!["a3"]);
     assert_eq!(find(&config, &["find", "a0"]), Vec::<String>::new());
+
+    // Target-type and shell names match documented/CLI/serde snake_case and
+    // legacy Debug spellings; substring queries keep the existing weights.
+    assert_eq!(find(&config, &["find", "python_script"]), vec!["a3"]);
+    assert_eq!(find(&config, &["find", "pythonscript"]), vec!["a3"]);
+    assert_eq!(find(&config, &["find", "python script"]), vec!["a3"]);
+    assert_eq!(
+        find(&config, &["find", "native_executable"]),
+        vec!["a1", "a2"]
+    );
+    assert_eq!(
+        find(&config, &["find", "nativeexecutable"]),
+        vec!["a1", "a2"]
+    );
+    assert_eq!(find(&config, &["find", "powershell_script"]), vec!["a4"]);
+    assert_eq!(find(&config, &["find", "power_shell_script"]), vec!["a4"]);
+    assert_eq!(find(&config, &["find", "powershellscript"]), vec!["a4"]);
+    assert_eq!(
+        find(&config, &["find", "shell_script"]),
+        vec!["a5", "a4"],
+        "exact shell_script outranks powershell_script substring"
+    );
+    assert_eq!(find(&config, &["find", "java_jar"]), vec!["a6"]);
+    assert_eq!(find(&config, &["find", "change_directory"]), vec!["a7"]);
+    assert_eq!(find(&config, &["find", "batch"]), vec!["a8"]);
+    assert_eq!(find(&config, &["find", "cmdlet"]), vec!["a9"]);
+    assert_eq!(find(&config, &["find", "powershell5"]), vec!["a9"]);
+    assert_eq!(find(&config, &["find", "power_shell5"]), vec!["a9"]);
+    assert_eq!(find(&config, &["find", "powershell 5"]), vec!["a9"]);
 
     // --fuzzy adds subsequence matching for description/tags in `all`.
     assert_eq!(find(&config, &["find", "alpa"]), Vec::<String>::new());
@@ -149,6 +262,39 @@ fn find_default_all_matches_description_tags_shells_and_target_type() {
     assert_eq!(
         find(&config, &["find", "python", "--field", "target_type"]),
         vec!["a3"]
+    );
+    assert_eq!(
+        find(
+            &config,
+            &["find", "python_script", "--field", "target_type"]
+        ),
+        vec!["a3"]
+    );
+    assert_eq!(
+        find(
+            &config,
+            &["find", "native_executable", "--field", "target_type"]
+        ),
+        vec!["a1", "a2"]
+    );
+    assert_eq!(
+        find(
+            &config,
+            &["find", "change_directory", "--field", "target_type"]
+        ),
+        vec!["a7"]
+    );
+    assert_eq!(
+        find(&config, &["find", "powershell5", "--field", "shells"]),
+        vec!["a9"]
+    );
+    assert_eq!(
+        find(&config, &["find", "power_shell5", "--field", "shells"]),
+        vec!["a9"]
+    );
+    assert_eq!(
+        find(&config, &["find", "posix_sh", "--field", "shells"]),
+        Vec::<String>::new()
     );
     assert_eq!(
         find(&config, &["find", "a3", "--field", "name"]),
