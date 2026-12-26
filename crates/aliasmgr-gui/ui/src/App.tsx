@@ -34,6 +34,7 @@ import {
   normalizeSaveAliasResult,
   normalizeSettings,
   normalizeShellStartupState,
+  openConfigDirErrorMessage,
   preflightMessage,
   retainAutoSyncNoticeOnExternalRefresh,
   searchAliasesArgs,
@@ -150,6 +151,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
   const [loading, setLoading] = useState(true);
   const [loadSucceeded, setLoadSucceeded] = useState(false);
   const [error, setError] = useState<LocalizedMessage | null>(null);
+  const [configDirError, setConfigDirError] = useState<LocalizedMessage | null>(null);
   const [syncAutoSync, setSyncAutoSync] = useState<AutoSync | null>(null);
   const [syncOperation, setSyncOperation] = useState<AutoSyncOperation>("save");
   const [reloadToken, setReloadToken] = useState(0);
@@ -342,9 +344,9 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
       return { error: null, preflight: null };
     } catch (reason) {
       const message = String(reason);
-      // Clear the previous success banner: this save did not succeed.
+      // Clear the previous success banner: this save did not succeed. The
+      // wizard owns the error display while it is open; no page-level alert.
       setSyncAutoSync(null);
-      setError(localized(() => message));
       return { error: message, preflight: null };
     }
   };
@@ -370,6 +372,15 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
     }
   };
 
+  const openConfigDir = async () => {
+    setConfigDirError(null);
+    try {
+      await tauriInvoke("open_config_dir");
+    } catch (reason) {
+      setConfigDirError(localized((lang) => openConfigDirErrorMessage(reason, lang)));
+    }
+  };
+
   const filtered = usesFilteredSearch(query, selectedTags);
   const loadFailed = Boolean(error) && !loadSucceeded && !loading;
   const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language, syncOperation) : null;
@@ -391,10 +402,10 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
               <span id="aliases-import-hint" className="visually-hidden">{t("aliases.importHint")}</span>
             </>
           )}
-          <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setSyncAutoSync(null); setWizard({ mode: "create" }); }}><Icon name="plus" size={16} />{t("aliases.add")}</button>
+          <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setError(null); setSyncAutoSync(null); setWizard({ mode: "create" }); }}><Icon name="plus" size={16} />{t("aliases.add")}</button>
         </div>
       </div>
-      {error && (
+      {error && !wizard && (
         <p
           ref={errorRef}
           className="form-error"
@@ -451,23 +462,28 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
         {searching ? t(loadingReason === "search" ? "aliases.searching" : "aliases.refreshing") : ""}
       </p>
       {loadFailed && (
-        <div className="load-error-state" role="alert" data-testid="aliases-load-error-state">
-          <p><strong>{t("aliases.loadErrorTitle")}</strong></p>
+        <div className="load-error-state" role="group" aria-labelledby="aliases-load-error-title" data-testid="aliases-load-error-state">
+          <p id="aliases-load-error-title"><strong>{t("aliases.loadErrorTitle")}</strong></p>
           <p className="hint">{t("aliases.loadRecoveryHint")}</p>
           <div className="form-actions">
             <button
               type="button"
               className="btn-primary"
-              onClick={() => { setError(null); refresh(); }}
+              onClick={() => { setError(null); setConfigDirError(null); refresh(); }}
             >{t("aliases.retryLoad")}</button>
             <button
               type="button"
-              onClick={() => { void tauriInvoke("open_config_dir").catch(() => undefined); }}
+              onClick={() => void openConfigDir()}
             >{t("aliases.openConfigDir")}</button>
             {onOpenDoctor && (
               <button type="button" onClick={onOpenDoctor}>{t("aliases.goToDoctor")}</button>
             )}
           </div>
+          {configDirError && (
+            <p className="form-error" role="alert" data-testid="open-config-dir-error">
+              {configDirError.render(language, t)}
+            </p>
+          )}
         </div>
       )}
       {!loading && loadSucceeded && aliases.length > 0 && (
@@ -504,7 +520,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
             aliases={aliases}
             busyAliases={busyAliases}
             searching={searching}
-            onEdit={(alias) => { cancelDelete(); setSyncAutoSync(null); setWizard({ mode: "edit", alias }); }}
+            onEdit={(alias) => { cancelDelete(); setError(null); setSyncAutoSync(null); setWizard({ mode: "edit", alias }); }}
             onToggle={toggleEnabled}
             onDelete={requestDelete}
             onCancelDelete={cancelDelete}

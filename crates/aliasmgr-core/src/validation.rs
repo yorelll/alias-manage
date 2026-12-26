@@ -96,43 +96,98 @@ pub fn validate_restriction(alias: &AliasRecord) -> Result<(), AliasError> {
     Ok(())
 }
 
-/// True when `value` is an absolute working directory for this host. A leading
-/// `~` is accepted because generated shell wrappers expand it at run time.
+/// True when `value`, after trimming and expanding a leading `~`, is an
+/// absolute working directory for this host.
 pub fn is_absolute_working_directory(value: &str) -> bool {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return false;
     }
-    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
-        return true;
-    }
-    Path::new(trimmed).is_absolute()
+    crate::config::expand_home_path(Path::new(trimmed)).is_absolute()
 }
 
-/// Enforces the shared `runtime.allow_relative_paths` switch on the alias
-/// working directory. GUI, CLI and TUI all call this before saving; a relative
-/// working directory resolves against whatever directory the caller happens to
-/// be in, so it is rejected unless the user explicitly opted in.
+/// Normalizes and validates an alias working directory before it is stored.
+///
+/// The generated shell wrappers quote the directory as a single literal
+/// (`cd -- '...'`), so a stored `~` would never be expanded by the shell and a
+/// stored relative path would resolve against the caller's cwd. A leading `~`
+/// is therefore expanded here with [`crate::config::expand_home_path`] and
+/// surrounding whitespace is trimmed; the stored value is always an absolute
+/// path unless `runtime.allow_relative_paths` is enabled, in which case a
+/// trimmed relative path is kept as entered. `~user` is not expanded and is
+/// always rejected.
+pub fn normalize_working_directory(
+    value: &str,
+    allow_relative_paths: bool,
+) -> Result<Option<String>, AliasError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.contains('\0') {
+        return Err(AliasError::InvalidAliasRecord(
+            "working directory must not contain NUL".into(),
+        ));
+    }
+    let expanded = crate::config::expand_home_path(Path::new(trimmed));
+    if expanded.is_absolute() {
+        return Ok(Some(expanded.to_string_lossy().into_owned()));
+    }
+    if trimmed.starts_with('~') {
+        return Err(AliasError::InvalidAliasRecord(format!(
+            "working directory must be an absolute path; ~ could not be expanded and ~user is not supported: {trimmed}"
+        )));
+    }
+    if allow_relative_paths {
+        return Ok(Some(trimmed.to_owned()));
+    }
+    Err(AliasError::InvalidAliasRecord(format!(
+        "working directory must be an absolute path (enable runtime.allow_relative_paths to allow relative paths): {trimmed}"
+    )))
+}
+
+/// Normalizes `alias.working_directory` in place (trim + leading-`~` expansion)
+/// and enforces `runtime.allow_relative_paths`. GUI, CLI, TUI and import all
+/// call this before persisting; services, enable/disable and sync do not
+/// rewrite stored records.
+pub fn normalize_alias_working_directory(
+    alias: &mut AliasRecord,
+    allow_relative_paths: bool,
+) -> Result<(), AliasError> {
+    let normalized = normalize_working_directory(
+        alias.working_directory.as_deref().unwrap_or(""),
+        allow_relative_paths,
+    )?;
+    alias.working_directory = normalized;
+    Ok(())
+}
+
+/// Non-mutating validation mirror for callers that only need a yes/no answer.
 pub fn validate_working_directory(
     alias: &AliasRecord,
     allow_relative_paths: bool,
 ) -> Result<(), AliasError> {
-    if allow_relative_paths {
-        return Ok(());
-    }
-    let Some(working_directory) = alias.working_directory.as_deref() else {
-        return Ok(());
-    };
-    let trimmed = working_directory.trim();
+    normalize_working_directory(
+        alias.working_directory.as_deref().unwrap_or(""),
+        allow_relative_paths,
+    )
+    .map(|_| ())
+}
+
+/// Best-effort working directory used at render time. Saved records are already
+/// normalized, but expanding here also keeps older records containing `~` or
+/// surrounding whitespace runnable after an upgrade without rewriting them.
+pub fn rendered_working_directory(value: &str) -> Option<String> {
+    let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Ok(());
+        return None;
     }
-    if !is_absolute_working_directory(trimmed) {
-        return Err(AliasError::InvalidAliasRecord(format!(
-            "working directory must be an absolute path (enable runtime.allow_relative_paths to allow relative paths): {trimmed}"
-        )));
+    let expanded = crate::config::expand_home_path(Path::new(trimmed));
+    if expanded.is_absolute() {
+        Some(expanded.to_string_lossy().into_owned())
+    } else {
+        Some(trimmed.to_owned())
     }
-    Ok(())
 }
 
 pub fn validate_alias(alias: &AliasRecord) -> Result<(), AliasError> {
@@ -215,40 +270,74 @@ mod tests {
     }
 
     #[test]
-    fn working_directory_must_be_absolute_unless_relative_paths_are_allowed() {
-        let mut value = alias("cm");
+    fn working_directory_is_normalized_and_relative_paths_follow_the_policy() {
         let absolute = if cfg!(windows) {
             "C:\\work"
         } else {
             "/tmp/work"
         };
-        value.working_directory = Some(absolute.into());
-        assert!(validate_working_directory(&value, false).is_ok());
-        assert!(validate_working_directory(&value, true).is_ok());
+        let mut value = alias("cm");
+        value.working_directory = Some(format!("  {absolute}  "));
+        normalize_alias_working_directory(&mut value, false).unwrap();
+        assert_eq!(value.working_directory.as_deref(), Some(absolute));
+
         value.working_directory = Some("relative/dir".into());
         assert!(matches!(
-            validate_working_directory(&value, false),
+            normalize_alias_working_directory(&mut value, false),
             Err(AliasError::InvalidAliasRecord(message))
                 if message.contains("working directory must be an absolute path")
                     && message.contains("allow_relative_paths")
         ));
-        assert!(
-            validate_working_directory(&value, true).is_ok(),
-            "allow_relative_paths=true must permit a relative working directory"
-        );
-        for allowed in ["~", "~/project", "~\\project"] {
-            value.working_directory = Some(allowed.into());
-            assert!(
-                validate_working_directory(&value, false).is_ok(),
-                "{allowed} expands to the home directory"
-            );
+        normalize_alias_working_directory(&mut value, true).unwrap();
+        assert_eq!(value.working_directory.as_deref(), Some("relative/dir"));
+        value.working_directory = Some("  relative/dir  ".into());
+        normalize_alias_working_directory(&mut value, true).unwrap();
+        assert_eq!(value.working_directory.as_deref(), Some("relative/dir"));
+
+        // A leading ~ expands to an absolute path at save time so the quoted
+        // wrapper never depends on shell tilde expansion.
+        for (raw, suffix) in [
+            ("~", ""),
+            ("~/project", "project"),
+            ("~\\project", "project"),
+        ] {
+            value.working_directory = Some(raw.into());
+            normalize_alias_working_directory(&mut value, false).unwrap();
+            let stored = value.working_directory.clone().unwrap();
+            assert!(Path::new(&stored).is_absolute(), "{raw} -> {stored}");
+            assert!(!stored.contains('~'), "{raw} -> {stored}");
+            if !suffix.is_empty() {
+                assert!(stored.ends_with(suffix), "{raw} -> {stored}");
+            }
         }
+        // ~user is not expanded and must not be stored even with relative paths on.
+        value.working_directory = Some("~other/project".into());
+        for allow in [false, true] {
+            assert!(matches!(
+                normalize_alias_working_directory(&mut value, allow),
+                Err(AliasError::InvalidAliasRecord(_))
+            ));
+        }
+        value.working_directory = Some("bad\0dir".into());
+        assert!(normalize_alias_working_directory(&mut value, true).is_err());
         for ignored in [None, Some("".into()), Some("   ".into())] {
             value.working_directory = ignored;
-            assert!(validate_working_directory(&value, false).is_ok());
+            normalize_alias_working_directory(&mut value, false).unwrap();
+            assert_eq!(value.working_directory, None);
         }
         assert!(is_absolute_working_directory(absolute));
+        assert!(is_absolute_working_directory("~"));
         assert!(!is_absolute_working_directory("tmp"));
+        assert!(!is_absolute_working_directory("~other/x"));
+
+        // Render-time fallback keeps older ~/whitespace records runnable.
+        assert_eq!(
+            rendered_working_directory("  /tmp/x  ").as_deref(),
+            Some("/tmp/x")
+        );
+        assert_eq!(rendered_working_directory("   "), None);
+        let expanded = rendered_working_directory("~/legacy").unwrap();
+        assert!(Path::new(&expanded).is_absolute() && !expanded.contains('~'));
     }
 
     #[test]

@@ -343,10 +343,13 @@ impl AliasDraft {
         base: &AliasRecord,
         allow_relative_paths: bool,
     ) -> Result<AliasRecord, DraftError> {
-        let record = self.build_record_in(language, base)?;
+        let mut record = self.build_record_in(language, base)?;
         validate_alias(&record).map_err(DraftError::from)?;
-        aliasmgr_core::validation::validate_working_directory(&record, allow_relative_paths)
-            .map_err(DraftError::from)?;
+        aliasmgr_core::validation::normalize_alias_working_directory(
+            &mut record,
+            allow_relative_paths,
+        )
+        .map_err(DraftError::from)?;
         Ok(record)
     }
 
@@ -1465,16 +1468,32 @@ mod tests {
         } else {
             "/tmp/work"
         };
-        editor.draft.working_directory = absolute.into();
-        assert!(editor
+        editor.draft.working_directory = format!("  {absolute}  ");
+        let record = editor
             .draft
             .to_record_with_policy(Language::En, &editor.base, false)
-            .is_ok());
-        editor.draft.working_directory = "~/project".into();
-        assert!(editor
+            .unwrap();
+        assert_eq!(
+            record.working_directory.as_deref(),
+            Some(absolute),
+            "whitespace is trimmed before storage"
+        );
+        editor.draft.working_directory = "  ~/project  ".into();
+        let record = editor
             .draft
             .to_record_with_policy(Language::En, &editor.base, false)
-            .is_ok());
+            .unwrap();
+        let expanded = record.working_directory.unwrap();
+        assert!(std::path::Path::new(&expanded).is_absolute(), "{expanded}");
+        assert!(!expanded.contains('~'), "{expanded}");
+        assert!(expanded.ends_with("project"), "{expanded}");
+
+        editor.draft.working_directory = "  relative/dir  ".into();
+        let record = editor
+            .draft
+            .to_record_with_policy(Language::En, &editor.base, true)
+            .unwrap();
+        assert_eq!(record.working_directory.as_deref(), Some("relative/dir"));
     }
 
     #[test]

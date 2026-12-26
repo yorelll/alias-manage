@@ -323,13 +323,16 @@ input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; }
 .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .alias-table { min-width: 760px; }
 .alias-table th, .alias-table td { overflow-wrap: normal; }
-.alias-table .col-details { width: 56px; }
-.alias-table .col-name { width: 12%; }
-.alias-table .col-target { width: 15%; }
+.alias-table .col-details { width: 52px; }
+.alias-table .col-name { width: 11%; }
+.alias-table .col-target { width: 13%; }
 .alias-table .col-description { width: auto; }
-.alias-table .col-tags { width: 11%; }
-.alias-table .col-status { width: 86px; }
-.alias-table .col-actions { width: 150px; }
+.alias-table .col-tags { width: 10%; }
+.alias-table .col-status { width: 80px; }
+/* 200px (184px inside the 8px cell padding) fits Disable + Edit + Delete on
+   one line at the compact action button size, and also Confirm delete +
+   Cancel in the pending state. */
+.alias-table .col-actions { width: 200px; }
 .alias-table button, .alias-actions button, .btn-details { white-space: nowrap; }
 .alias-actions button { min-width: 0; padding: var(--space-1) var(--space-1-5); min-height: 28px; font-size: var(--font-sm); }
 .cell-name { font-weight: 600; }

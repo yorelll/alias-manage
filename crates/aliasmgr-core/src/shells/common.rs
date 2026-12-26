@@ -1035,7 +1035,11 @@ pub fn is_simple_alias(alias: &AliasRecord) -> bool {
     alias.restriction.is_none()
         && alias.fixed_args.is_empty()
         && !alias.pass_args
-        && alias.working_directory.is_none()
+        && alias
+            .working_directory
+            .as_deref()
+            .and_then(crate::validation::rendered_working_directory)
+            .is_none()
         && alias.environment.is_empty()
         && alias.target_type != crate::model::TargetType::ChangeDirectory
         && !alias

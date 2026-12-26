@@ -102,6 +102,9 @@ import {
   uninstallRetainedDataFiles,
   uninstallRiskSummary,
   aliasCountLabel,
+  aliasSaveErrorMessage,
+  openConfigDirErrorMessage,
+  warningCountLabel,
   cwdPlaceholder,
   importFailureMessage,
   importReportView,
@@ -512,7 +515,7 @@ test("known doctor codes use localized copy and unknown codes fall back to backe
     { code: "custom_code", severity: "info", message: "backend text", action: "backend action" },
   ])[0], "zh");
   assert.equal(unknownZh.message, "backend text", "backend text stays the fallback");
-  for (const code of ["database_missing", "generated_missing", "generated_unreadable", "generated_modified", "sync_failed", "loader_missing", "stale", "unreliable_filesystem", "render_failed"]) {
+  for (const code of ["database_missing", "generated_missing", "generated_unreadable", "generated_modified", "sync_failed", "loader_missing", "loader_unsupported", "stale", "unreliable_filesystem", "render_failed"]) {
     const mappedEn = doctorFindingText(normalizeDoctorFindings([{ code, severity: "warning", message: "中文", action: "中文" }])[0], "en");
     const mappedZh = doctorFindingText(normalizeDoctorFindings([{ code, severity: "warning", message: "中文", action: "中文" }])[0], "zh");
     assert.doesNotMatch(`${mappedEn.title} ${mappedEn.message} ${mappedEn.action ?? ""}`, /[一-鿿]/, `unmapped English copy for ${code}`);
@@ -1323,6 +1326,8 @@ test("doctor finding codes map to exactly one actionable button", () => {
   }
   assert.equal(doctorActionFor(doctorFinding("loader_missing", "powershell7")), "install_loader");
   assert.equal(doctorActionFor(doctorFinding("loader_missing", null)), null, "install needs a shell");
+  assert.equal(doctorActionFor(doctorFinding("loader_unsupported", "powershell5")), null,
+    "an unavailable shell must not offer an install button that always fails");
   assert.equal(doctorActionFor(doctorFinding("database_missing", null)), null);
   assert.equal(doctorActionFor(doctorFinding("unreliable_filesystem", null)), null);
   assert.equal(doctorActionFor(doctorFinding("loader_unreadable", "bash")), null);
@@ -1845,6 +1850,41 @@ test("A3: table buttons, status and tags stay on one line without widening the t
     "fixed layout gives every column a stable width in every language");
   assert.ok(css.includes(".alias-table { min-width: 760px; }"), "the table keeps a readable floor at the minimum window");
   assert.match(css, /\.alias-table \.col-description \{ width: auto; \}/);
+  // F-04: verify the column width budget rather than only checking a CSS string.
+  const widthPx = (selector: string, pattern: RegExp): number => {
+    const body = ruleBody(css, selector);
+    const match = body.match(pattern);
+    assert.ok(match, `missing width in ${selector}`);
+    return Number(match[1]);
+  };
+  const detailsWidth = widthPx(".alias-table .col-details {", /width:\s*(\d+)px;/);
+  const statusWidth = widthPx(".alias-table .col-status {", /width:\s*(\d+)px;/);
+  const actionsWidth = widthPx(".alias-table .col-actions {", /width:\s*(\d+)px;/);
+  const namePct = widthPx(".alias-table .col-name {", /width:\s*(\d+)%/);
+  const targetPct = widthPx(".alias-table .col-target {", /width:\s*(\d+)%/);
+  const tagsPct = widthPx(".alias-table .col-tags {", /width:\s*(\d+)%/);
+  const spaceMatch = css.match(/--space-2:\s*(\d+)px;/);
+  assert.ok(spaceMatch, "space-2 token must exist");
+  const cellPadding = Number(spaceMatch[1]);
+  assert.ok(ruleBody(css, ".alias-table th, .alias-table td {").includes("padding: var(--space-2) var(--space-2);"));
+  assert.equal(actionsWidth, 200);
+  // Inner width available to the action buttons (cell padding on both sides).
+  const actionsInner = actionsWidth - 2 * cellPadding;
+  // Conservative 7px/char for 13px labels plus 2*padding(4px) + 2px border; worst case is
+  // "Confirm delete" + "Cancel" in the pending state, and Disable+Edit+Delete normally.
+  const buttonWidth = (label: string): number => label.length * 7 + 2 * 4 + 2;
+  const normalRow = ["Disable", "Edit", "Delete"].reduce((sum, label) => sum + buttonWidth(label), 0) + 2 * 6;
+  const pendingRow = buttonWidth("Confirm delete") + buttonWidth("Cancel") + 6;
+  assert.ok(normalRow <= actionsInner, `normal actions row ${normalRow}px must fit ${actionsInner}px`);
+  assert.ok(pendingRow <= actionsInner, `pending actions row ${pendingRow}px must fit ${actionsInner}px`);
+  // Width budget at the default 1100x720 window (220 sidebar, 2*32 page padding)
+  // and the 860x560 minimum window (compact nav, 2*16 page padding).
+  const fixed = detailsWidth + statusWidth + actionsWidth;
+  const flexible = (namePct + targetPct + tagsPct) / 100;
+  const descriptionAt = (content: number): number => content - fixed - content * flexible;
+  assert.ok(descriptionAt(1100 - 220 - 64) >= 180, `default window description ${descriptionAt(1100 - 220 - 64)}px`);
+  assert.ok(descriptionAt(860 - 32) >= 180, `minimum window description ${descriptionAt(860 - 32)}px`);
+  assert.ok(descriptionAt(1120) >= 300, `wide window description ${descriptionAt(1120)}px`);
   assert.match(css, /\.alias-table \.cell-name, \.alias-table \.cell-target \{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/,
     "long names and targets truncate with a tooltip instead of wrapping letter by letter");
   assert.match(css, /\.alias-table \.cell-description \{ overflow-wrap: anywhere; \}/);
@@ -4388,7 +4428,8 @@ test("review final 3: AliasWizard preview errors survive language switches via L
   const wizardLang = wizard.slice(wizardLangStart, wizardLangEnd);
   assert.equal(wizardLang.includes("setPreviewError(null);"), false,
     "preview errors must be retained and retranslated on a language switch");
-  assert.ok(wizardLang.includes("setFieldErrors(next);") && wizardLang.includes('setError(t("wizard.validationSummary"))'),
+  assert.ok(wizardLang.includes("setFieldErrors(next);")
+    && wizardLang.includes('setError(localized((_lang, translate) => translate("wizard.validationSummary")))'),
     "field validation errors are recomputed in the new language");
 });
 
@@ -4400,11 +4441,11 @@ test("M-14: relative working directories follow allow_relative_paths in validati
   const issues = aliasDraftIssues(relative, "en", { platform: "posix" });
   assert.deepEqual(issues, [{
     field: "working_directory",
-    message: "Working directory must be an absolute path (for example /home/user/project). Enable “Allow relative paths” in Settings to allow a relative path.",
+    message: "Working directory must be an absolute path (a leading ~ is expanded to your home directory on save; for example /home/user/project). Enable “Allow relative paths” in Settings to allow a relative path.",
   }]);
   assert.deepEqual(aliasDraftIssues(relative, "en", { platform: "posix", allowRelativePaths: true }), [],
     "allow_relative_paths=true permits a relative working directory");
-  assert.equal(validateAliasDraft(relative, "zh", { platform: "posix" })[0], "工作目录必须是绝对路径（例如 /home/user/project）。如需使用相对路径，请在设置中启用“允许相对路径”。");
+  assert.equal(validateAliasDraft(relative, "zh", { platform: "posix" })[0], "工作目录必须是绝对路径（保存时开头的 ~ 会展开为主目录，例如 /home/user/project）。如需使用相对路径，请在设置中启用“允许相对路径”。");
   for (const absolute of ["/tmp/work", "~/work", "~"]) {
     assert.deepEqual(aliasDraftIssues({ ...baseAlias(), working_directory: absolute }, "en", { platform: "posix" }), [], absolute);
   }
@@ -4417,6 +4458,8 @@ test("M-14: relative working directories follow allow_relative_paths in validati
   }
   assert.equal(isAbsoluteWorkingDirectory("~/project", "posix"), true);
   assert.equal(isAbsoluteWorkingDirectory("relative", "posix"), false);
+  assert.equal(aliasDraftIssues({ ...baseAlias(), working_directory: "~other/project" }, "en", { platform: "posix", allowRelativePaths: true }).length, 1,
+    "~user is rejected even when relative paths are allowed");
 
   // The wizard wires the platform placeholder, the per-field error and the policy.
   return source("AliasWizard").then((wizard) => {
@@ -4655,9 +4698,10 @@ test("M-07/M-08: import report counts only independent warnings and separates co
   assert.equal(conflictView.counts.warnings, 0, "no duplicated warnings inflate the count");
   assert.equal(conflictView.entries.length, 2);
 
-  assert.equal(t("en", "import.summary", { status: "", imported: 5, skipped: 1, warnings: 0, unsupported: 0 }), " 5 to import, 1 skipped, 0 warnings, 0 unsupported.");
-  assert.match(t("en", "import.summaryComplete", { status: "", imported: 5, skipped: 1, warnings: 0, unsupported: 0 }), /5 imported, 1 skipped/);
-  assert.match(t("zh", "import.summaryComplete", { status: "", imported: 5, skipped: 1, warnings: 0, unsupported: 0 }), /已导入 5 个/);
+  assert.equal(t("en", "import.summary", { status: "", imported: 5, skipped: 1, warnings: warningCountLabel(0, "en"), unsupported: 0 }), " 5 to import, 1 skipped, 0 warnings, 0 unsupported.");
+  assert.equal(t("en", "import.summary", { status: "", imported: 5, skipped: 1, warnings: warningCountLabel(1, "en"), unsupported: 0 }), " 5 to import, 1 skipped, 1 warning, 0 unsupported.");
+  assert.match(t("en", "import.summaryComplete", { status: "", imported: 5, skipped: 1, warnings: warningCountLabel(2, "en"), unsupported: 0 }), /5 imported, 1 skipped, 2 warnings/);
+  assert.match(t("zh", "import.summaryComplete", { status: "", imported: 5, skipped: 1, warnings: warningCountLabel(1, "zh"), unsupported: 0 }), /已导入 5 个，跳过 1 个，1 个警告/);
   assert.match(t("en", "import.nothingToImport"), /Nothing to import/);
 
   return source("ImportPanel").then((importer) => {
@@ -4762,7 +4806,10 @@ test("M-12: editor validation errors render inline near the path fields and focu
     "data-testid={`shell-editor-error-${status.shell}`}",
     "editorError.render(language, t)",
     'aria-invalid={editorError ? true : undefined}',
+    "showEditorError(localized((lang, t) => t(\"shellSetup.previewFailed\"",
     "showEditorError(localized((lang, t) => t(\"shellSetup.applyFailed\"",
+    "id={`shell-editor-error-${status.shell}`}",
+    "aria-describedby={editorError ? `shell-editor-error-${status.shell}` : undefined}",
     "shellSetup.useDefaults",
     "clearAllOverrides",
     "setEditorError(null);",
@@ -4773,7 +4820,12 @@ test("M-12: editor validation errors render inline near the path fields and focu
   const previewStart = panel.indexOf("const preview = async");
   const previewBody = panel.slice(previewStart, panel.indexOf("const startEditing", previewStart));
   assert.ok(previewBody.includes("showEditorError("));
+  assert.ok(previewBody.includes('t("shellSetup.previewFailed"'));
+  assert.equal(previewBody.includes('t("shellSetup.applyFailed"'), false,
+    "a preview failure must not be labelled as a setup failure");
   assert.equal(previewBody.includes("setError(localized("), false);
+  assert.equal((panel.match(/aria-describedby=\{editorError \? `shell-editor-error-\$\{status\.shell\}` : undefined\}/g) || []).length, 2,
+    "both path inputs describe the inline editor error");
   const applyStart = panel.indexOf("const apply = async");
   const applyBody = panel.slice(applyStart, panel.indexOf("const openLoaderPlan", applyStart));
   assert.ok(applyBody.includes("showEditorError("));
@@ -4924,7 +4976,13 @@ test("m-10: corrupt-database state disables filters and offers Retry / Open conf
     "aliases.retryLoad",
     "aliases.openConfigDir",
     "aliases.goToDoctor",
+    "const openConfigDir = async () => {",
     'tauriInvoke("open_config_dir")',
+    "openConfigDirErrorMessage(reason, lang)",
+    "const [configDirError, setConfigDirError] = useState<LocalizedMessage | null>(null);",
+    'data-testid="open-config-dir-error"',
+    'role="group" aria-labelledby="aliases-load-error-title"',
+    'id="aliases-load-error-title"',
     "onOpenDoctor",
     "disabled={loadFailed}",
     "disabled={loadFailed || !aliasFiltersActive(query, fuzzy, selectedTags)}",
@@ -4938,6 +4996,17 @@ test("m-10: corrupt-database state disables filters and offers Retry / Open conf
   assert.ok(app.includes("const [externalSettings, setExternalSettings] = useState<Settings | null>(null);"));
   assert.equal(t("en", "aliases.loadErrorTitle"), "Aliases could not be loaded");
   assert.match(t("zh", "aliases.loadRecoveryHint"), /重试加载/);
+  assert.equal(aliases.includes('tauriInvoke("open_config_dir").catch(() => undefined)'), false,
+    "open-folder failures must surface, not be swallowed");
+  // F-10: the recovery card is a labelled group, not a second alert region
+  // wrapping its buttons; the top load-error alert remains the live region.
+  const recoveryStart = aliases.indexOf('data-testid="aliases-load-error-state"');
+  const recoveryTagStart = aliases.lastIndexOf("<div", recoveryStart);
+  const recoveryTag = aliases.slice(recoveryTagStart, aliases.indexOf(">", recoveryStart));
+  assert.equal(recoveryTag.includes('role="alert"'), false);
+  assert.ok(recoveryTag.includes('role="group"'));
+  assert.ok(recoveryTag.includes('aria-labelledby="aliases-load-error-title"'));
+  assert.ok(aliases.includes("{error && !wizard && ("));
 });
 
 test("C-10/C-11/m-06/N-04: search placeholder, reload terminology, language hint and status toggle", async () => {
@@ -5019,4 +5088,171 @@ test("m-12: Sync page exports all aliases through a native save dialog with expl
   assert.match(commands, /pub fn export_aliases\(window: tauri::Window\)/);
   assert.match(commands, /export_aliases[^]*Database::open_read_only/, "export must not create a missing database");
   assert.match(commands, /transfer::export_json[^]*transfer::export_toml|transfer::export_toml[^]*transfer::export_json/);
+});
+
+
+// ── code-review follow-up findings (F-01..F-10) ───────────────────
+
+test("F-01: working-directory hint explains trimming/tilde expansion and accepts whitespace", async () => {
+  assert.equal(isAbsoluteWorkingDirectory("  /tmp/work  ", "posix"), true);
+  assert.equal(isAbsoluteWorkingDirectory("  ~/project  ", "posix"), true);
+  assert.equal(isAbsoluteWorkingDirectory("relative/dir", "posix"), false);
+  assert.match(t("en", "wizard.workingDirectoryHint"), /leading ~ is expanded to your home directory/);
+  assert.match(t("zh", "wizard.workingDirectoryHint"), /开头的 ~ 会展开为主目录/);
+  assert.match(t("en", "validation.workingDirectory"), /leading ~ is expanded/);
+  assert.match(t("zh", "validation.workingDirectory"), /开头的 ~ 会展开/);
+  assert.equal(t("en", "wizard.workingDirectoryHint").includes("~user"), false);
+  const wizard = await source("AliasWizard");
+  assert.ok(wizard.includes('placeholder={cwdPlaceholder(language, platform)}'));
+  assert.ok(wizard.includes("wizard.workingDirectoryHint"));
+});
+
+test("F-02: import skip list explains relative working directories and filters the duplicate warning", () => {
+  const report = normalizeImportReport({
+    imported: [],
+    skipped: ["rel"],
+    warnings: ["relative working directory requires allow_relative_paths: rel"],
+  });
+  const view = importReportView(report, "en");
+  assert.deepEqual(view.entries, [{
+    name: "rel",
+    reason: "relative working directory requires “Allow relative paths”",
+  }]);
+  assert.deepEqual(view.warnings, [], "the skipped reason must not be repeated as an independent warning");
+  assert.deepEqual(view.counts, { imported: 0, skipped: 1, warnings: 0, unsupported: 0 });
+  assert.equal(importReportView(report, "zh").entries[0].reason, "相对工作目录需要启用“允许相对路径”");
+  const mixed = normalizeImportReport({
+    imported: [],
+    skipped: ["rel"],
+    warnings: [
+      "relative working directory requires allow_relative_paths: rel",
+      "sensitive environment variable omitted: API_TOKEN",
+    ],
+  });
+  const mixedView = importReportView(mixed, "en");
+  assert.equal(mixedView.counts.warnings, 1);
+  assert.deepEqual(mixedView.warnings, ["Sensitive environment variable omitted: API_TOKEN"]);
+});
+
+test("F-03: an enabled but unavailable shell has a localized finding and no install action", () => {
+  const finding = normalizeDoctorFindings([{
+    shell: "powershell5",
+    severity: "warning",
+    code: "loader_unsupported",
+    message: "Shell PowerShell5 未安装，此平台上没有可用的 profile 目标",
+    action: "在此平台安装该 Shell，或在 Shell 集成设置中禁用该 Shell",
+    detail: "shell PowerShell5 has no profile target on this platform",
+  }])[0];
+  assert.equal(doctorActionFor(finding), null, "no Install shell integration button when no profile target exists");
+  const en = doctorFindingText(finding, "en");
+  assert.equal(en.title, "Shell not installed");
+  assert.match(en.message ?? "", /not available on this platform/);
+  assert.match(en.action ?? "", /Install this shell on this platform, or disable it/);
+  assert.doesNotMatch(`${en.title} ${en.message} ${en.action ?? ""}`, /[一-鿿]/);
+  const zh = doctorFindingText(finding, "zh");
+  assert.equal(zh.title, "Shell 未安装");
+  assert.match(zh.action ?? "", /禁用该 Shell/);
+  assert.notEqual(doctorActionFor(finding), "install_loader");
+});
+
+test("F-05: backend alias save errors are localized and the wizard owns the only alert", async () => {
+  assert.equal(aliasSaveErrorMessage("exact alias name already exists: backup-db", "en"), "An alias named “backup-db” already exists.");
+  assert.equal(aliasSaveErrorMessage("exact alias name already exists: backup-db", "zh"), "已存在名为“backup-db”的别名。");
+  assert.equal(aliasSaveErrorMessage("PowerShell case-fold alias conflict: Foo", "en"), "A PowerShell alias with the same name ignoring case already exists: Foo");
+  assert.equal(aliasSaveErrorMessage("alias conflict: dup", "en"), "Alias conflict: dup");
+  assert.equal(aliasSaveErrorMessage("invalid alias name", "en"), "The alias name is invalid.");
+  assert.equal(aliasSaveErrorMessage("name is reserved", "zh"), "该名称为 PowerShell 保留名称。");
+  assert.equal(aliasSaveErrorMessage("working directory must be an absolute path: x", "en"), t("en", "validation.workingDirectory"));
+  assert.equal(aliasSaveErrorMessage("something unexpected", "en"), "something unexpected");
+  assert.equal(aliasSaveErrorMessage("alias not found", "en"), "The alias no longer exists. It may have been deleted in another window or the CLI.");
+  assert.equal(aliasSaveErrorMessage("alias not found", "zh"), "该别名已不存在，可能已在其他窗口或 CLI 中被删除。");
+  assert.equal(aliasSaveErrorMessage("lock acquisition timed out", "en"), "The database is busy. Try saving again.");
+  assert.equal(aliasSaveErrorMessage("lock acquisition timed out", "zh"), "数据库正忙，请重试保存。");
+  for (const raw of ["exact alias name already exists: a", "PowerShell case-fold alias conflict: a", "alias conflict: a", "invalid alias name", "name is reserved"]) {
+    assert.notEqual(aliasSaveErrorMessage(raw, "en"), aliasSaveErrorMessage(raw, "zh"), raw);
+  }
+
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const aliasesStart = app.indexOf("export function AliasesPage");
+  const aliasesEnd = app.indexOf("export function PlaceholderPage", aliasesStart);
+  const aliases = app.slice(aliasesStart, aliasesEnd);
+  const saveStart = aliases.indexOf("const saveAlias = async");
+  const saveBody = aliases.slice(saveStart, aliases.indexOf("const toggleEnabled", saveStart));
+  const catchIndex = saveBody.indexOf("} catch (reason) {");
+  assert.ok(catchIndex > 0);
+  const catchBody = saveBody.slice(catchIndex);
+  assert.equal(catchBody.includes("setError("), false,
+    "the page-level alert must not duplicate the wizard's save error");
+  assert.ok(catchBody.includes("return { error: message, preflight: null };"));
+  assert.ok(aliases.includes("{error && !wizard && ("), "page-level alert is hidden while the wizard owns the error");
+  assert.ok(aliases.includes("setError(null); setSyncAutoSync(null); setWizard({ mode: \"create\" })"));
+  assert.ok(aliases.includes("setError(null); setSyncAutoSync(null); setWizard({ mode: \"edit\", alias })"));
+
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    "const [error, setError] = useState<LocalizedMessage | null>(null);",
+    "aliasSaveErrorMessage(result.error, lang)",
+    "{t(\"wizard.unableToSave\", { error: error.render(language, t) })}",
+    "errorSummaryRef",
+    'data-testid="wizard-error-summary"',
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  assert.equal(wizard.includes("setError(result.error)"), false, "raw backend error text must be mapped/localized");
+});
+
+test("F-07: warning count pluralizes one warning and keeps skipped/unsupported readable", () => {
+  assert.equal(warningCountLabel(0, "en"), "0 warnings");
+  assert.equal(warningCountLabel(1, "en"), "1 warning");
+  assert.equal(warningCountLabel(2, "en"), "2 warnings");
+  assert.equal(warningCountLabel(1, "zh"), "1 个警告");
+  assert.equal(warningCountLabel(2, "zh"), "2 个警告");
+  assert.equal(
+    t("en", "import.summary", { status: "", imported: 1, skipped: 1, warnings: warningCountLabel(1, "en"), unsupported: 1 }),
+    " 1 to import, 1 skipped, 1 warning, 1 unsupported.",
+  );
+  assert.equal(
+    t("zh", "import.summaryComplete", { status: "", imported: 1, skipped: 1, warnings: warningCountLabel(1, "zh"), unsupported: 1 }),
+    " 已导入 1 个，跳过 1 个，1 个警告，不支持 1 个。",
+  );
+});
+
+test("F-08: preview failures use the preview prefix and inputs link the inline error", async () => {
+  assert.equal(t("en", "shellSetup.previewFailed", { error: "x" }), "Preview failed: x");
+  assert.equal(t("zh", "shellSetup.previewFailed", { error: "x" }), "预览失败：x");
+  assert.notEqual(t("en", "shellSetup.previewFailed", { error: "x" }), t("en", "shellSetup.applyFailed", { error: "x" }));
+  const panel = await source("ShellSettingsPanel");
+  assert.equal((panel.match(/aria-describedby=\{editorError \? `shell-editor-error-\$\{status\.shell\}` : undefined\}/g) || []).length, 2);
+  assert.ok(panel.includes("id={`shell-editor-error-${status.shell}`}"));
+  assert.ok(panel.indexOf("id={`shell-editor-error-${status.shell}`}") > panel.indexOf("name={`shell-${status.shell}-profile`}"));
+});
+
+test("F-09/F-10: open-folder errors are localized with the path and the recovery card is a labelled group", async () => {
+  const raw = "open_config_dir_failed: /home/user/.config/alias-manager: xdg-open: not found";
+  assert.equal(openConfigDirErrorMessage(raw, "en"), "Could not open the config folder. Open this path manually: /home/user/.config/alias-manager");
+  assert.equal(openConfigDirErrorMessage(raw, "zh"), "无法打开配置目录。请手动打开此路径：/home/user/.config/alias-manager");
+  assert.equal(openConfigDirErrorMessage("other failure", "en"), "other failure");
+  assert.match(t("zh", "aliases.openConfigDirFailed", { path: "/cfg" }), /\/cfg/);
+
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const aliasesStart = app.indexOf("export function AliasesPage");
+  const aliasesEnd = app.indexOf("export function PlaceholderPage", aliasesStart);
+  const aliases = app.slice(aliasesStart, aliasesEnd);
+  const handlerStart = aliases.indexOf("const openConfigDir = async () => {");
+  const handler = aliases.slice(handlerStart, aliases.indexOf("const filtered =", handlerStart));
+  assert.ok(handler.includes('await tauriInvoke("open_config_dir")'));
+  assert.ok(handler.includes("openConfigDirErrorMessage(reason, lang)"));
+  assert.ok(handler.includes("setConfigDirError(localized("));
+  assert.equal(aliases.includes('tauriInvoke("open_config_dir").catch(() => undefined)'), false);
+  assert.ok(aliases.includes('data-testid="open-config-dir-error"'));
+  assert.ok(aliases.includes("{configDirError && ("));
+  const cardStart = aliases.indexOf('data-testid="aliases-load-error-state"');
+  const cardTag = aliases.slice(aliases.lastIndexOf("<div", cardStart), aliases.indexOf(">", cardStart));
+  assert.ok(cardTag.includes('role="group"'));
+  assert.ok(cardTag.includes('aria-labelledby="aliases-load-error-title"'));
+  assert.equal(cardTag.includes('role="alert"'), false);
+  assert.ok(aliases.includes('id="aliases-load-error-title"'));
+  const alertMatches = aliases.match(/role="alert"/g) || [];
+  assert.ok(alertMatches.length >= 1, "the load error alert remains the live region");
+  assert.ok(aliases.includes("setError(null); setConfigDirError(null); refresh();"));
 });

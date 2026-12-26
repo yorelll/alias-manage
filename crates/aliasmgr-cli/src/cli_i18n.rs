@@ -942,6 +942,9 @@ pub fn doctor_finding_message(language: CliLanguage, finding: &DoctorFinding) ->
         "render_failed" => format!("Failed to render expected content: {shell}"),
         "sync_failed" => format!("Sync failed for {shell}"),
         "loader_missing" => format!("Loader block not installed for {shell}"),
+        "loader_unsupported" => format!(
+            "Shell {shell} is not installed; no profile target is available on this platform"
+        ),
         "loader_unsafe" => format!("Shell {shell} loader block markers are invalid"),
         "loader_permission" => format!("Shell {shell} profile access denied"),
         "loader_io" => format!("Shell {shell} profile read failed"),
@@ -985,6 +988,9 @@ pub fn doctor_finding_action(language: CliLanguage, finding: &DoctorFinding) -> 
         "loader_io" | "loader_unreadable" => "Check that the shell profile is readable, then retry",
         "config_invalid" => "Fix config.toml, then retry",
         "loader_shared_path" => "Configure a distinct profile path for each shell",
+        "loader_unsupported" => {
+            "Install this shell on this platform, or disable it in Shell integration settings"
+        }
         "unreliable_filesystem" => "Move the config directory to a local disk",
         _ => return Some(action.clone()),
     };

@@ -12,7 +12,7 @@ use aliasmgr_core::{
     },
     shell_setup,
     storage::Database,
-    validation::{validate_alias, validate_working_directory},
+    validation::{normalize_alias_working_directory, validate_alias},
 };
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -321,7 +321,7 @@ pub fn add(config_dir: Option<&str>, args: &AddArgs) -> Result<AliasRecord, Alia
     }
     normalize_restriction(&mut alias.restriction);
     validate_alias(&alias)?;
-    validate_working_directory(&alias, allow_relative_paths(config_dir)?)?;
+    normalize_alias_working_directory(&mut alias, allow_relative_paths(config_dir)?)?;
     preflight_target_shells(
         config_dir,
         &alias.shells,
@@ -505,7 +505,7 @@ pub fn update(config_dir: Option<&str>, args: &UpdateArgs) -> Result<AliasRecord
         alias.pass_args = true;
     }
     validate_alias(&alias)?;
-    validate_working_directory(&alias, allow_relative_paths(config_dir)?)?;
+    normalize_alias_working_directory(&mut alias, allow_relative_paths(config_dir)?)?;
     preflight_target_shells(
         config_dir,
         &alias.shells,
@@ -551,7 +551,7 @@ pub fn rename_with_sync(
     }
     alias.name = new.into();
     validate_alias(&alias)?;
-    validate_working_directory(&alias, allow_relative_paths(config_dir)?)?;
+    normalize_alias_working_directory(&mut alias, allow_relative_paths(config_dir)?)?;
     alias.record_checksum = record_checksum(&alias)?;
     let changed = database.update_alias(&alias)?;
     if changed {
@@ -760,10 +760,11 @@ pub fn import_file_with_sync(
 
 pub fn import_preview(config_dir: Option<&str>, file: &str) -> Result<ImportReport, AliasError> {
     let existing = existing_aliases(config_dir)?;
-    aliasmgr_core::transfer::import_records(
+    aliasmgr_core::transfer::import_records_with_policy(
         read_import_file(file)?,
         &existing,
         ConflictStrategy::Ask,
+        allow_relative_paths(config_dir)?,
     )
     .map(|report| report.into_public())
 }
@@ -782,10 +783,11 @@ pub fn import_confirm_with_sync(
         .into_iter()
         .map(|alias| (alias.name.clone(), alias))
         .collect();
-    let report = aliasmgr_core::transfer::import_records(
+    let report = aliasmgr_core::transfer::import_records_with_policy(
         read_import_file(file)?,
         &existing,
         ConflictStrategy::Ask,
+        allow_relative_paths(config_dir)?,
     )?;
     database(config_dir)?.insert_aliases_atomic(&report.accepted_records)?;
     sync_after_import(config_dir, &report.accepted_records, no_sync)?;

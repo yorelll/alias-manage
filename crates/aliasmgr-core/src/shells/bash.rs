@@ -20,15 +20,12 @@ pub fn render(alias: &AliasRecord, _names: &ManagedNameSet) -> Result<String, Al
             )
         ));
     } else if alias.target_type == crate::model::TargetType::ChangeDirectory {
-        let body = format!(
-            "cd -- {}",
-            quote_posix(
-                alias
-                    .working_directory
-                    .as_deref()
-                    .unwrap_or(&alias.executable)
-            )
-        );
+        let directory = alias
+            .working_directory
+            .as_deref()
+            .and_then(crate::validation::rendered_working_directory)
+            .unwrap_or_else(|| alias.executable.clone());
+        let body = format!("cd -- {}", quote_posix(&directory));
         output.push_str(&format!(
             "{}\n",
             crate::shells::common::managed_definition(&alias.name, &render_wrapper(alias, &body))
@@ -185,7 +182,11 @@ fn render_invocation(alias: &AliasRecord, command: &str) -> String {
         // `command env` bypasses a user-defined `env` function.
         format!("command env {} {command}", render_environment(alias))
     };
-    match alias.working_directory.as_deref() {
+    let cwd = alias
+        .working_directory
+        .as_deref()
+        .and_then(crate::validation::rendered_working_directory);
+    match cwd.as_deref() {
         // `builtin cd` bypasses a user-defined `cd` function or alias.
         Some(directory) => format!(
             "( builtin cd -- {} || return $?; {invocation} )",
@@ -850,5 +851,97 @@ printf 'ENV=%s\n' "$ALIASMGR_TEST_ENV"
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(stdout.trim(), "first\none\ntwo\nlast\nonly");
         let _ = fs::remove_dir_all(root);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn executed_function_cds_to_normalized_and_legacy_working_directories() {
+        use std::fs;
+        use std::process::Command;
+        if !bash_available() {
+            return;
+        }
+        let _guard = crate::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root =
+            std::env::temp_dir().join(format!("aliasmgr-cwd-normalize-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let project = home.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let previous_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", &home);
+        let _restore = HomeGuard(previous_home);
+
+        // Saving "  ~/project  " normalizes to an absolute path (trim + expand).
+        let mut saved = AliasRecord {
+            name: "cwdnorm".into(),
+            executable: "/bin/pwd".into(),
+            pass_args: false,
+            working_directory: Some("  ~/project  ".into()),
+            ..Default::default()
+        };
+        crate::validation::normalize_alias_working_directory(&mut saved, false).unwrap();
+        let stored = saved.working_directory.clone().unwrap();
+        assert_eq!(stored, project.to_string_lossy());
+        assert!(!stored.contains('~'));
+        let rendered = render(&saved, &names()).unwrap();
+        assert!(
+            !rendered.contains("'~/project'"),
+            "the generated wrapper must not rely on shell tilde expansion: {rendered}"
+        );
+        assert!(rendered.contains(&format!("builtin cd -- '{}'", project.display())));
+
+        let run = |alias: &AliasRecord, label: &str| {
+            let script_path = root.join(format!("run-{label}.sh"));
+            let mut script = render(alias, &names()).unwrap();
+            script.push_str(&format!("{}\n", alias.name));
+            fs::write(&script_path, script).unwrap();
+            let output = Command::new("bash")
+                .arg(&script_path)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{label} stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        let expected = fs::canonicalize(&project).unwrap();
+        assert_eq!(run(&saved, "saved-tilde"), expected.display().to_string());
+
+        // Legacy records that predate normalization still render correctly:
+        // both a raw tilde and surrounding whitespace are resolved at render.
+        let mut legacy_tilde = saved.clone();
+        legacy_tilde.name = "cwdtld".into();
+        legacy_tilde.working_directory = Some("~/project".into());
+        assert_eq!(
+            run(&legacy_tilde, "legacy-tilde"),
+            expected.display().to_string()
+        );
+
+        let mut legacy_spaces = saved.clone();
+        legacy_spaces.name = "cwdspc".into();
+        legacy_spaces.working_directory = Some(format!("  {}  ", project.display()));
+        assert_eq!(
+            run(&legacy_spaces, "legacy-spaces"),
+            expected.display().to_string()
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    struct HomeGuard(Option<std::ffi::OsString>);
+    #[cfg(unix)]
+    impl Drop for HomeGuard {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => std::env::set_var("HOME", value),
+                None => std::env::remove_var("HOME"),
+            }
+        }
     }
 }

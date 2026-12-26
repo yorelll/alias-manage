@@ -16,6 +16,7 @@ import {
   reduceImportSelection,
   resolveBusyTrigger,
   tauriInvoke,
+  warningCountLabel,
 } from "../lib";
 import { useI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
@@ -286,7 +287,7 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
               status: t(confirmed ? "import.complete" : "import.previewOnly"),
               imported: counts.imported,
               skipped: counts.skipped,
-              warnings: counts.warnings,
+              warnings: warningCountLabel(counts.warnings, language),
               unsupported: counts.unsupported,
             })}
           </p>

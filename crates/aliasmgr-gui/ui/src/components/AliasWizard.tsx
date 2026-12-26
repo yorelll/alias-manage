@@ -18,6 +18,7 @@ import {
   TARGET_TYPES,
   aliasArgvPreview,
   aliasDraftIssues,
+  aliasSaveErrorMessage,
   aliasSaveFocusTarget,
   cwdPlaceholder,
   detectPathPlatform,
@@ -88,7 +89,7 @@ export function AliasWizard({
   const [advanced, setAdvanced] = useState(() => Boolean(initial && (
     initial.working_directory || initial.fixed_args.length > 0 || Object.keys(initial.environment).length > 0
   )));
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedMessage | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<AliasDraftField, string>>>({});
   const [errorFocusTarget, setErrorFocusTarget] = useState<AliasSaveFocusTarget>("error");
   const [errorFocusToken, setErrorFocusToken] = useState(0);
@@ -148,7 +149,7 @@ export function AliasWizard({
     const next: Partial<Record<AliasDraftField, string>> = {};
     for (const issue of issues) next[issue.field] = issue.message;
     setFieldErrors(next);
-    setError(t("wizard.validationSummary"));
+    setError(localized((_lang, translate) => translate("wizard.validationSummary")));
   }, [language]);
 
   // Inline discard confirmation: opening focuses the safe "Keep editing"
@@ -236,7 +237,7 @@ export function AliasWizard({
       for (const issue of issues) next[issue.field] = issue.message;
       setFieldErrors(next);
       // Field messages already render inline; the summary only points at them.
-      setError(t("wizard.validationSummary"));
+      setError(localized((_lang, translate) => translate("wizard.validationSummary")));
       setErrorFocusTarget("error");
       setErrorFocusToken((value) => value + 1);
       return;
@@ -249,7 +250,9 @@ export function AliasWizard({
     try {
       const result = await onSave(finalized);
       setPreflight(result.preflight);
-      if (result.error) setError(result.error);
+      if (result.error) {
+        setError(localized((lang) => aliasSaveErrorMessage(result.error, lang)));
+      }
       const focusTarget = aliasSaveFocusTarget(result);
       if (focusTarget) {
         setErrorFocusTarget(focusTarget);
@@ -368,7 +371,7 @@ export function AliasWizard({
           tabIndex={-1}
           data-testid="wizard-error-summary"
         >
-          {t("wizard.unableToSave", { error })}
+          {t("wizard.unableToSave", { error: error.render(language, t) })}
         </p>
       )}
 

@@ -365,6 +365,8 @@ text_keys! {
     DoctorGeneratedModifiedMessage => ("The generated definition file was changed outside Alias Manager or is missing its checksum marker.", "生成的定义文件被 Alias Manager 之外的程序修改，或缺少校验和标记。"),
     DoctorSyncFailedMessage => ("The last sync for this shell failed.", "此 Shell 上次同步失败。"),
     DoctorLoaderMissingMessage => ("The Alias Manager loader is not installed in this shell profile.", "此 Shell 配置文件中未安装 Alias Manager 加载器。"),
+    DoctorLoaderUnsupportedMessage => ("This shell is enabled but not installed on this platform, so no profile target is available for a loader.", "此 Shell 已启用但未在当前平台安装，没有可用的 profile 目标来安装加载器。"),
+    DoctorLoaderUnsupportedAction => ("Install this shell on this platform, or disable it in Shell integration settings.", "在此平台安装该 Shell，或在 Shell 集成设置中禁用该 Shell。"),
     DoctorLoaderMissingAction => ("Reinstall shell integration.", "重新安装 Shell 集成。"),
     DoctorStaleMessage => ("The generated definition file is behind the alias database.", "生成的定义文件落后于别名数据库。"),
     DoctorStaleActionSync => ("Run a sync for this shell.", "为此 Shell 执行同步。"),
@@ -1151,6 +1153,7 @@ pub fn doctor_message(language: Language, finding: &DoctorFinding) -> String {
         "generated_modified" => Key::DoctorGeneratedModifiedMessage,
         "sync_failed" => Key::DoctorSyncFailedMessage,
         "loader_missing" => Key::DoctorLoaderMissingMessage,
+        "loader_unsupported" => Key::DoctorLoaderUnsupportedMessage,
         "stale" => Key::DoctorStaleMessage,
         "unreliable_filesystem" => Key::DoctorUnreliableFilesystemMessage,
         "render_failed" => Key::DoctorRenderFailedMessage,
@@ -1236,6 +1239,7 @@ pub fn doctor_action(language: Language, finding: &DoctorFinding) -> Option<Stri
         "loader_unsafe" => Some(Key::DoctorLoaderUnsafeAction),
         "config_invalid" => Some(Key::DoctorConfigInvalidAction),
         "loader_shared_path" => Some(Key::DoctorLoaderSharedPathAction),
+        "loader_unsupported" => Some(Key::DoctorLoaderUnsupportedAction),
         _ => None,
     };
     match key {
@@ -1346,6 +1350,26 @@ mod tests {
         );
         assert!(!doctor_message(Language::En, &missing).contains('加'));
 
+        let unsupported = finding(
+            "loader_unsupported",
+            "Shell Bash 未安装，此平台上没有可用的 profile 目标",
+            Some("在此平台安装该 Shell，或在 Shell 集成设置中禁用该 Shell"),
+        );
+        assert_eq!(
+            doctor_message(Language::En, &unsupported),
+            "This shell is enabled but not installed on this platform, so no profile target is available for a loader."
+        );
+        assert!(doctor_message(Language::Zh, &unsupported).contains("未在当前平台安装"));
+        assert_eq!(
+            doctor_action(Language::En, &unsupported).as_deref(),
+            Some(
+                "Install this shell on this platform, or disable it in Shell integration settings."
+            )
+        );
+        assert!(doctor_action(Language::Zh, &unsupported)
+            .unwrap()
+            .contains("禁用该 Shell"));
+
         let stale_sync = finding("stale", "Shell Bash 生成文件过期", Some("执行同步"));
         assert_eq!(
             doctor_action(Language::En, &stale_sync).as_deref(),
@@ -1419,8 +1443,9 @@ mod tests {
             "loader_unsafe",
             "config_invalid",
             "loader_shared_path",
+            "loader_unsupported",
         ];
-        assert_eq!(codes.len(), 15);
+        assert_eq!(codes.len(), 16);
         let has_cjk = |value: &str| {
             value
                 .chars()
@@ -1435,6 +1460,7 @@ mod tests {
                     | "sync_failed"
                     | "render_failed"
                     | "loader_shared_path"
+                    | "loader_unsupported"
             ) {
                 None
             } else if code == "stale" {

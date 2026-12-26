@@ -60,6 +60,43 @@ export function resultCountLabel(count: number, language: Language = DEFAULT_LAN
   return `${count} ${count === 1 ? "result" : "results"}`;
 }
 
+/** Pluralized import warning count (1 warning / N warnings). */
+export function warningCountLabel(count: number, language: Language = DEFAULT_LANGUAGE): string {
+  return t(language, count === 1 ? "count.warningOne" : "count.warningMany", { count });
+}
+
+/** Localized message for a backend alias save error (name conflicts, etc.). */
+export function aliasSaveErrorMessage(reason: unknown, language: Language = DEFAULT_LANGUAGE): string {
+  const raw = typeof reason === "string" ? reason : String(reason);
+  const exact = "exact alias name already exists: ";
+  if (raw.startsWith(exact)) return t(language, "aliasError.nameConflict", { name: raw.slice(exact.length).trim() });
+  const caseFold = "PowerShell case-fold alias conflict: ";
+  if (raw.startsWith(caseFold)) return t(language, "aliasError.caseFold", { name: raw.slice(caseFold.length).trim() });
+  const conflict = "alias conflict: ";
+  if (raw.startsWith(conflict)) return t(language, "aliasError.conflict", { detail: raw.slice(conflict.length).trim() });
+  if (raw === "invalid alias name") return t(language, "aliasError.invalidName");
+  if (raw === "name is reserved") return t(language, "aliasError.reservedName");
+  if (raw.startsWith("working directory must be an absolute path")) {
+    return t(language, "validation.workingDirectory");
+  }
+  if (raw === "alias not found") return t(language, "aliasError.notFound");
+  if (raw === "lock acquisition timed out") return t(language, "aliasError.locked");
+  return raw;
+}
+
+/** Localized message when opening the config folder fails; keeps the path. */
+export function openConfigDirErrorMessage(reason: unknown, language: Language = DEFAULT_LANGUAGE): string {
+  const raw = typeof reason === "string" ? reason : String(reason);
+  const prefix = "open_config_dir_failed: ";
+  if (raw.startsWith(prefix)) {
+    const rest = raw.slice(prefix.length);
+    const separator = rest.indexOf(": ");
+    const path = separator >= 0 ? rest.slice(0, separator) : rest;
+    if (path) return t(language, "aliases.openConfigDirFailed", { path });
+  }
+  return raw;
+}
+
 /** Pluralized alias count shown above the alias table. */
 export function aliasCountLabel(count: number, language: Language = DEFAULT_LANGUAGE): string {
   return t(language, count === 1 ? "aliases.countOne" : "aliases.countMany", { count });
@@ -1928,7 +1965,12 @@ export function aliasSaveFocusTarget(result: Pick<SaveAliasOutcome, "error" | "p
 
 export type AliasDraftField = "name" | "executable" | "shells" | "target_type" | "restriction" | "working_directory";
 
-/** Frontend mirror of core's absolute working-directory rule (`~` allowed). */
+/**
+ * Frontend mirror of core's working-directory rule. The backend trims the
+ * value and expands a leading `~` to an absolute path before saving, so both
+ * are accepted here; a relative path is accepted only when
+ * `allow_relative_paths` is enabled (checked by callers).
+ */
 export function isAbsoluteWorkingDirectory(value: string, platform: PathPlatform = detectPathPlatform()): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
@@ -1967,9 +2009,14 @@ export function aliasDraftIssues(
     issues.push({ field: "target_type", message: t(language, "validation.rawShell") });
   }
   const workingDirectory = (draft.working_directory ?? "").trim();
-  if (workingDirectory && !(options.allowRelativePaths ?? false)
-    && !isAbsoluteWorkingDirectory(workingDirectory, options.platform ?? detectPathPlatform())) {
-    issues.push({ field: "working_directory", message: t(language, "validation.workingDirectory") });
+  if (workingDirectory) {
+    const platform = options.platform ?? detectPathPlatform();
+    const absoluteOrHome = isAbsoluteWorkingDirectory(workingDirectory, platform);
+    // `~user` is never expanded by core, even when relative paths are allowed.
+    const unsupportedTilde = workingDirectory.startsWith("~") && !absoluteOrHome;
+    if (unsupportedTilde || (!(options.allowRelativePaths ?? false) && !absoluteOrHome)) {
+      issues.push({ field: "working_directory", message: t(language, "validation.workingDirectory") });
+    }
   }
   const restriction = normalizeRestriction(draft.restriction);
   if (restriction) {
@@ -2073,6 +2120,10 @@ function importWarningReasonForName(warning: string, name: string, language: Lan
   }
   const relative = "relative path requires a selected base directory: ";
   if (warning === `${relative}${name}`) return t(language, "import.skipRelativeBase");
+  const relativeWorkingDirectory = "relative working directory requires allow_relative_paths: ";
+  if (warning === `${relativeWorkingDirectory}${name}`) {
+    return t(language, "import.skipRelativeWorkingDirectory");
+  }
   const platform = "target path cannot run on this platform: ";
   if (warning.startsWith(`${platform}${name} (`) && warning.endsWith(")")) {
     return t(language, "import.skipPlatformTarget");
@@ -2114,6 +2165,7 @@ function importSkippedWarning(warning: string, skippedNames: string[]): boolean 
     "name conflict skipped: ",
     "invalid alias rejected: ",
     "relative path requires a selected base directory: ",
+    "relative working directory requires allow_relative_paths: ",
     "target path cannot run on this platform: ",
   ];
   return skippedNames.some((name) => {

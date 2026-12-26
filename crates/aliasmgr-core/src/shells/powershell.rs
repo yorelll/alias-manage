@@ -11,7 +11,11 @@ pub fn is_simple_alias(alias: &AliasRecord) -> bool {
     alias.restriction.is_none()
         && alias.fixed_args.is_empty()
         && !alias.pass_args
-        && alias.working_directory.is_none()
+        && alias
+            .working_directory
+            .as_deref()
+            .and_then(crate::validation::rendered_working_directory)
+            .is_none()
         && alias.environment.is_empty()
         && alias.target_type != TargetType::ChangeDirectory
         && !alias
@@ -188,8 +192,9 @@ pub(crate) fn render_definition(
         let directory = alias
             .working_directory
             .as_deref()
-            .unwrap_or(&alias.executable);
-        let body = format!("Set-Location -LiteralPath {}", quote(directory));
+            .and_then(crate::validation::rendered_working_directory)
+            .unwrap_or_else(|| alias.executable.clone());
+        let body = format!("Set-Location -LiteralPath {}", quote(&directory));
         let definition = match render_restriction_guard(alias) {
             Some(guard) => render_advanced_function(alias, &guard, &[body]),
             None => format!("function global:{} {{ {} }}", alias.name, body),
@@ -341,7 +346,10 @@ fn render_restriction_guard(alias: &AliasRecord) -> Option<String> {
 /// restored in `finally` so the caller's session is untouched.
 fn render_function(alias: &AliasRecord, command: &str) -> String {
     let guard = render_restriction_guard(alias);
-    let cwd = alias.working_directory.as_deref();
+    let cwd = alias
+        .working_directory
+        .as_deref()
+        .and_then(crate::validation::rendered_working_directory);
     let has_environment = !alias.environment.is_empty();
     if guard.is_none() && cwd.is_none() && !has_environment {
         return format!("function global:{} {{ & {} }}", alias.name, command);
@@ -368,7 +376,7 @@ fn render_function(alias: &AliasRecord, command: &str) -> String {
             ));
         }
     }
-    if let Some(directory) = cwd {
+    if let Some(directory) = cwd.as_deref() {
         lines.push(format!(
             "    Push-Location -LiteralPath {} -ErrorAction Stop",
             quote(directory)

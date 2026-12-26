@@ -42,7 +42,10 @@ impl Executor for StructuredExecutor {
         }
         Ok(CommandSpec {
             argv: expand_args(alias, args),
-            working_directory: alias.working_directory.clone(),
+            working_directory: alias
+                .working_directory
+                .as_deref()
+                .and_then(crate::validation::rendered_working_directory),
             environment: alias.environment.clone(),
         })
     }
@@ -68,7 +71,10 @@ impl Executor for BatchExecutor {
         }
         Ok(CommandSpec {
             argv: expand_args(alias, args),
-            working_directory: alias.working_directory.clone(),
+            working_directory: alias
+                .working_directory
+                .as_deref()
+                .and_then(crate::validation::rendered_working_directory),
             environment: alias.environment.clone(),
         })
     }

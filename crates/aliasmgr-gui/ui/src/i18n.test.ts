@@ -606,6 +606,8 @@ test("C-06: the fixed-arguments placeholder hint includes a concrete example", (
     assert.match(hint, /\{\{\{\{args\}\}\}\}/);
     assert.match(hint, /echo/, `${language} hint should show a concrete example`);
   }
-  assert.match(t("en", "wizard.fixedArgsHint"), /for example/);
-  assert.match(t("zh", "wizard.fixedArgsHint"), /例如/);
+  assert.match(t("en", "wizard.fixedArgsHint"), /two fixed arguments/);
+  assert.match(t("zh", "wizard.fixedArgsHint"), /两个固定参数/);
+  assert.equal(t("en", "wizard.fixedArgsHint").includes("`echo {{{{args}}}}`"), false,
+    "echo and the literal placeholder must be two separate fixed arguments");
 });

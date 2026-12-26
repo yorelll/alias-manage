@@ -295,16 +295,22 @@ pub fn diagnose(
                     // No profile exists for this shell on this platform.
                     Err(AliasError::ShellNotInstalled) => {
                         if enabled.contains(shell) {
+                            // No executable/profile target exists on this
+                            // platform, so an "Install shell integration" button
+                            // would always fail; use the unsupported-loader code
+                            // (no action) and explain the missing target.
                             let mut value = finding(
                                 Some(shell.clone()),
                                 "warning",
-                                "loader_missing",
+                                "loader_unsupported",
                                 format!(
-                                    "Shell {} 加载块未安装（未检测到可执行文件）",
+                                    "Shell {} 未安装，此平台上没有可用的 profile 目标",
                                     shell_label(shell)
                                 ),
                             );
-                            value.action = Some("安装该 Shell 并重新安装 Shell 集成".into());
+                            value.action = Some(
+                                "在此平台安装该 Shell，或在 Shell 集成设置中禁用该 Shell".into(),
+                            );
                             value.detail = Some(format!(
                                 "shell {} has no profile target on this platform",
                                 shell_label(shell)
@@ -590,6 +596,32 @@ mod tests {
         assert!(findings
             .iter()
             .any(|finding| finding.shell == Some(ShellKind::Bash)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn enabled_shell_without_a_profile_target_is_reported_without_an_install_action() {
+        let root = temp_root("enabled-unavailable");
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let mut config = crate::config::AppConfig::default();
+        config.shells.enabled = vec!["powershell5".into()];
+        config.save(&paths).unwrap();
+        let database = Database::open(root.join("aliases.db")).unwrap();
+        let findings = diagnose(&root, true, &database, &[]).unwrap();
+        let finding = finding_code(&findings, "loader_unsupported")
+            .unwrap_or_else(|| panic!("unavailable enabled shell must be diagnosed: {findings:?}"));
+        assert_eq!(finding.shell, Some(ShellKind::PowerShell5));
+        assert!(
+            finding.action.as_deref().unwrap_or("").contains("禁用"),
+            "the manual suggestion must not tell the user to install shell integration again"
+        );
+        assert!(finding.detail.as_deref().unwrap_or("").contains("profile"));
+        assert!(
+            finding_code(&findings, "loader_missing").is_none(),
+            "the unavailable shell must not be reported as a missing loader"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

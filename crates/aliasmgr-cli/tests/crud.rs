@@ -402,17 +402,30 @@ fn relative_working_directory_follows_allow_relative_paths() {
         "a rejected draft must not be stored"
     );
 
-    // Absolute and home-relative directories are accepted with the default setting.
-    let mut absolute = args("abscwd");
-    absolute.cwd = Some(if cfg!(windows) {
-        r"C:\work".into()
+    // Absolute paths are trimmed; a leading ~ is expanded to an absolute path
+    // before storage so the quoted shell wrapper never relies on tilde expansion.
+    let absolute_path = if cfg!(windows) {
+        r"C:\work"
     } else {
-        "/tmp/work".into()
-    });
+        "/tmp/work"
+    };
+    let mut absolute = args("abscwd");
+    absolute.cwd = Some(format!("  {absolute_path}  "));
     assert!(commands::add(Some(&config_dir), &absolute).is_ok());
+    let stored_absolute = commands::get(Some(&config_dir), "abscwd").unwrap();
+    assert_eq!(
+        stored_absolute.working_directory.as_deref(),
+        Some(absolute_path)
+    );
+
     let mut home = args("homecwd");
-    home.cwd = Some("~/project".into());
+    home.cwd = Some("  ~/project  ".into());
     assert!(commands::add(Some(&config_dir), &home).is_ok());
+    let stored_home = commands::get(Some(&config_dir), "homecwd").unwrap();
+    let expanded = stored_home.working_directory.unwrap();
+    assert!(std::path::Path::new(&expanded).is_absolute(), "{expanded}");
+    assert!(!expanded.contains('~'), "{expanded}");
+    assert!(expanded.ends_with("project"), "{expanded}");
 
     // Update must enforce the same rule.
     let mut update = update_args("abscwd");
@@ -431,5 +444,108 @@ fn relative_working_directory_follows_allow_relative_paths() {
     let stored = commands::get(Some(&config_dir), "relcwd").unwrap();
     assert_eq!(stored.working_directory.as_deref(), Some("relative/dir"));
 
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn import_relative_working_directory_follows_allow_relative_paths() {
+    use aliasmgr_core::model::{AliasRecord, ShellKind};
+    use aliasmgr_core::transfer::export_json;
+
+    let root = std::env::temp_dir().join(format!(
+        "aliasmgr-cli-import-cwd-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let config_dir = root.to_string_lossy().to_string();
+    let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+    let absolute = if cfg!(windows) {
+        r"C:\import-work"
+    } else {
+        "/tmp/import-work"
+    };
+    let file = root.join("import.json");
+    export_json(
+        &file,
+        &[
+            AliasRecord {
+                name: "imp-rel".into(),
+                executable: "git".into(),
+                shells: vec![ShellKind::Bash],
+                working_directory: Some("relative/imported".into()),
+                ..Default::default()
+            },
+            AliasRecord {
+                name: "imp-abs".into(),
+                executable: "git".into(),
+                shells: vec![ShellKind::Bash],
+                working_directory: Some(format!("  {absolute}  ")),
+                ..Default::default()
+            },
+        ],
+    )
+    .unwrap();
+
+    // Default policy skips the relative working directory with an explicit warning.
+    let preview = commands::import_preview(Some(&config_dir), file.to_str().unwrap()).unwrap();
+    assert_eq!(preview.imported, vec!["imp-abs".to_string()]);
+    assert_eq!(preview.skipped, vec!["imp-rel".to_string()]);
+    assert!(
+        preview.warnings.iter().any(|warning| warning
+            == "relative working directory requires allow_relative_paths: imp-rel"),
+        "{:?}",
+        preview.warnings
+    );
+    assert_eq!(preview.unsupported, Vec::<String>::new());
+    assert!(paths
+        .load_config()
+        .unwrap()
+        .runtime
+        .allow_relative_paths
+        .eq(&false));
+
+    // Confirmation with the default policy does not insert the relative record.
+    let confirmed =
+        commands::import_confirm_with_sync(Some(&config_dir), file.to_str().unwrap(), true)
+            .unwrap();
+    assert_eq!(confirmed.imported, vec!["imp-abs".to_string()]);
+    assert_eq!(confirmed.skipped, vec!["imp-rel".to_string()]);
+    assert!(matches!(
+        commands::get(Some(&config_dir), "imp-rel"),
+        Err(AliasError::NotFound(_))
+    ));
+    let stored_abs = commands::get(Some(&config_dir), "imp-abs").unwrap();
+    assert_eq!(stored_abs.working_directory.as_deref(), Some(absolute));
+
+    // Opting in imports the relative working directory (trimmed).
+    let mut config = paths.load_config().unwrap();
+    config.runtime.allow_relative_paths = true;
+    config.save(&paths).unwrap();
+    let report =
+        commands::import_confirm_with_sync(Some(&config_dir), file.to_str().unwrap(), true)
+            .unwrap();
+    // imp-abs now conflicts with the previously imported row; imp-rel is imported.
+    assert!(
+        report.imported.contains(&"imp-rel".to_string()),
+        "{report:?}"
+    );
+    assert_eq!(
+        commands::get(Some(&config_dir), "imp-rel")
+            .unwrap()
+            .working_directory
+            .as_deref(),
+        Some("relative/imported")
+    );
+    // The conflict strategy stays Ask: preview reports the conflict truthfully.
+    let preview_again =
+        commands::import_preview(Some(&config_dir), file.to_str().unwrap()).unwrap();
+    assert!(preview_again
+        .skipped
+        .iter()
+        .any(|name| name == "imp-abs" || name == "imp-rel"));
     let _ = std::fs::remove_dir_all(root);
 }

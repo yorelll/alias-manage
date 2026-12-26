@@ -357,14 +357,14 @@ fn render_shell_preview(alias: &AliasRecord, shell: &ShellKind) -> Result<String
 /// inserted and no generated file or database is touched.
 #[tauri::command]
 pub fn preview_alias(alias: AliasDto) -> Result<Vec<ShellPreviewDto>, String> {
-    let record = dto_to_alias(alias)?;
-    // Same working-directory policy as create/update so Preview cannot accept
-    // a draft that Save will reject.
+    let mut record = dto_to_alias(alias)?;
+    // Same working-directory normalization and policy as create/update so
+    // Preview cannot accept a draft that Save will reject.
     let allow_relative = AppPaths::discover(None)
         .load_config()
         .map(|config| config.runtime.allow_relative_paths)
         .unwrap_or(false);
-    aliasmgr_core::validation::validate_working_directory(&record, allow_relative)
+    aliasmgr_core::validation::normalize_alias_working_directory(&mut record, allow_relative)
         .map_err(|error| error.to_string())?;
     // Previews are display output: mask sensitive environment values with the
     // same rule the CLI `get` command and export/import filtering use, while
@@ -399,9 +399,9 @@ pub fn create_alias(mut alias: AliasDto) -> Result<SaveAliasResult, String> {
     let paths = AppPaths::discover(None);
     let config = current_shell_config(&paths)?;
     alias.id = uuid::Uuid::new_v4().to_string();
-    let record = dto_to_alias(alias)?;
-    aliasmgr_core::validation::validate_working_directory(
-        &record,
+    let mut record = dto_to_alias(alias)?;
+    aliasmgr_core::validation::normalize_alias_working_directory(
+        &mut record,
         config.runtime.allow_relative_paths,
     )
     .map_err(|error| error.to_string())?;
@@ -435,9 +435,9 @@ pub fn create_alias(mut alias: AliasDto) -> Result<SaveAliasResult, String> {
 pub fn update_alias(alias: AliasDto) -> Result<SaveAliasResult, String> {
     let paths = AppPaths::discover(None);
     let config = current_shell_config(&paths)?;
-    let record = dto_to_alias(alias)?;
-    aliasmgr_core::validation::validate_working_directory(
-        &record,
+    let mut record = dto_to_alias(alias)?;
+    aliasmgr_core::validation::normalize_alias_working_directory(
+        &mut record,
         config.runtime.allow_relative_paths,
     )
     .map_err(|error| error.to_string())?;
@@ -1579,7 +1579,7 @@ fn existing_alias_map(database: &Database) -> Result<BTreeMap<String, AliasRecor
         })
 }
 
-fn import_path(path: &std::path::Path) -> Result<ImportReport, String> {
+fn import_path(path: &std::path::Path, allow_relative_paths: bool) -> Result<ImportReport, String> {
     // Preview/confirm evaluation only reads existing aliases; a missing
     // database means there is nothing to conflict with yet.
     let existing = match existing_database()? {
@@ -1596,8 +1596,13 @@ fn import_path(path: &std::path::Path) -> Result<ImportReport, String> {
         transfer::read_json(path)
     }
     .map_err(|error| error.to_string())?;
-    transfer::import_records(aliases, &existing, ConflictStrategy::Ask)
-        .map_err(|error| error.to_string())
+    transfer::import_records_with_policy(
+        aliases,
+        &existing,
+        ConflictStrategy::Ask,
+        allow_relative_paths,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Resolve the in-memory export format from the caller's filename. Any
@@ -1619,13 +1624,24 @@ fn evaluate_content_import(
     content: &str,
     filename: &str,
     existing: &BTreeMap<String, AliasRecord>,
+    allow_relative_paths: bool,
 ) -> Result<ImportReport, String> {
-    transfer::import_records(
+    transfer::import_records_with_policy(
         content_import_records(content, filename)?,
         existing,
         ConflictStrategy::Ask,
+        allow_relative_paths,
     )
     .map_err(|error| error.to_string())
+}
+
+/// Shared `runtime.allow_relative_paths` switch for import validation. A
+/// missing or invalid config falls back to the conservative default (false).
+fn import_allow_relative_paths(paths: &AppPaths) -> bool {
+    paths
+        .load_config()
+        .map(|config| config.runtime.allow_relative_paths)
+        .unwrap_or(false)
 }
 
 /// Tauri command: validate pasted/dropped import content without persisting it.
@@ -1646,8 +1662,13 @@ pub fn import_preview_content(
     } else {
         BTreeMap::new()
     };
-    evaluate_content_import(&content, &filename, &existing)
-        .map(|report| import_dto(report.into_public(), AutoSyncDto::skipped("preview")))
+    evaluate_content_import(
+        &content,
+        &filename,
+        &existing,
+        import_allow_relative_paths(&paths),
+    )
+    .map(|report| import_dto(report.into_public(), AutoSyncDto::skipped("preview")))
 }
 
 /// Tauri command: evaluate and atomically persist pasted/dropped import content.
@@ -1661,7 +1682,12 @@ pub fn import_confirm_content(
     let paths = AppPaths::discover(None);
     let database = database()?;
     let existing = existing_alias_map(&database)?;
-    let report = evaluate_content_import(&content, &filename, &existing)?;
+    let report = evaluate_content_import(
+        &content,
+        &filename,
+        &existing,
+        import_allow_relative_paths(&paths),
+    )?;
     database
         .insert_aliases_atomic(&report.accepted_records)
         .map_err(|error| error.to_string())?;
@@ -1768,14 +1794,21 @@ fn import_dto(
 
 #[tauri::command(async)]
 pub fn import_preview(file: String) -> Result<ImportPreviewDto, String> {
-    import_path(std::path::Path::new(&file))
-        .map(|report| import_dto(report.into_public(), AutoSyncDto::skipped("preview")))
+    let paths = AppPaths::discover(None);
+    import_path(
+        std::path::Path::new(&file),
+        import_allow_relative_paths(&paths),
+    )
+    .map(|report| import_dto(report.into_public(), AutoSyncDto::skipped("preview")))
 }
 
 #[tauri::command(async)]
 pub fn import_confirm(file: String) -> Result<ImportPreviewDto, String> {
-    let report = import_path(std::path::Path::new(&file))?;
     let paths = AppPaths::discover(None);
+    let report = import_path(
+        std::path::Path::new(&file),
+        import_allow_relative_paths(&paths),
+    )?;
     let database = database()?;
     database
         .insert_aliases_atomic(&report.accepted_records)
@@ -1857,27 +1890,57 @@ pub fn export_aliases(window: tauri::Window) -> Result<Option<ExportOutcomeDto>,
 /// resolved by AppPaths, never supplied by the frontend.
 #[tauri::command(async)]
 pub fn open_config_dir() -> Result<String, String> {
-    let paths = AppPaths::discover(None);
-    if !paths.root.exists() {
-        return Err("config directory does not exist".into());
+    open_config_dir_at(&AppPaths::discover(None).root)
+}
+
+/// Open `root` in the platform file manager. Errors carry the stable
+/// `open_config_dir_failed: <path>: <reason>` prefix so the UI can show the
+/// path the user needs to open manually instead of silently swallowing it.
+fn open_config_dir_at(root: &std::path::Path) -> Result<String, String> {
+    let display = root.to_string_lossy().into_owned();
+    if !root.exists() {
+        return Err(format!(
+            "open_config_dir_failed: {display}: config directory does not exist"
+        ));
     }
     let mut command = if cfg!(target_os = "windows") {
         let mut command = std::process::Command::new("explorer");
-        command.arg(&paths.root);
+        command.arg(root);
         command
     } else if cfg!(target_os = "macos") {
         let mut command = std::process::Command::new("open");
-        command.arg(&paths.root);
+        command.arg(root);
         command
     } else {
         let mut command = std::process::Command::new("xdg-open");
-        command.arg(&paths.root);
+        command.arg(root);
         command
     };
-    command
+    let mut child = command
         .spawn()
-        .map_err(|error| format!("could not open the config directory: {error}"))?;
-    Ok(paths.root.to_string_lossy().into_owned())
+        .map_err(|error| format!("open_config_dir_failed: {display}: {error}"))?;
+    // A launcher with no desktop session (for example xdg-open without a
+    // display) exits immediately with a failure status. Give it a short
+    // bounded window to report that instead of leaving the UI believing the
+    // folder opened; a launcher that keeps running is treated as success.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return Err(format!(
+                        "open_config_dir_failed: {display}: launcher exited with {status}"
+                    ));
+                }
+                break;
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => break,
+        }
+    }
+    Ok(display)
 }
 
 #[tauri::command(async)]
@@ -6211,9 +6274,32 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
         );
         assert!(error.contains("allow_relative_paths"), "{error}");
 
+        let mut spaced_relative = dto.clone();
+        spaced_relative.working_directory = Some("  relative/dir  ".into());
+        assert!(
+            preview_alias(spaced_relative).is_err(),
+            "surrounding whitespace must not mask a relative path"
+        );
+
         let mut absolute = dto.clone();
-        absolute.working_directory = Some(config.root.join("work").to_string_lossy().into_owned());
-        assert!(preview_alias(absolute).is_ok());
+        let absolute_path = config.root.join("work").to_string_lossy().into_owned();
+        absolute.working_directory = Some(format!("  {absolute_path}  "));
+        assert!(
+            preview_alias(absolute).is_ok(),
+            "absolute paths with surrounding whitespace are normalized"
+        );
+        let mut tilde = dto.clone();
+        tilde.working_directory = Some("  ~/project  ".into());
+        assert!(
+            preview_alias(tilde).is_ok(),
+            "a leading ~ expands to the home directory under the isolated environment"
+        );
+        let mut user_tilde = dto.clone();
+        user_tilde.working_directory = Some("~other/project".into());
+        assert!(
+            preview_alias(user_tilde).is_err(),
+            "~user is never expanded and must be rejected even when relative paths are enabled"
+        );
 
         let paths = AppPaths {
             root: config.root.clone(),
@@ -6224,6 +6310,110 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
         assert!(
             preview_alias(dto).is_ok(),
             "allow_relative_paths=true must permit a relative working directory in the GUI"
+        );
+    }
+
+    #[test]
+    fn gui_import_relative_working_directory_follows_allow_relative_paths() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("import-cwd-policy");
+        configure_powershell_profiles(&config.root);
+        let absolute = if cfg!(windows) {
+            r"C:\import-work"
+        } else {
+            "/tmp/import-work"
+        };
+        let file = config.root.join("import.json");
+        transfer::export_json(
+            &file,
+            &[
+                AliasRecord {
+                    name: "imp-rel".into(),
+                    executable: "git".into(),
+                    shells: vec![ShellKind::Bash],
+                    working_directory: Some("relative/imported".into()),
+                    ..Default::default()
+                },
+                AliasRecord {
+                    name: "imp-abs".into(),
+                    executable: "git".into(),
+                    shells: vec![ShellKind::Bash],
+                    working_directory: Some(format!("  {absolute}  ")),
+                    ..Default::default()
+                },
+                AliasRecord {
+                    name: "imp-tilde".into(),
+                    executable: "git".into(),
+                    shells: vec![ShellKind::Bash],
+                    working_directory: Some("  ~/project  ".into()),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+        let content = std::fs::read_to_string(&file).unwrap();
+
+        // Default policy: relative working directory skipped with a warning;
+        // absolute whitespace is trimmed and ~ is expanded before storage.
+        let preview = import_preview_content(content.clone(), "import.json".into()).unwrap();
+        assert_eq!(
+            preview.imported,
+            vec!["imp-abs".to_string(), "imp-tilde".to_string()]
+        );
+        assert_eq!(preview.skipped, vec!["imp-rel".to_string()]);
+        assert!(
+            preview.warnings.iter().any(|warning| warning
+                == "relative working directory requires allow_relative_paths: imp-rel"),
+            "{:?}",
+            preview.warnings
+        );
+
+        let confirmed = import_confirm_content(content.clone(), "import.json".into()).unwrap();
+        assert_eq!(
+            confirmed.imported,
+            vec!["imp-abs".to_string(), "imp-tilde".to_string()]
+        );
+        assert_eq!(confirmed.skipped, vec!["imp-rel".to_string()]);
+        let database = Database::open_read_only(config.root.join("aliases.db")).unwrap();
+        let aliases = database.list_aliases().unwrap();
+        let imported = |name: &str| {
+            aliases
+                .iter()
+                .find(|alias| alias.name == name)
+                .unwrap_or_else(|| panic!("missing imported alias {name}"))
+                .clone()
+        };
+        assert_eq!(
+            imported("imp-abs").working_directory.as_deref(),
+            Some(absolute)
+        );
+        let expected_tilde = config.home.join("project").to_string_lossy().into_owned();
+        assert_eq!(
+            imported("imp-tilde").working_directory.as_deref(),
+            Some(expected_tilde.as_str())
+        );
+        assert!(!aliases.iter().any(|alias| alias.name == "imp-rel"));
+        drop(database);
+
+        // Opting in imports the relative working directory (trimmed).
+        let paths = AppPaths {
+            root: config.root.clone(),
+        };
+        let mut saved = paths.load_config().unwrap();
+        saved.runtime.allow_relative_paths = true;
+        saved.save(&paths).unwrap();
+        let confirmed = import_confirm_content(content, "import.json".into()).unwrap();
+        assert!(
+            confirmed.imported.contains(&"imp-rel".to_string()),
+            "{confirmed:?}"
+        );
+        let database = Database::open_read_only(config.root.join("aliases.db")).unwrap();
+        let stored = database.get_alias_by_name("imp-rel").unwrap().unwrap();
+        assert_eq!(
+            stored.working_directory.as_deref(),
+            Some("relative/imported")
         );
     }
 
@@ -6296,6 +6486,25 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
             plan.preview_target.as_deref(),
             Some(new_profile.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn open_config_dir_reports_a_readable_error_with_the_path() {
+        let root = std::env::temp_dir().join(format!(
+            "aliasmgr-gui-open-missing-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        let error = open_config_dir_at(&root).unwrap_err();
+        assert!(error.starts_with("open_config_dir_failed: "), "{error}");
+        assert!(
+            error.contains(&root.to_string_lossy().into_owned()),
+            "the error must carry the path the user can open manually: {error}"
+        );
+        assert!(error.contains("does not exist"), "{error}");
     }
 
     #[test]

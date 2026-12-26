@@ -192,7 +192,7 @@ aliasmgr disable <NAME>
 | `--exec <PROGRAM>` | 目标程序或命令（必填） |
 | `--arg <VALUE>` | 固定参数，可重复；每个参数是一个 argv 元素。允许以 `-` 开头（`--arg --oneline`）；与后续 flag 混淆时用 `--arg=<value>` 或把其他 flag 放前面 |
 | `--shell <SHELL>` | 目标 Shell：`bash`、`zsh`、`powershell5`、`powershell7`，可重复；省略默认仅 `bash` |
-| `--cwd <PATH>` | 运行时工作目录（不改变调用者 Shell 的当前目录）；必须为绝对路径（`~` 会在运行时由 Shell 展开）。仅当 `runtime.allow_relative_paths = true` 时才接受相对路径；GUI、CLI 与 TUI 共用同一校验 |
+| `--cwd <PATH>` | 运行时工作目录（不改变调用者 Shell 的当前目录）；必须为绝对路径。保存/导入时会修剪首尾空白，并把开头的 `~` 展开为主目录（`~user` 不支持并被拒绝；渲染生成文件时也会对旧记录做同样兜底，因为生成包装器用单引号引用目录、不会依赖 Shell 自行展开 `~`）。仅当 `runtime.allow_relative_paths = true` 时才接受相对路径；GUI、CLI、TUI 与导入入口共用同一规则 |
 | `--env KEY=VALUE` | 运行时环境变量，可重复；敏感值不会被导出 |
 | `--tag <TAG>` | 标签，可重复（过滤时为 AND） |
 | `--description <TEXT>` | 描述/备注；`update --description ""` 清空 |
@@ -266,6 +266,7 @@ aliasmgr import <FILE> [--yes] [--no-sync]
 - 冲突默认 `Ask`（跳过）；记录名冲突、PowerShell 大小写折叠冲突、相对路径目标、非法记录会跳过并给出警告。
 - 跨平台目标：在非 Windows 主机上，目标是 Windows 盘符或 UNC 绝对路径（如 `C:\Tools\app.exe`）的记录会在导入预览中跳过并告警（`target path cannot run on this platform`），避免确认后所有 Shell 同步失败；POSIX 主机上的 POSIX 目标不受影响。
 - 跨平台限制：目标记录若带当前平台不支持的绝对限行路径，整条记录会被跳过（fail-closed），不会去掉限制后导入；Windows 绝对目标路径在非 Windows 主机上同样整条跳过并告警。
+- 工作目录策略同样作用于导入：`runtime.allow_relative_paths` 关闭（默认）时，`working_directory` 为相对路径的记录整条跳过并告警（`relative working directory requires allow_relative_paths: <name>`）；开启后导入并保留相对路径（修剪首尾空白）。含 `~`/首尾空白的绝对工作目录在导入时统一规范化后再入库。旧数据中遗留的相对工作目录仍可 disable/enable/sync，但 update 或 GUI/TUI 编辑保存会被拦截，直到开启 Allow relative paths 或改为绝对路径。
 - `import --yes` 成功后按 `runtime.auto_sync` 同步一次；`--no-sync` 跳过。
 
 ### 4.7 语言
@@ -366,12 +367,12 @@ TUI 是面向交互式终端的全屏界面（alternate screen、raw mode、键�
 
 GUI（Tauri 2，预发布）提供：
 
-- **别名页**：列表、搜索（占位符提示可搜索的字段）、模糊搜索、标签分面（AND，默认折叠为前 8 个并提供“显示全部/收起”）、详情、新建/编辑向导、启用/禁用、删除；列表顶部显示当前数量，达到 200 条筛选上限时在表格上方提示；描述列固定宽度并最多显示 3 行（悬停或展开详情查看全文）；名称/目标单行省略并带 tooltip；操作列三按钮保持一行。数据库无法加载时禁用筛选并给出“重新加载 / 打开配置目录 / 前往诊断”的恢复入口。向导支持结构化固定参数、Shell、标签、描述、高级项（工作目录、环境变量、路径模式、限行）、生成预览与 argv 预览；目标类型旁有说明；取消/ Esc 在有未保存更改时先内联确认；Working directory 必须为绝对路径（除非设置中启用 Allow relative paths），添加相对的限制目录会立即报错；没有启用任何 Shell 时在 Shell 字段集给出说明与“打开 Shell 设置”入口；预览提示敏感值显示为 `***`。
+- **别名页**：列表、搜索（占位符提示可搜索的字段）、模糊搜索、标签分面（AND，默认折叠为前 8 个并提供“显示全部/收起”）、详情、新建/编辑向导、启用/禁用、删除；列表顶部显示当前数量，达到 200 条筛选上限时在表格上方提示；描述列固定宽度并最多显示 3 行（悬停或展开详情查看全文）；名称/目标单行省略并带 tooltip；操作列加宽至 200px 并按一行布局三按钮（确认删除态为 Confirm delete + Cancel；极端窄屏或更长本地化文案仍允许换行）。数据库无法加载时禁用筛选并给出“重新加载 / 打开配置目录 / 前往诊断”的恢复入口（该恢复卡为带标题的分组而非第二个 alert；打开配置目录失败时在卡内显示可手动打开的完整路径）。向导支持结构化固定参数、Shell、标签、描述、高级项（工作目录、环境变量、路径模式、限行）、生成预览与 argv 预览；目标类型旁有说明；取消/ Esc 在有未保存更改时先内联确认；Working directory 必须为绝对路径（保存时修剪空白并把开头 `~` 展开为主目录；除非设置中启用 Allow relative paths，否则相对路径被拒绝并就地报错），添加相对的限制目录会立即报错；后端保存失败（如名称冲突）只在向导内显示并本地化为用户语言，页面不再显示重复的保存错误横幅；没有启用任何 Shell 时在 Shell 字段集给出说明与“打开 Shell 设置”入口；预览提示敏感值显示为 `***`。
 - **首次 Shell 集成**与**后续失效提示**：见第 3.2 节。
-- **导入页**：选择/拖入 JSON/TOML，预览计数/警告/跳过原因，确认后原子导入并按 `runtime.auto_sync` 同步一次；敏感环境变量被过滤；冲突默认跳过。Warnings 只列出独立警告（敏感变量被省略、重命名、跨平台目标等），已跳过的名称冲突/非法记录/平台原因只出现在 Skipped 列表，不重复计入警告数；0 条可导入时 Confirm import 禁用并说明原因，完成态摘要改为 “imported”。预览/确认失败（如损坏 JSON）给出可操作的本地化说明，原始解析错误放在 Technical detail。所选文件读取失败时错误横幅保留文件名（仅 basename）。`Choose file` 在 Tauri 中使用系统原生文件选择对话框，所选文件必须为 `.json`/`.toml`、不超过 16 MiB 且为有效 UTF-8；取消对话框不会清空已有预览。
+- **导入页**：选择/拖入 JSON/TOML，预览计数/警告/跳过原因，确认后原子导入并按 `runtime.auto_sync` 同步一次；敏感环境变量被过滤；冲突默认跳过。Warnings 只列出独立警告（敏感变量被省略、重命名、跨平台目标等），已跳过的名称冲突/非法记录/平台原因只出现在 Skipped 列表，不重复计入警告数；0 条可导入时 Confirm import 禁用并说明原因，完成态摘要改为 “imported”。预览/确认失败（如损坏 JSON）给出可操作的本地化说明，原始解析错误放在 Technical detail。所选文件读取失败时错误横幅保留文件名（仅 basename）。相对工作目录记录按上方导入策略跳过/导入；摘要中的警告数按单复数显示（1 warning / N warnings）。`Choose file` 在 Tauri 中使用系统原生文件选择对话框，所选文件必须为 `.json`/`.toml`、不超过 16 MiB 且为有效 UTF-8；取消对话框不会清空已有预览。
 - **同步页**：主区块为“同步与生成文件”（查看/生成各 Shell 定义、逐 Shell 结果、生成路径、loader 状态、reload 命令、手动重试失败 Shell；“Sync now”生成定义）；失败结果不显示 reload 命令/Copy，没有可加载 profile 的 Shell（如 Linux 上的 PowerShell 5.1）不输出 reload 命令；生成文件预览明确标注敏感值已脱敏为 `***`，Copy 复制的是脱敏预览。页面提供“Export aliases…”通过系统保存对话框导出全部别名为 JSON/TOML（与 CLI `export` 格式一致，省略敏感环境变量）；导入面板位于其下方作为次要区块。
-- **Doctor 页**：数据库/生成文件/checksum/过期/同步错误/loader/文件系统可靠性检查；可按 finding 执行“Sync now”或“Install shell integration”；重扫（完成时显示可见状态）；不自动修复。findings 按严重度排序（错误 → 警告 → 信息）；已启用但缺少/损坏 loader 的 Shell 也会报告，避免与启动横幅结论矛盾；已知 finding 的标题不再重复显示本地化代码标签（展开后显示原始 code）。
-- **设置页**：语言（立即生效；其他设置保存后生效）、默认 Shell、备份/日志保留、`allow_relative_paths`、`auto_sync`、配置目录（只读 + 重启说明）、Shell 面板（启用/禁用/重新检测/路径覆盖/清除/安装修复/移除 loader）。Shell 路径编辑器在预览与应用时都校验路径：不存在/非绝对路径的错误就显示在路径输入框下方并聚焦滚动，并区分可执行文件不存在、Profile 目录不存在等原因；提供“使用默认路径”一键清除覆盖；无 profile 目标的 Shell（如 Linux 上的 PowerShell 5.1）禁用 Update setup；长自定义路径可悬停查看完整值。
+- **Doctor 页**：数据库/生成文件/checksum/过期/同步错误/loader/文件系统可靠性检查；可按 finding 执行“Sync now”或“Install shell integration”；重扫（完成时显示可见状态）；不自动修复。findings 按严重度排序（错误 → 警告 → 信息）；已启用但缺少/损坏 loader 的 Shell 也会报告，避免与启动横幅结论矛盾；当前平台未安装、没有可用 profile 目标的已启用 Shell（如 Linux 上的 PowerShell 5.1）使用 `loader_unsupported` finding，不提供必败的“Install shell integration”按钮，仅建议手动安装该 Shell 或到 Shell 设置中禁用它；已知 finding 的标题不再重复显示本地化代码标签（展开后显示原始 code）。
+- **设置页**：语言（立即生效；其他设置保存后生效）、默认 Shell、备份/日志保留、`allow_relative_paths`、`auto_sync`、配置目录（只读 + 重启说明）、Shell 面板（启用/禁用/重新检测/路径覆盖/清除/安装修复/移除 loader）。Shell 路径编辑器在预览与应用时都校验路径：不存在/非绝对路径的错误就显示在路径输入框下方并聚焦滚动，并区分可执行文件不存在、Profile 目录不存在等原因（预览失败显示“预览失败/Preview failed”，应用失败显示“设置失败/Setup failed”，两个路径输入通过 `aria-describedby` 关联该内联错误）；提供“使用默认路径”一键清除覆盖；无 profile 目标的 Shell（如 Linux 上的 PowerShell 5.1）禁用 Update setup；长自定义路径可悬停查看完整值。
 - **卸载面板**：显示只读影响计划（loader、purge 删除、保留的备份/config、目标文件安全、阻塞/警告），确认后应用。
 
 GUI 不支持 `--allow-missing-loader`；目标 Shell 未启用/loader 无效时保存被拦截并保留草稿。真实 GUI 窗口的视觉/交互/可访问性验收为人工项。
@@ -486,7 +487,7 @@ aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
 - 语法检查为 best-effort（解释器缺失时 no-op）；生成文件 checksum 校验、备份/轮转、journal 恢复、SQLite 锁继续生效。
 - 未签名产物；Windows 安装器升级（NSIS）交互提示可能显示旧 hook 提示（默认 Retain）；MSI 无交互提示；`deb`/`AppImage` 无自动卸载 hook。
 - GUI 真实窗口/视觉/可访问性、真实终端字体/CJK/PTY 差异、真实 Profile/OneDrive/ExecutionPolicy/oh-my-zsh 顺序为人工验收项。
-- `runtime.default_shell` 目前仅持久化，不改变检测；`runtime.allow_relative_paths` 控制别名工作目录（`working_directory` / `--cwd`）是否允许相对路径：关闭（默认）时 GUI、CLI 与 TUI 都拒绝相对工作目录并提示改用绝对路径，开启后才接受（解析基准为调用别名时的当前目录）。
+- `runtime.default_shell` 目前仅持久化，不改变检测；`runtime.allow_relative_paths` 控制别名工作目录（`working_directory` / `--cwd`）是否允许相对路径：关闭（默认）时 GUI、CLI、TUI 与导入都跳过/拒绝相对工作目录并提示改用绝对路径，开启后才接受（解析基准为调用别名时的当前目录）。保存/导入时统一修剪首尾空白并展开开头的 `~` 为绝对路径（`~user` 不支持），渲染层对旧记录做同样兜底；enable/disable/sync 等不重写工作目录的操作不重新校验。
 - 恢复路径 committed-journal 重新渲染尚未执行语法检查（当前不可达，属未来工作）。
 - 已知缺陷/限制以本文件及发布说明为准；不再随发行版提供内部技术/规划文档。
 
@@ -503,7 +504,7 @@ aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
 | 生成文件缺失/被手动修改 | 运行 `doctor` 查看；TUI/GUI 的 Doctor 可重新同步；备份位于 `backups/` |
 | PowerShell 找不到 profile | 设置 `shells.powershell5_profile_path`/`powershell7_profile_path` 为绝对路径（OneDrive 重定向需手动指定）；重新安装 loader |
 | WSL 中无别名 | 在对应 WSL 发行版内安装/运行 `doctor`；或对原生 Windows Bash（Git Bash）手动指定 executable/profile |
-| 导入全部被跳过 | 检查 `format_version`、非法名称/保留名、PowerShell 大小写冲突、跨平台限行路径、跨平台目标路径（Windows 路径在 Linux 上会被跳过）、JSON/TOML 格式；Skipped 列表与预览警告会说明原因 |
+| 导入全部被跳过 | 检查 `format_version`、非法名称/保留名、PowerShell 大小写冲突、跨平台限行路径、跨平台目标路径（Windows 路径在 Linux 上会被跳过）、相对工作目录（需开启 Allow relative paths）、JSON/TOML 格式；Skipped 列表与预览警告会说明原因 |
 | 中文模式出现英文片段 | 技术 payload（路径、标识符、core 错误文本、未知 Doctor code）按设计保留源语言；可反馈具体界面 |
 | `aliasmgr tui` 立即退出 | 确认 stdin/stdout 都是 TTY；非交互环境使用 CLI；终端至少 80x24 |
 | 配置目录灰色不可改 | 配置目录启动时固定；设置 `ALIASMGR_CONFIG_DIR=<绝对路径>` 后重启应用，或 CLI 使用 `--config-dir` |

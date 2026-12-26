@@ -313,9 +313,22 @@ fn incompatible_platform_target(executable: &str) -> Option<&str> {
 }
 
 pub fn import_records(
+    aliases: Vec<AliasRecord>,
+    existing: &BTreeMap<String, AliasRecord>,
+    strategy: ConflictStrategy,
+) -> Result<ImportReport, AliasError> {
+    import_records_with_policy(aliases, existing, strategy, false)
+}
+
+/// Import evaluation with the shared `runtime.allow_relative_paths` switch.
+/// Relative working directories are normalized to absolute ones when `~` is
+/// expandable; otherwise they are skipped with an explicit warning unless the
+/// policy allows them. Stores the normalized (trimmed/expanded) path.
+pub fn import_records_with_policy(
     mut aliases: Vec<AliasRecord>,
     existing: &BTreeMap<String, AliasRecord>,
     strategy: ConflictStrategy,
+    allow_relative_paths: bool,
 ) -> Result<ImportReport, AliasError> {
     let mut report = empty_report();
     let mut accepted: Vec<AliasRecord> = Vec::new();
@@ -342,6 +355,24 @@ pub fn import_records(
                 sanitized_name(&alias.name),
                 sanitized_name(target)
             ));
+            report.skipped.push(alias.name);
+            continue;
+        }
+        if let Err(error) =
+            crate::validation::normalize_alias_working_directory(&mut alias, allow_relative_paths)
+        {
+            let detail = error.to_string();
+            if detail.contains("allow_relative_paths") {
+                report.warnings.push(format!(
+                    "relative working directory requires allow_relative_paths: {}",
+                    sanitized_name(&alias.name)
+                ));
+            } else {
+                report.warnings.push(format!(
+                    "invalid alias rejected: {} ({detail})",
+                    sanitized_name(&alias.name)
+                ));
+            }
             report.skipped.push(alias.name);
             continue;
         }
@@ -1164,6 +1195,101 @@ mod tests {
         let report =
             import_records(vec![posix_alias], &BTreeMap::new(), ConflictStrategy::Ask).unwrap();
         assert_eq!(report.imported, vec!["posix-ok".to_string()]);
+    }
+
+    #[test]
+    fn import_normalizes_working_directories_and_follows_allow_relative_paths() {
+        let absolute = if cfg!(windows) {
+            "C:\\work"
+        } else {
+            "/tmp/work"
+        };
+        let existing = BTreeMap::new();
+        let mut absolute_alias = AliasRecord {
+            name: "abs".into(),
+            executable: "git".into(),
+            shells: vec![ShellKind::Bash],
+            working_directory: Some(format!("  {absolute}  ")),
+            ..Default::default()
+        };
+        absolute_alias.record_checksum = record_checksum(&absolute_alias).unwrap();
+        let mut relative_alias = AliasRecord {
+            name: "rel".into(),
+            executable: "git".into(),
+            shells: vec![ShellKind::Bash],
+            working_directory: Some("relative/dir".into()),
+            ..Default::default()
+        };
+        relative_alias.record_checksum = record_checksum(&relative_alias).unwrap();
+
+        // Default policy (allow_relative_paths = false): relative working
+        // directories are skipped with an explicit warning; whitespace is
+        // trimmed from absolute paths.
+        let report = import_records_with_policy(
+            vec![absolute_alias.clone(), relative_alias.clone()],
+            &existing,
+            ConflictStrategy::Ask,
+            false,
+        )
+        .unwrap();
+        assert_eq!(report.imported, vec!["abs".to_string()]);
+        assert_eq!(report.skipped, vec!["rel".to_string()]);
+        assert!(
+            report.warnings.iter().any(|warning| warning
+                == "relative working directory requires allow_relative_paths: rel"),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(
+            report.accepted_records[0].working_directory.as_deref(),
+            Some(absolute),
+            "accepted records store the trimmed/normalized path"
+        );
+
+        // Opting in imports the relative path (still trimmed).
+        let mut spaced_relative = relative_alias.clone();
+        spaced_relative.name = "rel2".into();
+        spaced_relative.working_directory = Some("  relative/other  ".into());
+        let report = import_records_with_policy(
+            vec![relative_alias, spaced_relative],
+            &existing,
+            ConflictStrategy::Ask,
+            true,
+        )
+        .unwrap();
+        assert_eq!(report.imported, vec!["rel".to_string(), "rel2".to_string()]);
+        assert!(report.skipped.is_empty());
+        assert_eq!(
+            report.accepted_records[0].working_directory.as_deref(),
+            Some("relative/dir")
+        );
+        assert_eq!(
+            report.accepted_records[1].working_directory.as_deref(),
+            Some("relative/other")
+        );
+
+        // ~user is never accepted, even when relative paths are allowed.
+        let mut unsupported_tilde = AliasRecord {
+            name: "user".into(),
+            executable: "git".into(),
+            shells: vec![ShellKind::Bash],
+            working_directory: Some("~other/project".into()),
+            ..Default::default()
+        };
+        unsupported_tilde.record_checksum = record_checksum(&unsupported_tilde).unwrap();
+        let report = import_records_with_policy(
+            vec![unsupported_tilde],
+            &existing,
+            ConflictStrategy::Ask,
+            true,
+        )
+        .unwrap();
+        assert!(report.imported.is_empty());
+        assert_eq!(report.skipped, vec!["user".to_string()]);
+        assert!(report
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("invalid alias rejected: user (")));
     }
 
     #[cfg(unix)]

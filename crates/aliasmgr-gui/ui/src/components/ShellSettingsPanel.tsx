@@ -268,7 +268,7 @@ export function ShellSettingsPanel({
       previewSlot.current = announcement.slot;
       setPreviewAnnouncement(announcement.announcement);
     } catch (reason) {
-      showEditorError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })));
+      showEditorError(localized((lang, t) => t("shellSetup.previewFailed", { error: setupErrorMessage(reason, lang) })));
     } finally {
       setBusy(null);
     }
@@ -582,6 +582,7 @@ export function ShellSettingsPanel({
                         placeholder={status.executable ?? ""}
                         title={override.executable || status.executable || ""}
                         aria-invalid={editorError ? true : undefined}
+                        aria-describedby={editorError ? `shell-editor-error-${status.shell}` : undefined}
                         onChange={(event) => {
                           setEditorError(null);
                           setOverrides((current) => ({
@@ -606,6 +607,7 @@ export function ShellSettingsPanel({
                         placeholder={status.loader_target ?? plan?.defaultProfile ?? ""}
                         title={override.profile || status.loader_target || plan?.defaultProfile || ""}
                         aria-invalid={editorError ? true : undefined}
+                        aria-describedby={editorError ? `shell-editor-error-${status.shell}` : undefined}
                         onChange={(event) => {
                           setEditorError(null);
                           setOverrides((current) => ({
@@ -625,6 +627,7 @@ export function ShellSettingsPanel({
                     {editorError && (
                       <p
                         ref={editorErrorRef}
+                        id={`shell-editor-error-${status.shell}`}
                         className="form-error field-full"
                         role="alert"
                         tabIndex={-1}

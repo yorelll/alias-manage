@@ -445,6 +445,16 @@ fn parse_import_records(path: &Path, content: &str) -> Result<Vec<AliasRecord>, 
     }
 }
 
+/// Shared `runtime.allow_relative_paths` switch for import validation.
+fn import_allow_relative_paths(root: &Path) -> bool {
+    aliasmgr_core::config::AppPaths {
+        root: root.to_path_buf(),
+    }
+    .load_config()
+    .map(|config| config.runtime.allow_relative_paths)
+    .unwrap_or(false)
+}
+
 fn existing_aliases_for_preview(root: &Path) -> Result<BTreeMap<String, AliasRecord>, AliasError> {
     let database = root.join("aliases.db");
     if !database.exists() {
@@ -639,27 +649,32 @@ pub fn import_preview_in(
     let (records, fingerprint) = read_checked_import_records_in(language, path, None, || {})?;
     let existing = existing_aliases_for_preview(root)
         .map_err(|error| import_error_in(language, &error, path))?;
-    transfer::import_records(records, &existing, strategy)
-        .map(|mut report| {
-            let overwrite_existing = if strategy == ConflictStrategy::Overwrite {
-                filter_overwrite_casefold_in(language, &mut report, &existing);
-                existing
-                    .iter()
-                    .map(|(name, alias)| (name.clone(), alias.id))
-                    .collect::<BTreeMap<_, _>>()
-            } else {
-                BTreeMap::new()
-            };
-            ImportReportSummary::from_report(
-                report.into_public(),
-                strategy,
-                path.to_path_buf(),
-                transfer_format(path),
-                overwrite_existing,
-                fingerprint,
-            )
-        })
-        .map_err(|error| import_error_in(language, &error, path))
+    transfer::import_records_with_policy(
+        records,
+        &existing,
+        strategy,
+        import_allow_relative_paths(root),
+    )
+    .map(|mut report| {
+        let overwrite_existing = if strategy == ConflictStrategy::Overwrite {
+            filter_overwrite_casefold_in(language, &mut report, &existing);
+            existing
+                .iter()
+                .map(|(name, alias)| (name.clone(), alias.id))
+                .collect::<BTreeMap<_, _>>()
+        } else {
+            BTreeMap::new()
+        };
+        ImportReportSummary::from_report(
+            report.into_public(),
+            strategy,
+            path.to_path_buf(),
+            transfer_format(path),
+            overwrite_existing,
+            fingerprint,
+        )
+    })
+    .map_err(|error| import_error_in(language, &error, path))
 }
 
 /// Re-evaluates against the current database at confirmation time and inserts
@@ -746,8 +761,13 @@ fn import_confirm_after_read_in(
         .into_iter()
         .map(|alias| (alias.name.clone(), alias))
         .collect::<BTreeMap<_, _>>();
-    let mut report = transfer::import_records(records, &existing, strategy)
-        .map_err(|error| import_error_in(language, &error, path))?;
+    let mut report = transfer::import_records_with_policy(
+        records,
+        &existing,
+        strategy,
+        import_allow_relative_paths(root),
+    )
+    .map_err(|error| import_error_in(language, &error, path))?;
     let overwrite = strategy == ConflictStrategy::Overwrite;
     if overwrite {
         // Core's Overwrite strategy accepts the record, but exact-name rows
