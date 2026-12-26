@@ -1443,6 +1443,14 @@ mod tests {
 
     #[test]
     fn relative_working_directory_follows_the_shared_policy() {
+        // HOME/USERPROFILE are process-global and uninstall tests in this
+        // binary swap them through `HomeGuard`; hold the shared TUI env lock so
+        // the expected home directory cannot change mid-test.
+        let _env_lock = crate::test_support::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let home = aliasmgr_core::config::home_dir()
+            .expect("test environment must expose a home directory");
         let mut editor = Editor::new(None);
         editor.draft.name = "gs".into();
         editor.draft.executable = "git".into();
@@ -1485,8 +1493,14 @@ mod tests {
             .unwrap();
         let expanded = record.working_directory.unwrap();
         assert!(std::path::Path::new(&expanded).is_absolute(), "{expanded}");
-        assert!(!expanded.contains('~'), "{expanded}");
-        assert!(expanded.ends_with("project"), "{expanded}");
+        // Path equality is component-wise, so this tolerates trailing
+        // separators and legitimate `~` characters in home paths (8.3 short
+        // names like `RUNNER~1`).
+        assert_eq!(
+            std::path::Path::new(&expanded),
+            home.join("project").as_path(),
+            "{expanded}"
+        );
 
         editor.draft.working_directory = "  relative/dir  ".into();
         let record = editor

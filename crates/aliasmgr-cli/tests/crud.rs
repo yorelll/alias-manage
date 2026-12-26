@@ -424,8 +424,16 @@ fn relative_working_directory_follows_allow_relative_paths() {
     let stored_home = commands::get(Some(&config_dir), "homecwd").unwrap();
     let expanded = stored_home.working_directory.unwrap();
     assert!(std::path::Path::new(&expanded).is_absolute(), "{expanded}");
-    assert!(!expanded.contains('~'), "{expanded}");
-    assert!(expanded.ends_with("project"), "{expanded}");
+    // Path equality is component-wise, so this tolerates trailing separators
+    // and legitimate `~` characters in home paths (8.3 names like `RUNNER~1`).
+    let expected = aliasmgr_core::config::home_dir()
+        .expect("test environment must expose a home directory")
+        .join("project");
+    assert_eq!(
+        std::path::Path::new(&expanded),
+        expected.as_path(),
+        "{expanded}"
+    );
 
     // Update must enforce the same rule.
     let mut update = update_args("abscwd");

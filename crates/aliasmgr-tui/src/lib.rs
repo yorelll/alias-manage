@@ -105,7 +105,7 @@ pub(crate) mod test_support {
         sync::{Mutex, MutexGuard},
     };
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     pub(crate) struct HomeGuard {
         root: PathBuf,
