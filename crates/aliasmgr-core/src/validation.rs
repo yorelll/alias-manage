@@ -271,6 +271,12 @@ mod tests {
 
     #[test]
     fn working_directory_is_normalized_and_relative_paths_follow_the_policy() {
+        // HOME/USERPROFILE are process-global and other core tests swap them
+        // while holding ENV_LOCK; hold it here so the expected home directory
+        // cannot change mid-test (or race with those tests).
+        let _env_lock = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home =
+            crate::config::home_dir().expect("test environment must expose a home directory");
         let absolute = if cfg!(windows) {
             "C:\\work"
         } else {
@@ -296,18 +302,39 @@ mod tests {
 
         // A leading ~ expands to an absolute path at save time so the quoted
         // wrapper never depends on shell tilde expansion.
-        for (raw, suffix) in [
-            ("~", ""),
-            ("~/project", "project"),
-            ("~\\project", "project"),
-        ] {
+        let mut expanded_cases: Vec<(&str, Option<&str>)> =
+            vec![("~", None), ("~/project", Some("project"))];
+        if cfg!(windows) {
+            // Backslash tilde paths are Windows-only; on POSIX `~\\project`
+            // parses as a single `~user` component and is rejected below.
+            expanded_cases.push(("~\\project", Some("project")));
+        }
+        for (raw, suffix) in expanded_cases {
             value.working_directory = Some(raw.into());
             normalize_alias_working_directory(&mut value, false).unwrap();
             let stored = value.working_directory.clone().unwrap();
+            let expected = match suffix {
+                Some(suffix) => home.join(suffix),
+                None => home.clone(),
+            };
             assert!(Path::new(&stored).is_absolute(), "{raw} -> {stored}");
-            assert!(!stored.contains('~'), "{raw} -> {stored}");
-            if !suffix.is_empty() {
-                assert!(stored.ends_with(suffix), "{raw} -> {stored}");
+            // Path equality is component-wise, so this tolerates trailing
+            // separators and legitimate `~` characters in home paths (8.3
+            // short names like `RUNNER~1`).
+            assert_eq!(Path::new(&stored), expected.as_path(), "{raw} -> {stored}");
+        }
+        #[cfg(not(windows))]
+        {
+            // On POSIX a backslash after `~` is not a home-path separator, so
+            // `~\\project` must be rejected as an unsupported `~user` form.
+            assert!(!is_absolute_working_directory("~\\project"));
+            for allow in [false, true] {
+                value.working_directory = Some("~\\project".into());
+                assert!(matches!(
+                    normalize_alias_working_directory(&mut value, allow),
+                    Err(AliasError::InvalidAliasRecord(message))
+                        if message.contains("~user is not supported")
+                ));
             }
         }
         // ~user is not expanded and must not be stored even with relative paths on.
@@ -337,7 +364,8 @@ mod tests {
         );
         assert_eq!(rendered_working_directory("   "), None);
         let expanded = rendered_working_directory("~/legacy").unwrap();
-        assert!(Path::new(&expanded).is_absolute() && !expanded.contains('~'));
+        assert!(Path::new(&expanded).is_absolute());
+        assert_eq!(Path::new(&expanded), home.join("legacy").as_path());
     }
 
     #[test]

@@ -364,14 +364,17 @@ test("finalizeAliasDraft normalizes editable fields while preserving identity an
 });
 
 test("draft validation rejects bad names, missing targets, empty shells, and raw shell commands", () => {
-  assert.deepEqual(validateAliasDraft(baseAlias()), []);
-  assert.match(validateAliasDraft({ ...baseAlias(), name: "" }, "en").join(" "), /Name must start/);
-  assert.match(validateAliasDraft({ ...baseAlias(), name: "bad name" }, "en").join(" "), /Name must start/);
-  assert.match(validateAliasDraft({ ...baseAlias(), executable: "  " }, "en").join(" "), /required/);
-  assert.match(validateAliasDraft({ ...baseAlias(), shells: [] }, "en").join(" "), /at least one shell/);
-  assert.match(validateAliasDraft({ ...baseAlias(), target_type: "raw_shell_command" }, "en").join(" "), /not supported/);
-  assert.match(validateAliasDraft({ ...baseAlias(), name: "" }, "zh").join(" "), /名称必须/);
-  assert.match(validateAliasDraft({ ...baseAlias(), shells: [] }, "zh").join(" "), /至少选择一个 Shell/);
+  // baseAlias() uses a Windows working directory, so pin the platform instead
+  // of relying on the host detected by detectPathPlatform().
+  const windows = { platform: "windows" as const };
+  assert.deepEqual(validateAliasDraft(baseAlias(), "en", windows), []);
+  assert.match(validateAliasDraft({ ...baseAlias(), name: "" }, "en", windows).join(" "), /Name must start/);
+  assert.match(validateAliasDraft({ ...baseAlias(), name: "bad name" }, "en", windows).join(" "), /Name must start/);
+  assert.match(validateAliasDraft({ ...baseAlias(), executable: "  " }, "en", windows).join(" "), /required/);
+  assert.match(validateAliasDraft({ ...baseAlias(), shells: [] }, "en", windows).join(" "), /at least one shell/);
+  assert.match(validateAliasDraft({ ...baseAlias(), target_type: "raw_shell_command" }, "en", windows).join(" "), /not supported/);
+  assert.match(validateAliasDraft({ ...baseAlias(), name: "" }, "zh", windows).join(" "), /名称必须/);
+  assert.match(validateAliasDraft({ ...baseAlias(), shells: [] }, "zh", windows).join(" "), /至少选择一个 Shell/);
 });
 
 test("preview args wrap a finalized alias without writing anything", () => {
@@ -1302,17 +1305,17 @@ test("restriction helpers trim paths, validate absolute paths, and survive edits
     ...baseAlias(),
     restriction: { mode: "whitelist" as const, paths: [] },
   };
-  assert.deepEqual(validateAliasDraft(missingPaths, "en"), [
+  assert.deepEqual(validateAliasDraft(missingPaths, "en", { platform: "windows" }), [
     "Add at least one absolute directory for the execution restriction.",
   ]);
   const relative = {
     ...baseAlias(),
     restriction: { mode: "whitelist" as const, paths: ["relative"] },
   };
-  assert.deepEqual(validateAliasDraft(relative, "en"), [
+  assert.deepEqual(validateAliasDraft(relative, "en", { platform: "windows" }), [
     "Every restriction directory must be an absolute path.",
   ]);
-  assert.deepEqual(validateAliasDraft({ ...baseAlias(), restriction: null }, "en"), []);
+  assert.deepEqual(validateAliasDraft({ ...baseAlias(), restriction: null }, "en", { platform: "windows" }), []);
 });
 
 // ── sync / doctor action / explanations ───────────────────────────
@@ -2227,7 +2230,10 @@ test("A10: copy confirmation renders next to its trigger in Doctor and Sync", as
 });
 
 test("B3: alias draft issues map every validation failure to its field", () => {
-  assert.deepEqual(aliasDraftIssues(baseAlias(), "en"), []);
+  // baseAlias() uses a Windows working directory, so pin the platform instead
+  // of relying on the host detected by detectPathPlatform().
+  const windows = { platform: "windows" as const };
+  assert.deepEqual(aliasDraftIssues(baseAlias(), "en", windows), []);
   const invalid = {
     ...baseAlias(),
     name: "",
@@ -2236,11 +2242,11 @@ test("B3: alias draft issues map every validation failure to its field", () => {
     target_type: "raw_shell_command",
     restriction: { mode: "whitelist" as const, paths: [] },
   };
-  const issues = aliasDraftIssues(invalid, "en");
+  const issues = aliasDraftIssues(invalid, "en", windows);
   assert.deepEqual(issues.map((issue) => issue.field), [
     "name", "executable", "shells", "target_type", "restriction",
   ]);
-  assert.deepEqual(issues.map((issue) => issue.message), validateAliasDraft(invalid, "en"));
+  assert.deepEqual(issues.map((issue) => issue.message), validateAliasDraft(invalid, "en", windows));
   assert.match(issues[0].message, /Name must start/);
   assert.match(issues[1].message, /required/);
   assert.match(issues[2].message, /at least one shell/);
@@ -2250,20 +2256,20 @@ test("B3: alias draft issues map every validation failure to its field", () => {
   const relative = aliasDraftIssues({
     ...baseAlias(),
     restriction: { mode: "blacklist", paths: ["relative"] },
-  }, "en");
+  }, "en", windows);
   assert.deepEqual(relative.map((issue) => issue.field), ["restriction"]);
   assert.match(relative[0].message, /absolute path/);
 
-  const missingType = aliasDraftIssues({ ...baseAlias(), target_type: "" }, "en");
+  const missingType = aliasDraftIssues({ ...baseAlias(), target_type: "" }, "en", windows);
   assert.deepEqual(missingType.map((issue) => issue.field), ["target_type"]);
   assert.match(missingType[0].message, /Select a target type/);
 
-  const zh = aliasDraftIssues({ ...baseAlias(), name: "" }, "zh");
+  const zh = aliasDraftIssues({ ...baseAlias(), name: "" }, "zh", windows);
   assert.equal(zh.length, 1);
   assert.equal(zh[0].field, "name");
   assert.match(zh[0].message, /名称必须/);
 
-  assert.deepEqual(aliasDraftIssues({ ...baseAlias(), restriction: null }, "en"), []);
+  assert.deepEqual(aliasDraftIssues({ ...baseAlias(), restriction: null }, "en", windows), []);
 });
 
 test("B2: focus trap helper wraps only at the trapped set boundaries", () => {
