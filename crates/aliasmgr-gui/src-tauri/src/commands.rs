@@ -474,6 +474,39 @@ pub fn update_alias(alias: AliasDto) -> Result<SaveAliasResult, String> {
     })
 }
 
+/// Tauri command: flip only `enabled` on an existing alias and sync its shells
+/// once when auto-sync is enabled.
+///
+/// Mirrors the CLI `enable`/`disable` and the TUI toggle: the stored record is
+/// re-read by id and validated with `validate_alias` (name, shells, restriction),
+/// but the `runtime.allow_relative_paths` working-directory policy is not
+/// re-applied because the working directory is not being edited. This keeps
+/// legacy records with a relative working directory manageable (disable/enable,
+/// sync) even while full edits remain blocked until the policy is enabled.
+#[tauri::command(async)]
+pub fn set_alias_enabled(id: String, enabled: bool) -> Result<SaveAliasResult, String> {
+    let parsed = uuid::Uuid::parse_str(&id).map_err(|error| error.to_string())?;
+    let paths = AppPaths::discover(None);
+    let database = database()?;
+    let alias = database
+        .get_alias(parsed)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("alias not found: {id}"))?;
+    let saved = AliasService::new(&database)
+        .set_enabled_checked(&alias, enabled, alias.revision)
+        .map_err(|error| error.to_string())?;
+    let auto_sync = auto_sync_after_write(&paths, &saved.shells);
+    Ok(SaveAliasResult {
+        saved: true,
+        alias: Some(alias_to_dto(&saved)),
+        preflight: AliasPreflightDto {
+            ok: true,
+            problems: Vec::new(),
+        },
+        auto_sync,
+    })
+}
+
 /// Tauri command: delete an alias (retiring its names) and sync the affected
 /// shells once when auto-sync is enabled. The retire/delete pair is committed
 /// before sync; a sync failure never rolls back the database write.
@@ -1919,28 +1952,38 @@ fn open_config_dir_at(root: &std::path::Path) -> Result<String, String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("open_config_dir_failed: {display}: {error}"))?;
-    // A launcher with no desktop session (for example xdg-open without a
-    // display) exits immediately with a failure status. Give it a short
-    // bounded window to report that instead of leaving the UI believing the
-    // folder opened; a launcher that keeps running is treated as success.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return Err(format!(
-                        "open_config_dir_failed: {display}: launcher exited with {status}"
-                    ));
-                }
-                break;
-            }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            _ => break,
-        }
+    if let Err(status) = check_launcher_status(&mut child) {
+        return Err(format!(
+            "open_config_dir_failed: {display}: launcher exited with {status}"
+        ));
     }
     Ok(display)
+}
+
+/// Detect a launcher that fails immediately (for example `xdg-open` with no
+/// desktop session). Only Unix launchers are polled: on Windows,
+/// `explorer.exe <dir>` opens the folder and then commonly exits with status 1,
+/// so a nonzero exit is not a failure there and spawn success is enough.
+fn check_launcher_status(child: &mut std::process::Child) -> Result<(), std::process::ExitStatus> {
+    #[cfg(windows)]
+    {
+        let _ = child;
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if !status.success() => return Err(status),
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -6486,6 +6529,96 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
             plan.preview_target.as_deref(),
             Some(new_profile.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn set_alias_enabled_toggles_legacy_relative_working_directory() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("toggle-legacy-cwd");
+        configure_powershell_profiles(&config.root);
+        let database = Database::open(config.root.join("aliases.db")).unwrap();
+        let legacy = AliasRecord {
+            name: "legacy-rel".into(),
+            executable: "git".into(),
+            shells: vec![ShellKind::Bash],
+            working_directory: Some("relative/dir".into()),
+            revision: 1,
+            ..Default::default()
+        };
+        database.insert_alias(&legacy).unwrap();
+        let id = legacy.id.to_string();
+        drop(database);
+
+        // Enable/disable only flips the flag, matching CLI enable/disable and
+        // the TUI toggle: the legacy relative working directory is not
+        // revalidated and the record stays manageable.
+        let disabled = set_alias_enabled(id.clone(), false).unwrap();
+        assert!(disabled.saved);
+        let disabled_alias = disabled.alias.expect("alias returned");
+        assert!(!disabled_alias.enabled);
+        assert_eq!(
+            disabled_alias.working_directory.as_deref(),
+            Some("relative/dir")
+        );
+        assert!(
+            disabled_alias.revision > legacy.revision,
+            "toggle bumps the revision like other writes"
+        );
+
+        let enabled = set_alias_enabled(id.clone(), true).unwrap();
+        let enabled_alias = enabled.alias.expect("alias returned");
+        assert!(enabled_alias.enabled);
+        assert_eq!(
+            enabled_alias.working_directory.as_deref(),
+            Some("relative/dir")
+        );
+
+        // A full edit/save still enforces the working-directory policy.
+        let error = update_alias(enabled_alias.clone()).unwrap_err();
+        assert!(
+            error.contains("working directory must be an absolute path"),
+            "{error}"
+        );
+
+        let missing = set_alias_enabled(uuid::Uuid::new_v4().to_string(), true).unwrap_err();
+        assert!(missing.starts_with("alias not found:"), "{missing}");
+    }
+
+    #[test]
+    fn launcher_status_polling_matches_platform_expectations() {
+        #[cfg(windows)]
+        {
+            // explorer.exe opens the folder and commonly exits with status 1;
+            // Windows must treat spawn success as success.
+            let mut child = std::process::Command::new("cmd")
+                .args(["/C", "exit", "1"])
+                .spawn()
+                .unwrap();
+            assert!(
+                check_launcher_status(&mut child).is_ok(),
+                "Windows launcher exit codes are not failures"
+            );
+            let _ = child.wait();
+        }
+        #[cfg(unix)]
+        {
+            let mut failing = std::process::Command::new("sh")
+                .args(["-c", "exit 3"])
+                .spawn()
+                .unwrap();
+            let status = check_launcher_status(&mut failing).unwrap_err();
+            assert!(!status.success());
+            let _ = failing.wait();
+
+            let mut ok = std::process::Command::new("sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .unwrap();
+            assert!(check_launcher_status(&mut ok).is_ok());
+            let _ = ok.wait();
+        }
     }
 
     #[test]

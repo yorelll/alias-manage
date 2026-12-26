@@ -266,7 +266,7 @@ aliasmgr import <FILE> [--yes] [--no-sync]
 - 冲突默认 `Ask`（跳过）；记录名冲突、PowerShell 大小写折叠冲突、相对路径目标、非法记录会跳过并给出警告。
 - 跨平台目标：在非 Windows 主机上，目标是 Windows 盘符或 UNC 绝对路径（如 `C:\Tools\app.exe`）的记录会在导入预览中跳过并告警（`target path cannot run on this platform`），避免确认后所有 Shell 同步失败；POSIX 主机上的 POSIX 目标不受影响。
 - 跨平台限制：目标记录若带当前平台不支持的绝对限行路径，整条记录会被跳过（fail-closed），不会去掉限制后导入；Windows 绝对目标路径在非 Windows 主机上同样整条跳过并告警。
-- 工作目录策略同样作用于导入：`runtime.allow_relative_paths` 关闭（默认）时，`working_directory` 为相对路径的记录整条跳过并告警（`relative working directory requires allow_relative_paths: <name>`）；开启后导入并保留相对路径（修剪首尾空白）。含 `~`/首尾空白的绝对工作目录在导入时统一规范化后再入库。旧数据中遗留的相对工作目录仍可 disable/enable/sync，但 update 或 GUI/TUI 编辑保存会被拦截，直到开启 Allow relative paths 或改为绝对路径。
+- 工作目录策略同样作用于导入：`runtime.allow_relative_paths` 关闭（默认）时，`working_directory` 为相对路径的记录整条跳过并告警（`relative working directory requires allow_relative_paths: <name>`）；开启后导入并保留相对路径（修剪首尾空白）。含 `~`/首尾空白的绝对工作目录在导入时统一规范化后再入库。旧数据中遗留的相对工作目录仍可 disable/enable/sync（GUI 行内启停与 CLI/TUI 一样只切换 enabled，不重新校验工作目录），但 update 或 GUI/TUI 编辑保存会被拦截，直到开启 Allow relative paths 或改为绝对路径。
 - `import --yes` 成功后按 `runtime.auto_sync` 同步一次；`--no-sync` 跳过。
 
 ### 4.7 语言
@@ -487,7 +487,7 @@ aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
 - 语法检查为 best-effort（解释器缺失时 no-op）；生成文件 checksum 校验、备份/轮转、journal 恢复、SQLite 锁继续生效。
 - 未签名产物；Windows 安装器升级（NSIS）交互提示可能显示旧 hook 提示（默认 Retain）；MSI 无交互提示；`deb`/`AppImage` 无自动卸载 hook。
 - GUI 真实窗口/视觉/可访问性、真实终端字体/CJK/PTY 差异、真实 Profile/OneDrive/ExecutionPolicy/oh-my-zsh 顺序为人工验收项。
-- `runtime.default_shell` 目前仅持久化，不改变检测；`runtime.allow_relative_paths` 控制别名工作目录（`working_directory` / `--cwd`）是否允许相对路径：关闭（默认）时 GUI、CLI、TUI 与导入都跳过/拒绝相对工作目录并提示改用绝对路径，开启后才接受（解析基准为调用别名时的当前目录）。保存/导入时统一修剪首尾空白并展开开头的 `~` 为绝对路径（`~user` 不支持），渲染层对旧记录做同样兜底；enable/disable/sync 等不重写工作目录的操作不重新校验。
+- `runtime.default_shell` 目前仅持久化，不改变检测；`runtime.allow_relative_paths` 控制别名工作目录（`working_directory` / `--cwd`）是否允许相对路径：关闭（默认）时 GUI、CLI、TUI 与导入都跳过/拒绝相对工作目录并提示改用绝对路径，开启后才接受（解析基准为调用别名时的当前目录）。保存/导入时统一修剪首尾空白并展开开头的 `~` 为绝对路径（`~user` 不支持），渲染层对旧记录做同样兜底；enable/disable/sync 等不重写工作目录的操作不重新校验（含 CLI `enable`/`disable`、TUI 切换与 GUI 行内启停）。
 - 恢复路径 committed-journal 重新渲染尚未执行语法检查（当前不可达，属未来工作）。
 - 已知缺陷/限制以本文件及发布说明为准；不再随发行版提供内部技术/规划文档。
 

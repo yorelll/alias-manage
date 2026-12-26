@@ -22,6 +22,7 @@ fn main() {
             commands::preview_alias,
             commands::create_alias,
             commands::update_alias,
+            commands::set_alias_enabled,
             commands::delete_alias,
             commands::doctor_status,
             commands::generated_preview,

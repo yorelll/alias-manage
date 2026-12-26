@@ -76,10 +76,11 @@ export function aliasSaveErrorMessage(reason: unknown, language: Language = DEFA
   if (raw.startsWith(conflict)) return t(language, "aliasError.conflict", { detail: raw.slice(conflict.length).trim() });
   if (raw === "invalid alias name") return t(language, "aliasError.invalidName");
   if (raw === "name is reserved") return t(language, "aliasError.reservedName");
-  if (raw.startsWith("working directory must be an absolute path")) {
+  if (raw.startsWith("working directory must be an absolute path")
+    || raw.startsWith("invalid alias record: working directory")) {
     return t(language, "validation.workingDirectory");
   }
-  if (raw === "alias not found") return t(language, "aliasError.notFound");
+  if (raw.startsWith("alias not found")) return t(language, "aliasError.notFound");
   if (raw === "lock acquisition timed out") return t(language, "aliasError.locked");
   return raw;
 }
@@ -439,6 +440,11 @@ export function mergeEditedAlias(original: AliasDto, edited: AliasDto): AliasDto
 
 export function toggleAliasEnabled(alias: AliasDto): AliasDto {
   return { ...alias, enabled: !alias.enabled };
+}
+
+/** Argument envelope for the GUI's enable/disable-only command (no cwd revalidation). */
+export function setAliasEnabledArgs(id: string, enabled: boolean): { id: string; enabled: boolean } {
+  return { id, enabled };
 }
 
 export function usesFilteredSearch(query: string, tagFilter: string[]): boolean {
@@ -1974,7 +1980,8 @@ export type AliasDraftField = "name" | "executable" | "shells" | "target_type" |
 export function isAbsoluteWorkingDirectory(value: string, platform: PathPlatform = detectPathPlatform()): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
-  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return true;
+  if (trimmed === "~" || trimmed.startsWith("~/")) return true;
+  if (platform === "windows" && trimmed.startsWith("~\\")) return true;
   return isAbsolutePath(trimmed, platform);
 }
 

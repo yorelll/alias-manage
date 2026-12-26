@@ -18,6 +18,7 @@ import {
   type Page,
   NAV_ITEMS,
   aliasCountLabel,
+  aliasSaveErrorMessage,
   autoSyncNotice,
   createAliasPayload,
   aliasFiltersActive,
@@ -38,12 +39,12 @@ import {
   preflightMessage,
   retainAutoSyncNoticeOnExternalRefresh,
   searchAliasesArgs,
+  setAliasEnabledArgs,
   revealInMainScroll,
   statusShellText,
   stickySectionOffset,
   statusSummaryText,
   tauriInvoke,
-  toggleAliasEnabled,
   usesFilteredSearch,
 } from "./lib";
 import { DEFAULT_LANGUAGE, type Language, htmlLang } from "./i18n";
@@ -301,7 +302,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
       setError(null);
       refresh();
     } catch (reason) {
-      showRowError(localized(() => String(reason)));
+      showRowError(localized((lang) => aliasSaveErrorMessage(reason, lang)));
     } finally {
       releaseRowBusy(alias.id);
     }
@@ -354,8 +355,11 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
   const toggleEnabled = async (alias: AliasDto) => {
     if (!claimRowBusy(alias.id, "toggle")) return;
     try {
+      // Enable/disable only flips the flag, matching the CLI enable/disable and
+      // TUI toggle: a legacy record with a relative working directory stays
+      // manageable under the default policy (no cwd revalidation).
       const result = normalizeSaveAliasResult(
-        await tauriInvoke("update_alias", { alias: toggleAliasEnabled(alias) }),
+        await tauriInvoke("set_alias_enabled", setAliasEnabledArgs(alias.id, !alias.enabled)),
       );
       if (!result.saved) {
         showRowError(localized((lang) => preflightMessage(result.preflight, lang)));
@@ -366,7 +370,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
       setError(null);
       refresh();
     } catch (reason) {
-      showRowError(localized(() => String(reason)));
+      showRowError(localized((lang) => aliasSaveErrorMessage(reason, lang)));
     } finally {
       releaseRowBusy(alias.id);
     }
@@ -405,7 +409,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setError(null); setSyncAutoSync(null); setWizard({ mode: "create" }); }}><Icon name="plus" size={16} />{t("aliases.add")}</button>
         </div>
       </div>
-      {error && !wizard && (
+      {error && (
         <p
           ref={errorRef}
           className="form-error"

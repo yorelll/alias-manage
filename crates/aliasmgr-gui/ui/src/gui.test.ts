@@ -102,6 +102,7 @@ import {
   uninstallRetainedDataFiles,
   uninstallRiskSummary,
   aliasCountLabel,
+  setAliasEnabledArgs,
   aliasSaveErrorMessage,
   openConfigDirErrorMessage,
   warningCountLabel,
@@ -1120,7 +1121,7 @@ test("purge completion refresh uses only existence-guarded read commands", async
   const refreshStart = app.indexOf("const refreshSharedData = useCallback");
   const refreshBody = app.slice(refreshStart, app.indexOf("const scheduleShellStateRefresh", refreshStart));
   assert.ok(refreshBody.includes("setDataVersion((value) => nextDataVersion(value));"));
-  for (const write of ["create_alias", "update_alias", "delete_alias", "import_confirm", "sync_aliases", "uninstall_confirm"]) {
+  for (const write of ["create_alias", "update_alias", "set_alias_enabled", "delete_alias", "import_confirm", "sync_aliases", "uninstall_confirm"]) {
     assert.equal(invalidateBody.includes(write) || refreshBody.includes(write), false,
       `post-uninstall refresh must not invoke ${write}`);
   }
@@ -2403,7 +2404,8 @@ test("B5: rows disable actions, show busy copy and focus the shared error", asyn
     "alert.focus({ preventScroll: true })",
     'alert.scrollIntoView?.({ block: "nearest" })',
     "if (errorFocusToken === 0) return;",
-    "showRowError(localized(() => String(reason)));",
+    "showRowError(localized((lang) => aliasSaveErrorMessage(reason, lang)));",
+    "setAliasEnabledArgs(alias.id, !alias.enabled)",
   ]) {
     assert.ok(app.includes(fragment), `App is missing ${fragment}`);
   }
@@ -2413,8 +2415,10 @@ test("B5: rows disable actions, show busy copy and focus the shared error", asyn
     "delete must be claimed before the command is sent");
   const toggleStart = app.indexOf("const toggleEnabled = async");
   const toggleBody = app.slice(toggleStart, app.indexOf("const filtered =", toggleStart));
-  assert.ok(toggleStart > 0 && toggleBody.indexOf('claimRowBusy(alias.id, "toggle")') < toggleBody.indexOf('await tauriInvoke("update_alias"'),
+  assert.ok(toggleStart > 0 && toggleBody.indexOf('claimRowBusy(alias.id, "toggle")') < toggleBody.indexOf('await tauriInvoke("set_alias_enabled"'),
     "toggle must be claimed before the command is sent");
+  assert.equal(toggleBody.includes('tauriInvoke("update_alias"'), false,
+    "enable/disable uses the flag-only command so legacy relative cwd records stay manageable");
 
   const banner = await source("ShellStartupBanner");
   for (const fragment of [
@@ -5006,7 +5010,7 @@ test("m-10: corrupt-database state disables filters and offers Retry / Open conf
   assert.equal(recoveryTag.includes('role="alert"'), false);
   assert.ok(recoveryTag.includes('role="group"'));
   assert.ok(recoveryTag.includes('aria-labelledby="aliases-load-error-title"'));
-  assert.ok(aliases.includes("{error && !wizard && ("));
+  assert.ok(aliases.includes("{error && ("));
 });
 
 test("C-10/C-11/m-06/N-04: search placeholder, reload terminology, language hint and status toggle", async () => {
@@ -5184,7 +5188,9 @@ test("F-05: backend alias save errors are localized and the wizard owns the only
   assert.equal(catchBody.includes("setError("), false,
     "the page-level alert must not duplicate the wizard's save error");
   assert.ok(catchBody.includes("return { error: message, preflight: null };"));
-  assert.ok(aliases.includes("{error && !wizard && ("), "page-level alert is hidden while the wizard owns the error");
+  assert.ok(aliases.includes("{error && ("));
+  assert.equal(aliases.includes("{error && !wizard"), false,
+    "row errors must stay visible while the wizard is open; save errors never reach the page alert");
   assert.ok(aliases.includes("setError(null); setSyncAutoSync(null); setWizard({ mode: \"create\" })"));
   assert.ok(aliases.includes("setError(null); setSyncAutoSync(null); setWizard({ mode: \"edit\", alias })"));
 
@@ -5255,4 +5261,90 @@ test("F-09/F-10: open-folder errors are localized with the path and the recovery
   const alertMatches = aliases.match(/role="alert"/g) || [];
   assert.ok(alertMatches.length >= 1, "the load error alert remains the live region");
   assert.ok(aliases.includes("setError(null); setConfigDirError(null); refresh();"));
+});
+
+
+// ── second-round review findings R2-1..R2-4 ───────────────────────
+
+test("R2-1: page-level row errors stay visible while the alias wizard is open", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const aliasesStart = app.indexOf("export function AliasesPage");
+  const aliasesEnd = app.indexOf("export function PlaceholderPage", aliasesStart);
+  const aliases = app.slice(aliasesStart, aliasesEnd);
+  assert.equal(aliases.includes("{error && !wizard"), false,
+    "row-action failures must not be suppressed by the open wizard");
+  assert.ok(aliases.includes("{error && ("));
+  const alertStart = aliases.indexOf("{error && (");
+  const alert = aliases.slice(alertStart, aliases.indexOf("</p>", alertStart));
+  assert.ok(alert.includes('ref={errorRef}'));
+  assert.ok(alert.includes('role="alert"'));
+  assert.ok(alert.includes('data-testid="aliases-error"'));
+  assert.ok(alert.includes("{error.render(language, t)}"));
+  // The wizard still owns save errors: saveAlias never writes the page error.
+  const saveStart = aliases.indexOf("const saveAlias = async");
+  const saveBody = aliases.slice(saveStart, aliases.indexOf("const toggleEnabled", saveStart));
+  const catchBody = saveBody.slice(saveBody.indexOf("} catch (reason) {"));
+  assert.equal(catchBody.includes("setError("), false);
+  // Row-action errors still localize and focus the shared alert.
+  const deleteStart = aliases.indexOf("const executeDelete = async");
+  const deleteBody = aliases.slice(deleteStart, aliases.indexOf("const requestDelete", deleteStart));
+  assert.ok(deleteBody.includes("showRowError(localized((lang) => aliasSaveErrorMessage(reason, lang)))"));
+  const toggleStart = aliases.indexOf("const toggleEnabled = async");
+  const toggleBody = aliases.slice(toggleStart, aliases.indexOf("const openConfigDir", toggleStart));
+  assert.ok(toggleBody.includes("showRowError(localized((lang) => aliasSaveErrorMessage(reason, lang)))"));
+  assert.ok(aliases.includes("alert.focus({ preventScroll: true })"));
+});
+
+test("R2-2: GUI enable/disable uses a flag-only command matching CLI/TUI and legacy records stay manageable", async () => {
+  assert.deepEqual(setAliasEnabledArgs("id-1", false), { id: "id-1", enabled: false });
+  assert.deepEqual(setAliasEnabledArgs("id-2", true), { id: "id-2", enabled: true });
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const toggleStart = app.indexOf("const toggleEnabled = async");
+  const toggleBody = app.slice(toggleStart, app.indexOf("const openConfigDir", toggleStart));
+  assert.ok(toggleBody.includes('tauriInvoke("set_alias_enabled", setAliasEnabledArgs(alias.id, !alias.enabled))'));
+  assert.equal(toggleBody.includes('tauriInvoke("update_alias"'), false);
+  assert.equal(app.includes("toggleAliasEnabled"), false, "App no longer rewrites the whole record to toggle");
+
+  const main = await readFile(new URL("../../src-tauri/src/main.rs", import.meta.url), "utf8");
+  assert.ok(main.includes("commands::set_alias_enabled"), "set_alias_enabled must be registered");
+  const commands = await readFile(new URL("../../src-tauri/src/commands.rs", import.meta.url), "utf8");
+  assert.match(commands, /pub fn set_alias_enabled\(id: String, enabled: bool\) -> Result<SaveAliasResult, String>/);
+  const commandStart = commands.indexOf("pub fn set_alias_enabled(");
+  const commandBody = commands.slice(commandStart, commands.indexOf("pub fn delete_alias(", commandStart));
+  assert.ok(commandBody.includes(".set_enabled_checked(&alias, enabled, alias.revision)"));
+  assert.equal(commandBody.includes("normalize_alias_working_directory"), false,
+    "toggling does not revalidate a legacy relative working directory");
+  assert.match(commands, /set_alias_enabled_toggles_legacy_relative_working_directory/);
+});
+
+test("R2-3: only Unix launchers have their exit status treated as failure", async () => {
+  const commands = await readFile(new URL("../../src-tauri/src/commands.rs", import.meta.url), "utf8");
+  const start = commands.indexOf("fn check_launcher_status(");
+  assert.ok(start > 0);
+  const body = commands.slice(start, commands.indexOf("\n}\n", start));
+  assert.match(body, /#\[cfg\(windows\)\][\s\S]*?let _ = child;\s*Ok\(\(\)\)/);
+  assert.match(body, /#\[cfg\(unix\)\][\s\S]*?Ok\(Some\(status\)\) if !status\.success\(\) => return Err\(status\)/);
+  assert.ok(commands.includes("fn launcher_status_polling_matches_platform_expectations()"));
+  assert.ok(commands.includes("explorer.exe opens the folder and commonly exits with status 1"));
+});
+
+test("R2-4: prefixed core error strings localize and POSIX does not accept backslash tilde paths", () => {
+  assert.equal(aliasSaveErrorMessage("alias not found: backup-db", "en"), "The alias no longer exists. It may have been deleted in another window or the CLI.");
+  assert.equal(aliasSaveErrorMessage("alias not found: backup-db", "zh"), "该别名已不存在，可能已在其他窗口或 CLI 中被删除。");
+  assert.equal(
+    aliasSaveErrorMessage("invalid alias record: working directory must be an absolute path (enable runtime.allow_relative_paths to allow relative paths): relative/dir", "en"),
+    t("en", "validation.workingDirectory"),
+  );
+  assert.equal(
+    aliasSaveErrorMessage("invalid alias record: working directory must be an absolute path; ~ could not be expanded and ~user is not supported: ~other/x", "zh"),
+    t("zh", "validation.workingDirectory"),
+  );
+  assert.equal(isAbsoluteWorkingDirectory("~\\project", "posix"), false,
+    "a backslash-tilde home path is a Windows form, not absolute on POSIX");
+  assert.equal(isAbsoluteWorkingDirectory("~\\project", "windows"), true);
+  assert.equal(isAbsoluteWorkingDirectory("~/project", "posix"), true);
+  assert.equal(isAbsoluteWorkingDirectory("~/project", "windows"), true);
+  assert.equal(aliasDraftIssues({ ...baseAlias(), working_directory: "~\\project" }, "en", { platform: "posix", allowRelativePaths: true }).length, 1);
+  assert.equal(aliasDraftIssues({ ...baseAlias(), working_directory: "~\\project" }, "en", { platform: "posix" }).length, 1);
+  assert.deepEqual(aliasDraftIssues({ ...baseAlias(), working_directory: "~\\project" }, "en", { platform: "windows" }), []);
 });
