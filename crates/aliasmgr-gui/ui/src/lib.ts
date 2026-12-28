@@ -2159,6 +2159,11 @@ export function normalizeImportReport(value: unknown): ImportReport {
   };
 }
 
+/** Item count used by the import summary and the All filter (warnings are listed separately). */
+export function importItemTotal(counts: { imported: number; skipped: number; unsupported: number }): number {
+  return counts.imported + counts.skipped + counts.unsupported;
+}
+
 export function importReportCounts(report: ImportReport): { imported: number; skipped: number; warnings: number; unsupported: number } {
   return {
     imported: report.imported.length,

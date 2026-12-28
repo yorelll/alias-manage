@@ -85,7 +85,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="toast-region" role="region" aria-label={t("toast.region")} aria-live="polite">
+      <div className="toast-region" data-toast-layer="true" role="region" aria-label={t("toast.region")} aria-live="polite">
         {toasts.map((toast) => (
           <div
             key={toast.id}

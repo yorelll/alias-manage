@@ -44,7 +44,7 @@ export type IconName =
   | "save"
   | "external-link"
   | "help"
-  | "tune";
+  | "dashboard";
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
   plus: <path d="M8 3v10M3 8h10" />,
@@ -213,11 +213,12 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
       <path d="M6.2 6.2a1.9 1.9 0 1 1 2.9 1.6c-.7.4-1.1.8-1.1 1.6M8 11.6v.1" />
     </>
   ),
-  tune: (
+  dashboard: (
     <>
-      <path d="M2.5 5h6M11.5 5h2M2 11h2.5M7.5 11H14" />
-      <circle cx="10.5" cy="5" r="1.3" />
-      <circle cx="6" cy="11" r="1.3" />
+      <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
+      <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
+      <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
+      <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
     </>
   ),
 };

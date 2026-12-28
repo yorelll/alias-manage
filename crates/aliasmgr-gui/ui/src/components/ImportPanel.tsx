@@ -7,6 +7,7 @@ import {
   autoSyncToastText,
   importContentArgs,
   importFailureMessage,
+  importItemTotal,
   importReportView,
   isImportableFilename,
   isTauriRuntime,
@@ -251,7 +252,7 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
   const counts = reportView?.counts ?? null;
   const syncNotice = report && confirmed ? autoSyncNotice(report.auto_sync, language, "import") : null;
   const step = confirmed ? 2 : report ? 1 : 0;
-  const totalItems = counts ? counts.imported + counts.skipped + counts.unsupported : 0;
+  const totalItems = counts ? importItemTotal(counts) : 0;
   const rows: ImportRow[] = report && reportView
     ? [
         ...report.imported.map((name, index) => ({ key: `imported-${index}`, name, status: "imported" as const, reason: "" })),
@@ -260,7 +261,11 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
         ...report.unsupported.map((name, index) => ({ key: `unsupported-${index}`, name, status: "unsupported" as const, reason: "" })),
       ]
     : [];
-  const visibleRows = filter === "all" ? rows : rows.filter((row) => row.status === filter);
+  const itemRows = rows.filter((row) => row.status !== "warning");
+  const warningRows = rows.filter((row) => row.status === "warning");
+  // "All" lists the importable/skipped/unsupported items counted by the summary;
+  // independent warnings have their own list and their own filter view.
+  const visibleRows = filter === "all" ? itemRows : rows.filter((row) => row.status === filter);
   const countFor = (status: ImportRowStatus) => rows.filter((row) => row.status === status).length;
 
   // When a preview succeeds or the result arrives, show the summary first:
@@ -415,7 +420,7 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
                   aria-pressed={filter === "all"}
                   onClick={() => setFilter("all")}
                 >
-                  <Badge tone={filter === "all" ? "accent" : "neutral"} icon="list">{`${t("import.filterAll")} ${rows.length}`}</Badge>
+                  <Badge tone={filter === "all" ? "accent" : "neutral"} icon="list">{`${t("import.filterAll")} ${totalItems}`}</Badge>
                 </button>
               </li>
               {(["imported", "skipped", "warning", "unsupported"] as const).map((status) => {
@@ -458,6 +463,17 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
                     </ul>
                   </details>
                 )}
+              </div>
+            )}
+            {warningRows.length > 0 && filter !== "warning" && (
+              <div className="import-warnings" data-testid="import-warnings">
+                <p className="hint import-warnings-title">
+                  <Icon name="alert-triangle" size={14} />
+                  <span>{t("import.warnings")} ({warningRows.length})</span>
+                </p>
+                <ul>
+                  {warningRows.map((row) => <li key={row.key}>{row.name}</li>)}
+                </ul>
               </div>
             )}
             <div className="import-table-wrap">

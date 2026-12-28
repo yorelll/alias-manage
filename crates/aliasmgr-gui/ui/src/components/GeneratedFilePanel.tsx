@@ -230,7 +230,9 @@ export function GeneratedFilePanel() {
 
       {syncRun && syncRun.results.length > 0 && (
         <div className="sync-results">
-          <p className="hint sync-reload-hint">{t("generated.reloadRequired")}</p>
+          {syncRun.results.some(showsSyncReloadCommand) && (
+            <p className="hint sync-reload-hint">{t("generated.reloadRequired")}</p>
+          )}
           <ul className="sync-result-list">
             {syncRun.results.map((result) => (
               <li className={`sync-result sync-result-${result.status}`} key={result.shell} data-testid={`sync-result-${result.shell}`}>

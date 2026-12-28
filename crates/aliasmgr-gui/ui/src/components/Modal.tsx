@@ -54,6 +54,9 @@ export function isolateBackground(backdrop: HTMLElement): () => void {
     const parent = node.parentElement;
     for (const sibling of Array.from(parent.children)) {
       if (sibling === node || sibling.tagName === "SCRIPT" || sibling.tagName === "STYLE") continue;
+      // Toasts sit above modals by design and must stay live (not inert/aria-hidden)
+      // so announcements from inside a dialog still reach assistive technology.
+      if (sibling.classList.contains("toast-region") || sibling.hasAttribute("data-toast-layer")) continue;
       restored.push({
         node: sibling,
         inert: sibling.hasAttribute("inert"),

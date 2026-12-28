@@ -222,7 +222,7 @@ test("external language changes are re-read on focus and visibility without clob
   const settings = await readFile(new URL("./components/SettingsPanel.tsx", import.meta.url), "utf8");
   assert.match(settings, /shouldAdoptExternalSettings\(loaded, draft, busy\)/);
   assert.match(settings, /\[externalRefreshToken\]/);
-  assert.match(settings, /onDirtyChange\?\.\(draftDirty \|\| busy\)/);
+  assert.match(settings, /onDirtyChange\?\.\(draftDirty \|\| busy \|\| languageSaving\)/);
   assert.match(settings, /externalSettings\?: Settings \| null/);
   assert.match(settings, /onDirtyChange\?: \(dirty: boolean\) => void/);
   assert.match(settings, /onBaselineLanguageChange\?: \(language: Language\) => void/);

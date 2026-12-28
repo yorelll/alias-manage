@@ -15,6 +15,7 @@ import {
 import {
   autoSyncToastText,
   fileNameFromPath,
+  importItemTotal,
   isAliasNameConflictError,
   normalizeAutoSync,
   storageErrorMessage,
@@ -767,9 +768,9 @@ test("Round 3 N-01/N-04/N-05/N-06/N-17: popover clipping, sticky header, compact
 
   // N-17 distinct General icon and visible Actions header.
   const settings = await source("SettingsPanel");
-  assert.ok(settings.includes('{ id: "general", labelKey: "settings.navGeneral", icon: "tune" }'));
+  assert.ok(settings.includes('{ id: "general", labelKey: "settings.navGeneral", icon: "dashboard" }'));
   const icon = await source("Icon");
-  assert.ok(icon.includes('"tune"'));
+  assert.ok(icon.includes('"dashboard"'));
   assert.ok(table.includes('className="cell-actions-head">{t("table.actions")}</th>'));
 });
 
@@ -995,6 +996,69 @@ test("Round 3 N-11/N-12: Setup/repair code is collapsed, import preview is filte
   assert.match(ruleBody(css, ".import-dropzone {"), /border:\s*1px dashed var\(--border-dashed\);/);
   assert.match(ruleBody(css, ".import-table-wrap {"), /overflow:\s*auto;/);
   assert.match(ruleBody(css, ".import-dialog .modal-body {"), /padding-bottom:\s*var\(--space-8\);/);
+});
+
+test("Follow-up: language/save concurrency, toast layer, import totals, reload hint and icon distinctness", async () => {
+  const settings = await source("SettingsPanel");
+  for (const fragment of [
+    "if (!isLanguage(value) || !loaded || languageSaving || busy) return;",
+    "disabled={busy || languageSaving}",
+    "aria-busy={busy || languageSaving || undefined}",
+    "onDirtyChange?.(draftDirty || busy || languageSaving);",
+    "if (languageSaving || !externalSettings || !shouldAdoptExternalSettings(loaded, draft, busy)) return;",
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel concurrency guard is missing ${fragment}`);
+  }
+
+  const modal = await source("Modal");
+  assert.ok(modal.includes('sibling.classList.contains("toast-region") || sibling.hasAttribute("data-toast-layer")'),
+    "isolateBackground leaves the toast layer live above modals");
+  assert.ok(modal.indexOf("toast-region") < modal.indexOf('setAttribute("inert", "")'),
+    "the toast-layer exclusion runs before siblings are made inert");
+  const toast = await source("Toast");
+  assert.ok(toast.includes('data-toast-layer="true"'));
+
+  assert.equal(importItemTotal({ imported: 3, skipped: 0, unsupported: 0 }), 3);
+  assert.equal(importItemTotal({ imported: 0, skipped: 2, unsupported: 1 }), 3);
+  const importer = await source("ImportPanel");
+  for (const fragment of [
+    "const totalItems = counts ? importItemTotal(counts) : 0;",
+    'const itemRows = rows.filter((row) => row.status !== "warning");',
+    'const warningRows = rows.filter((row) => row.status === "warning");',
+    'const visibleRows = filter === "all" ? itemRows : rows.filter((row) => row.status === filter);',
+    "import.filterAll",
+    "${totalItems}",
+    'data-testid="import-warnings"',
+    '{t("import.warnings")} ({warningRows.length})',
+  ]) {
+    assert.ok(importer.includes(fragment), `ImportPanel totals are missing ${fragment}`);
+  }
+  assert.equal(importer.includes("${rows.length}"), false,
+    "the All chip count no longer includes independent warning rows");
+  assert.ok(importer.indexOf("data-testid=\"import-warnings\"") < importer.indexOf('className="import-table-wrap"'),
+    "independent warnings are listed separately above the item table");
+
+  const generated = await source("GeneratedFilePanel");
+  assert.ok(generated.includes("{syncRun.results.some(showsSyncReloadCommand) && ("));
+  assert.ok(generated.indexOf("syncRun.results.some(showsSyncReloadCommand)") < generated.indexOf('className="hint sync-reload-hint"'),
+    "the shared reload hint only renders when at least one shell can be reloaded");
+
+  assert.ok(settings.includes('{ id: "general", labelKey: "settings.navGeneral", icon: "dashboard" }'));
+  assert.ok(settings.includes('{ id: "advanced", labelKey: "settings.navAdvanced", icon: "sliders" }'));
+  const icon = await source("Icon");
+  assert.equal(icon.includes('"tune"'), false);
+  const dashIdx = icon.indexOf("dashboard: (");
+  const sliderIdx = icon.indexOf("sliders: (");
+  assert.ok(dashIdx > 0 && sliderIdx > 0);
+  const dashBlock = icon.slice(dashIdx, icon.indexOf("},", dashIdx));
+  const sliderBlock = icon.slice(sliderIdx, icon.indexOf("},", sliderIdx));
+  assert.ok(dashBlock.includes("<rect") && sliderBlock.includes("<circle") && dashBlock !== sliderBlock,
+    "General (grid) and Advanced (sliders) use clearly different glyphs");
+
+  const guide = await readNormalized(new URL("../../../../docs/user-guide.md", import.meta.url));
+  assert.ok(guide.includes("暂时忽略（仅本次会话）"));
+  assert.equal(guide.includes("禁用（持久化）"), false, "stale banner action list is removed");
+  assert.ok(guide.includes("Settings → Shell integration"));
 });
 
 test("Docs and language list: user guide covers the redesigned GUI flows", async () => {

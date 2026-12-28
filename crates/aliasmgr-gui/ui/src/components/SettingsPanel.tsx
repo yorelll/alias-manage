@@ -37,7 +37,7 @@ import { UninstallPanel } from "./UninstallPanel";
 type SettingsSection = "general" | "shell" | "data" | "advanced" | "danger";
 
 const SETTINGS_NAV: ReadonlyArray<{ id: SettingsSection; labelKey: "settings.navGeneral" | "settings.navShell" | "settings.navData" | "settings.navAdvanced" | "settings.navDanger"; icon: IconName }> = [
-  { id: "general", labelKey: "settings.navGeneral", icon: "tune" },
+  { id: "general", labelKey: "settings.navGeneral", icon: "dashboard" },
   { id: "shell", labelKey: "settings.navShell", icon: "terminal" },
   { id: "data", labelKey: "settings.navData", icon: "database" },
   { id: "advanced", labelKey: "settings.navAdvanced", icon: "sliders" },
@@ -191,8 +191,8 @@ export function SettingsPanel({
 
   const draftDirty = Boolean(loaded && draft && settingsDirty(loaded, draft));
   useEffect(() => {
-    onDirtyChange?.(draftDirty || busy);
-  }, [draftDirty, busy]);
+    onDirtyChange?.(draftDirty || busy || languageSaving);
+  }, [draftDirty, busy, languageSaving]);
 
   const focusAfterBarUnmount = (intent: "save" | "cancel" | "reload") => {
     const activeElement = document.activeElement;
@@ -230,7 +230,8 @@ export function SettingsPanel({
   // the editor is clean; a dirty draft is never clobbered and App shows a
   // notice while it defers the language update.
   useEffect(() => {
-    if (!externalSettings || !shouldAdoptExternalSettings(loaded, draft, busy)) return;
+    // A language save in flight must finish before another snapshot is adopted.
+    if (languageSaving || !externalSettings || !shouldAdoptExternalSettings(loaded, draft, busy)) return;
     const next = normalizeSettings(externalSettings);
     setPendingDiscard(null);
     setLoaded({ ...next });
@@ -246,7 +247,7 @@ export function SettingsPanel({
   };
 
   const changeLanguage = async (value: string) => {
-    if (!isLanguage(value) || !loaded || languageSaving) return;
+    if (!isLanguage(value) || !loaded || languageSaving || busy) return;
     const next: Language = value;
     const previous = loaded.language;
     if (next === previous) return;
@@ -457,8 +458,8 @@ export function SettingsPanel({
                     name="language"
                     autoComplete="off"
                     value={draft.language}
-                    disabled={languageSaving}
-                    aria-busy={languageSaving || undefined}
+                    disabled={busy || languageSaving}
+                    aria-busy={busy || languageSaving || undefined}
                     onChange={(event) => void changeLanguage(event.target.value)}
                   >
                     {LANGUAGES.map((option) => <option key={option.value} value={option.value}>{t(option.labelKey)}</option>)}

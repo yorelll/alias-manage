@@ -104,9 +104,9 @@ aliasmgr shell detect
 - 配置根没有 `config.toml` 时，GUI 首次启动以 **onboarding 模态对话框**（“Welcome to Alias Manager / 欢迎使用 Alias Manager”）引导完成 Shell 集成，不再占用业务页面：步骤为 Choose shells（选择 Shell）→ Review & apply（检查并应用）→ Done（完成）。
 - 每个 Shell 一行：图标、名称、Detected / Not detected 徽章与开关；目标文件（如 `~/.bashrc`）作为一行副信息，可执行文件/版本/loader 目标收在可展开的 Details（详情）里；未检测到或需要路径的 Shell 在选择后显示可执行文件与 Profile 路径输入。
 - 默认只勾选已启用或已有有效 loader 的 Shell；确认后才写入 `shells.enabled`。可 Skip for now 跳过，不阻塞进入主界面；后续只显示紧凑的“尚未配置”提示（单行提示 + Set up shells 按钮 + 关闭）。
-- 后续启动只检查已启用 Shell 的 executable/loader；失效时显示非阻塞提示，提供“重新启用 / 暂时忽略（仅本次会话）/ 禁用（持久化）”。
-- 新检测到但未启用的 Shell 会提示一次；忽略/禁用会记住当前 executable（`shells.seen`），同一安装不重复提示，路径变化后才会再次提示。
-- 设置页 **Shell integration** 区块为每个 Shell 提供卡片：启用开关、loader 状态徽章（Loader installed / Loader missing / Needs repair / Not detected）、一行 loader 目标；次级操作（Update setup、Install/Repair loader、Remove loader）收在卡片右侧的 `⋯` 菜单中，安装/修复/移除前显示影响预览与确认对话框；路径覆盖编辑器仍支持 Preview/Apply 与就地校验。
+- 后续启动只检查已启用 Shell 的 executable/loader；失效时显示一条合并的非阻塞提示（同屏最多一条，列出受影响的 Shell），提供“重新启用”（批量重新启用）/“暂时忽略（仅本次会话）”/关闭 ✕（仅本次会话）。需要持久禁用某个 Shell 时，请到 Settings → Shell integration 关闭对应开关（或到 Doctor 处理）。
+- 新检测到但未启用的 Shell 会提示一次；选择忽略会记住当前 executable（`shells.seen`），同一安装不重复提示，路径变化后才会再次提示。
+- 设置页 **Shell integration** 区块为每个 Shell 提供卡片：启用开关、加载器状态徽章（Loader installed / Loader missing / Needs repair / Not detected）、一行目标文件；次级操作（Update setup、Install/Repair loader、Remove loader）收在卡片右侧的 `⋯` 菜单中，安装/修复/移除前显示影响预览与确认对话框；路径覆盖编辑器仍支持 Preview/Apply 与就地校验。
 
 ### 3.3 TUI 首次引导与后续启动
 

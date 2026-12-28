@@ -929,6 +929,9 @@ label.check-row { flex-direction: row; }
 .import-dropzone-text { margin: 0; }
 .import-dropzone .file-picker { width: 100%; max-width: 460px; align-items: center; }
 .import-dropzone .file-picker-control { justify-content: center; }
+.import-warnings { padding: var(--space-2-5) var(--space-3); border: 1px solid var(--warning-border); border-radius: var(--radius-md); background: var(--warning-bg); color: var(--warning); font-size: var(--font-sm); }
+.import-warnings-title { display: flex; align-items: center; gap: var(--space-1-5); margin: 0; font-weight: 600; }
+.import-warnings ul { margin: var(--space-1) 0 0; padding-left: var(--space-4-5); overflow-wrap: anywhere; }
 .import-table-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); }
 .import-table { width: 100%; border-collapse: collapse; font-size: var(--font-sm); table-layout: fixed; }
 .import-table th, .import-table td { padding: var(--space-2); border-bottom: 1px solid var(--border-subtle); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
