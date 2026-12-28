@@ -18,6 +18,7 @@ import {
 import { useI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
+import { Icon } from "./Icon";
 
 interface ShellStartupBannerProps {
   state: ShellStartupState;
@@ -45,6 +46,7 @@ export function ShellStartupBanner({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [outcomes, setOutcomes] = useState<ShellSetupOutcome[]>([]);
+  const [dismissedNotConfigured, setDismissedNotConfigured] = useState(false);
   const focusRef = useRef<BusyFocusRequest | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
 
@@ -174,8 +176,11 @@ export function ShellStartupBanner({
           className={`shell-banner ${outcomeFailed ? "shell-banner-warning" : "shell-banner-info"}`}
           data-testid="shell-setup-outcomes"
         >
-          <div role={outcomeFailed ? "alert" : "status"}>
-            <strong>{t("shellSetup.resultTitle")}</strong>
+          <div className="shell-banner-body" role={outcomeFailed ? "alert" : "status"}>
+            <strong className="shell-banner-title">
+              <Icon name={outcomeFailed ? "alert-triangle" : "circle-check"} size={16} />
+              <span>{t("shellSetup.resultTitle")}</span>
+            </strong>
             {outcomes.map((outcome) => (
               <div className="shell-result-item" key={outcome.shell}>
                 <p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>
@@ -196,7 +201,7 @@ export function ShellStartupBanner({
           </div>
           <button
             type="button"
-            className="btn-secondary"
+            className="btn-secondary btn-sm"
             onClick={acknowledge}
             disabled={busy !== null}
             aria-label={t("shellSetup.closeResultAria", {
@@ -208,26 +213,42 @@ export function ShellStartupBanner({
         </div>
       )}
 
-      {notConfigured && (
+      {notConfigured && !dismissedNotConfigured && (
         <div className="shell-banner shell-banner-info">
-          <div role="status">
-            <strong>{t("shellSetup.notConfiguredTitle")}</strong>
+          <div className="shell-banner-body" role="status">
+            <strong className="shell-banner-title">
+              <Icon name="terminal" size={16} />
+              <span>{t("shellSetup.notConfiguredTitle")}</span>
+            </strong>
             <p className="hint">{t("shellSetup.notConfiguredBody")}</p>
           </div>
-          <button type="button" className="btn-primary" onClick={onOpenSetup}>{t("shellSetup.openSetup")}</button>
+          <div className="form-actions">
+            <button type="button" className="btn-primary" onClick={onOpenSetup}>{t("shellSetup.openSetup")}</button>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => setDismissedNotConfigured(true)}
+              aria-label={t("shellSetup.notConfiguredTitle")}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
         </div>
       )}
 
       {invalid.map((shell) => (
         <div className="shell-banner shell-banner-warning" key={`invalid-${shell}`}>
-          <div role="alert">
-            <strong>{t("shellSetup.invalidTitle")}</strong>
+          <div className="shell-banner-body" role="alert">
+            <strong className="shell-banner-title">
+              <Icon name="alert-triangle" size={16} />
+              <span>{t("shellSetup.invalidTitle")}</span>
+            </strong>
             <p className="hint">{t("shellSetup.invalidBody", { shell: shellLabel(shell, language) })}</p>
           </div>
           <div className="form-actions">
             <button
               type="button"
-              className="btn-primary"
+              className="btn-primary btn-sm"
               onClick={(event) => void reenable(shell, event.currentTarget)}
               disabled={busy !== null}
               aria-busy={busy === `enable-${shell}` || undefined}
@@ -240,7 +261,7 @@ export function ShellStartupBanner({
             </button>
             <button
               type="button"
-              className="btn-secondary"
+              className="btn-secondary btn-sm"
               onClick={(event) => {
                 lastTriggerRef.current = resolveBusyTrigger(event.currentTarget);
                 onIgnore(shell);
@@ -252,7 +273,7 @@ export function ShellStartupBanner({
             </button>
             <button
               type="button"
-              className="btn-secondary"
+              className="btn-ghost btn-sm"
               onClick={(event) => void disable(shell, event.currentTarget)}
               disabled={busy !== null}
               aria-busy={busy === `disable-${shell}` || undefined}
@@ -269,8 +290,11 @@ export function ShellStartupBanner({
 
       {!notConfigured && detected.length > 0 && (
         <div className="shell-banner shell-banner-info">
-          <div role="status">
-            <strong>{t("shellSetup.newDetectedTitle")}</strong>
+          <div className="shell-banner-body" role="status">
+            <strong className="shell-banner-title">
+              <Icon name="info" size={16} />
+              <span>{t("shellSetup.newDetectedTitle")}</span>
+            </strong>
             <p className="hint">
               {t("shellSetup.newDetectedBody", { shells: detectedShellText })}
             </p>
@@ -278,7 +302,7 @@ export function ShellStartupBanner({
           <div className="form-actions">
             <button
               type="button"
-              className="btn-primary"
+              className="btn-primary btn-sm"
               onClick={(event) => void enableDetected(event.currentTarget)}
               disabled={busy !== null}
               aria-busy={busy === "detected" || undefined}
@@ -291,7 +315,7 @@ export function ShellStartupBanner({
             </button>
             <button
               type="button"
-              className="btn-secondary"
+              className="btn-secondary btn-sm"
               onClick={(event) => void ignoreDetected(event.currentTarget)}
               disabled={busy !== null}
               aria-busy={busy === "detected-ignore" || undefined}

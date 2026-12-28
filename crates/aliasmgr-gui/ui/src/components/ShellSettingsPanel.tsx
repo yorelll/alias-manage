@@ -40,7 +40,13 @@ import {
 import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
+import { Badge } from "./Badge";
+import type { BadgeTone } from "./Badge";
+import { Icon } from "./Icon";
+import type { IconName } from "./Icon";
+import { Menu } from "./Menu";
 import { ShellLoaderDialog } from "./ShellLoaderDialog";
+import { Switch } from "./Switch";
 
 interface ShellSettingsPanelProps {
   /** Bumped by "Open shell setup" so the panel scrolls into view and focuses. */
@@ -153,7 +159,11 @@ export function ShellSettingsPanel({
   const rowActionButton = (shell: string): HTMLButtonElement | null => {
     const rows = panelRef.current?.querySelectorAll<HTMLElement>(".shell-row") ?? [];
     for (const row of Array.from(rows)) {
-      if (row.dataset.shell === shell) return row.querySelector<HTMLButtonElement>(".form-actions button");
+      if (row.dataset.shell === shell) {
+        return row.querySelector<HTMLButtonElement>(".shell-row-switch .switch")
+          ?? row.querySelector<HTMLButtonElement>(".menu-trigger")
+          ?? row.querySelector<HTMLButtonElement>("button");
+      }
     }
     return null;
   };
@@ -418,6 +428,7 @@ export function ShellSettingsPanel({
         <h2 id="shell-settings-title" ref={headingRef} tabIndex={-1}>{t("shellSetup.title")}</h2>
         <button
           type="button"
+          className="btn-secondary"
           ref={rescanButtonRef}
           onClick={(event) => {
             rescanFocusRef.current = { target: resolveBusyTrigger(event.currentTarget) };
@@ -425,13 +436,15 @@ export function ShellSettingsPanel({
           }}
           disabled={loading || busy !== null}
           aria-label={loading ? t("shellSetup.scanning") : t("shellSetup.rescanShellAria")}
+          aria-busy={loading || undefined}
         >
-          {loading ? t("shellSetup.scanning") : t("shellSetup.rescan")}
+          <Icon name="rotate" size={14} className={loading ? "spin" : undefined} />
+          <span>{loading ? t("shellSetup.scanning") : t("shellSetup.rescan")}</span>
         </button>
       </div>
       <p className="hint">{t("shellSetup.settingsHint")}</p>
 
-      {notice && <p role="status">{notice.render(language, t)}</p>}
+      {notice && <p role="status" className="hint sync-status-line"><Icon name="circle-check" size={14} /><span>{notice.render(language, t)}</span></p>}
       {error && <p className="form-error" role="alert">{error.render(language, t)}</p>}
       {loading && statuses.length === 0 && <p role="status">{t("shellSetup.scanning")}</p>}
       <p className="visually-hidden" role="status" data-testid="shell-preview-status">
@@ -460,14 +473,81 @@ export function ShellSettingsPanel({
             : !status.loader_target
               ? t("shellSetup.noLoaderTarget")
               : null;
+          const badge: { tone: BadgeTone; icon: IconName; label: string } = state === "enabled"
+            ? status.loader_status === "installed"
+              ? { tone: "success", icon: "circle-check", label: t("shellSetup.loaderOk") }
+              : status.loader_status === "error"
+                ? { tone: "danger", icon: "circle-x", label: t("shellSetup.loaderInvalidBadge") }
+                : { tone: "warning", icon: "alert-triangle", label: t("shellSetup.loaderMissingBadge") }
+            : state === "loader-invalid"
+              ? { tone: "warning", icon: "alert-triangle", label: t("shellSetup.loaderInvalidBadge") }
+              : state === "not-installed"
+                ? { tone: "neutral", icon: "circle", label: t("shellSetup.notDetectedBadge") }
+                : { tone: "neutral", icon: "power", label: shellOptionStateLabel(state, language) };
+          const toggleBusy = busy === `disable-${status.shell}` || busy === `preview-${status.shell}`;
           return (
-            <li className="shell-row" key={status.shell} data-shell={status.shell}>
+            <li className={`shell-row shell-state-${state}${status.enabled ? " is-enabled" : ""}`} key={status.shell} data-shell={status.shell}>
               <div className="shell-row-header">
-                <strong>{shellLabel(status.shell, language)}</strong>
-                <span className={`badge badge-${state}`}>{shellOptionStateLabel(state, language)}</span>
-                <span className="hint">{shellLoaderLabel(status.loader_status, language)}</span>
+                <span className="shell-row-title">
+                  <Icon name="terminal" size={16} />
+                  <strong>{shellLabel(status.shell, language)}</strong>
+                  <Badge tone={badge.tone} icon={badge.icon}>{badge.label}</Badge>
+                  <span className="hint shell-row-loader">{shellLoaderLabel(status.loader_status, language)}</span>
+                </span>
+                <div className="shell-row-controls">
+                  <span className="shell-row-switch">
+                    <Switch
+                      checked={status.enabled}
+                      label={t("shellSetup.toggleAria", { shell: shellLabel(status.shell, language) })}
+                      name={`shell-${status.shell}-enabled`}
+                      size="md"
+                      busy={toggleBusy}
+                      disabled={busy !== null}
+                      aria-describedby={loaderReason ? loaderReasonId : undefined}
+                      onChange={(checked) => {
+                        if (checked) startEditing(status, null);
+                        else void disable(status.shell, null);
+                      }}
+                    />
+                  </span>
+                  <Menu
+                    label={t("shellSetup.moreActionsAria", { shell: shellLabel(status.shell, language) })}
+                    disabled={busy !== null || loaderPlan !== null}
+                    describedBy={loaderReason ? loaderReasonId : undefined}
+                    title={loaderReason ?? undefined}
+                    items={[
+                      {
+                        id: "update",
+                        label: t("shellSetup.update"),
+                        icon: "settings",
+                        disabled: status.wsl || !status.loader_target,
+                        title: loaderReason ?? undefined,
+                        onSelect: () => startEditing(status, null),
+                      },
+                      {
+                        id: "loader",
+                        label: status.loader_status === "installed"
+                          ? t("shellSetup.repairLoader")
+                          : t("shellSetup.installLoader"),
+                        icon: "shield",
+                        disabled: status.wsl || !status.loader_target,
+                        title: loaderReason ?? undefined,
+                        onSelect: () => void openLoaderPlan(status.shell, "install_repair", null),
+                      },
+                      {
+                        id: "remove",
+                        label: t("shellSetup.removeLoader"),
+                        icon: "trash",
+                        danger: true,
+                        disabled: status.wsl || !status.loader_target,
+                        title: loaderReason ?? undefined,
+                        onSelect: () => void openLoaderPlan(status.shell, "uninstall", null),
+                      },
+                    ]}
+                  />
+                </div>
               </div>
-              <p className="hint">
+              <p className="hint shell-row-meta">
                 {status.detected
                   ? `${status.executable ?? ""} · ${shellSourceLabel(status.source, language)}${
                       status.version ? ` · ${t("shellSetup.version")} ${status.version}` : ""
@@ -475,7 +555,7 @@ export function ShellSettingsPanel({
                   : t("shellSetup.notDetected")}
               </p>
               {status.loader_target && (
-                <p className="hint">
+                <p className="hint shell-row-target" title={status.loader_target}>
                   {t("shellSetup.loaderTarget", { path: status.loader_target })}
                 </p>
               )}
@@ -497,64 +577,6 @@ export function ShellSettingsPanel({
                   {t("shellSetup.wslHint")}
                 </p>
               )}
-
-              <div className="form-actions">
-                {status.enabled ? (
-                  <button
-                    type="button"
-                    onClick={(event) => void disable(status.shell, event.currentTarget)}
-                    disabled={busy !== null}
-                    aria-label={t("shellSetup.disableAria", { shell: shellLabel(status.shell, language) })}
-                  >
-                    {t("shellSetup.disable")}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    onClick={(event) => startEditing(status, event.currentTarget)}
-                    disabled={busy !== null}
-                    aria-label={t("shellSetup.enableAria", { shell: shellLabel(status.shell, language) })}
-                  >
-                    {t("shellSetup.enable")}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={(event) => startEditing(status, event.currentTarget)}
-                  disabled={busy !== null || status.wsl || !status.loader_target}
-                  title={loaderReason ?? undefined}
-                  aria-describedby={loaderReason ? loaderReasonId : undefined}
-                  aria-label={t("shellSetup.updateAria", { shell: shellLabel(status.shell, language) })}
-                >
-                  {t("shellSetup.update")}
-                </button>
-                <button
-                  type="button"
-                  onClick={(event) => void openLoaderPlan(status.shell, "install_repair", event.currentTarget)}
-                  disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
-                  title={loaderReason ?? undefined}
-                  aria-describedby={loaderReason ? loaderReasonId : undefined}
-                  aria-label={t(
-                    status.loader_status === "installed" ? "shellSetup.repairLoaderAria" : "shellSetup.installLoaderAria",
-                    { shell: shellLabel(status.shell, language) },
-                  )}
-                >
-                  {status.loader_status === "installed"
-                    ? t("shellSetup.repairLoader")
-                    : t("shellSetup.installLoader")}
-                </button>
-                <button
-                  type="button"
-                  onClick={(event) => void openLoaderPlan(status.shell, "uninstall", event.currentTarget)}
-                  disabled={busy !== null || loaderPlan !== null || status.wsl || !status.loader_target}
-                  title={loaderReason ?? undefined}
-                  aria-describedby={loaderReason ? loaderReasonId : undefined}
-                  aria-label={t("shellSetup.removeLoaderAria", { shell: shellLabel(status.shell, language) })}
-                >
-                  {t("shellSetup.removeLoader")}
-                </button>
-              </div>
 
               {loaderOutcome && loaderOutcome.shell === status.shell && (
                 <div
@@ -643,6 +665,7 @@ export function ShellSettingsPanel({
                     <div className="form-actions field-full">
                       <button
                         type="button"
+                        className="btn-secondary btn-sm"
                         onClick={(event) => clearAllOverrides(status.shell, event.currentTarget)}
                         disabled={busy !== null}
                       >
@@ -650,6 +673,7 @@ export function ShellSettingsPanel({
                       </button>
                       <button
                         type="button"
+                        className="btn-ghost btn-sm"
                         onClick={(event) => clearOverride(status.shell, "executable", event.currentTarget)}
                         disabled={busy !== null}
                         aria-label={t("shellSetup.clearExecutableAria", { shell: shellLabel(status.shell, language) })}
@@ -658,6 +682,7 @@ export function ShellSettingsPanel({
                       </button>
                       <button
                         type="button"
+                        className="btn-ghost btn-sm"
                         onClick={(event) => clearOverride(status.shell, "profile", event.currentTarget)}
                         disabled={busy !== null}
                         aria-label={t("shellSetup.clearProfileAria", { shell: shellLabel(status.shell, language) })}
@@ -703,6 +728,7 @@ export function ShellSettingsPanel({
                   <div className="form-actions">
                     <button
                       type="button"
+                      className="btn-secondary"
                       onClick={() => {
                         returnEditorFocusRef.current = editorTriggerRef.current;
                         setEditing(null);
@@ -714,6 +740,7 @@ export function ShellSettingsPanel({
                     </button>
                     <button
                       type="button"
+                      className="btn-secondary"
                       onClick={(event) => void preview(status.shell, overrides[status.shell] ?? {}, event.currentTarget)}
                       disabled={busy !== null}
                       aria-label={t(

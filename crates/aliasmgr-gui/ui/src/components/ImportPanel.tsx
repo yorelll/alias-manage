@@ -1,4 +1,4 @@
-import { useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import type { ImportReport, ImportSkipEntry, LocalizedMessage } from "../lib";
 import {
@@ -21,7 +21,10 @@ import {
 import { useI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
+import { Alert } from "./Alert";
+import { Badge } from "./Badge";
 import { Icon } from "./Icon";
+import { Modal, ModalFooter, ModalHeader } from "./Modal";
 
 function ReportList({ title, items }: { title: string; items: string[] }) {
   const { t } = useI18n();
@@ -56,7 +59,7 @@ function SkipList({ entries }: { entries: ImportSkipEntry[] }) {
   );
 }
 
-export function ImportPanel({ onImported }: { onImported?: () => void }) {
+export function ImportPanel({ onImported, onClose }: { onImported?: () => void; onClose: () => void }) {
   const { language, t } = useI18n();
   const [selection, dispatchSelection] = useReducer(reduceImportSelection, EMPTY_IMPORT_SELECTION);
   const { file, report, confirmed } = selection;
@@ -82,6 +85,12 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
     setErrorDetail(null);
     setBusy(null);
     if (inputRef.current) inputRef.current.value = "";
+  };
+
+  const close = () => {
+    if (busy !== null) return;
+    reset();
+    onClose();
   };
 
   const showFailure = (reason: unknown) => {
@@ -214,132 +223,207 @@ export function ImportPanel({ onImported }: { onImported?: () => void }) {
   const reportView = report ? importReportView(report, language) : null;
   const counts = reportView?.counts ?? null;
   const syncNotice = report && confirmed ? autoSyncNotice(report.auto_sync, language, "import") : null;
+  const step = confirmed ? 2 : report ? 1 : 0;
+  const totalItems = counts ? counts.imported + counts.skipped + counts.unsupported : 0;
+
+  // When a preview succeeds the review step appears; keep keyboard focus on
+  // the summary so the result is announced in the new step.
+  useEffect(() => {
+    if (report && !confirmed) summaryRef.current?.focus({ preventScroll: true });
+  }, [report, confirmed]);
 
   return (
-    <section className="panel" aria-labelledby="import-title">
-      <h2 id="import-title">{t("import.title")}</h2>
-      <p className="hint">
-        {t("import.hint")}
-      </p>
+    <Modal
+      labelledBy="import-dialog-title"
+      describedBy="import-dialog-desc"
+      size="md"
+      busy={busy !== null}
+      initialFocusRef={chooseButtonRef}
+      onRequestClose={close}
+      testId="import-dialog"
+      className="import-dialog"
+    >
+      <ModalHeader
+        id="import-dialog-title"
+        title={t("import.dialogTitle")}
+        description={t("import.dialogSubtitle")}
+        descriptionId="import-dialog-desc"
+        closeLabel={t("common.close")}
+        onClose={close}
+        busy={busy !== null}
+      />
+      <div className="modal-body">
+        <ol className="step-indicator" aria-label={t("import.stepsAria")}>
+          {[t("import.stepChoose"), t("import.stepReview"), t("import.stepDone")].map((label, index) => (
+            <li
+              key={label}
+              className={`step${index === step ? " is-current" : ""}${index < step ? " is-done" : ""}`}
+              aria-current={index === step ? "step" : undefined}
+            >
+              <span className="step-number" aria-hidden="true">{index < step ? <Icon name="check" size={12} /> : index + 1}</span>
+              <span>{label}</span>
+            </li>
+          ))}
+        </ol>
 
-      <div className="field file-picker">
-        <span className="field-label" id="import-file-label">{t("import.fileLabel")}</span>
-        <div className="file-picker-control">
-          {/* In Tauri the button asks Rust for the native dialog (WebView2
-              does not open a chooser for this hidden input); the hidden input
-              stays as the browser fallback and keeps the existing test/handler
-              path for environments without Tauri. The button itself is the
-              focusable, labeled control for keyboard, screen readers and UIA. */}
-          <input
-            ref={inputRef}
-            id="import-file-input"
-            name="import-file"
-            className="visually-hidden"
-            type="file"
-            accept=".json,.toml"
-            tabIndex={-1}
-            aria-hidden="true"
-            aria-describedby="import-file-label import-file-name"
-            onChange={(event) => void selectFile(event)}
-            disabled={busy !== null}
-          />
-          <button
-            ref={chooseButtonRef}
-            id="import-file-choose"
-            type="button"
-            className={`btn-secondary file-picker-button${busy !== null ? " is-disabled" : ""}`}
-            onClick={() => void chooseFile()}
-            disabled={busy !== null}
-            aria-describedby="import-file-label import-file-name"
-          >
-            <Icon name="upload" size={16} />
-            <span>{t("import.chooseFile")}</span>
-          </button>
-          <span id="import-file-name" className="file-picker-name" data-testid="import-file-name">
-            {file ? file.name : t("import.noFile")}
-          </span>
-        </div>
-      </div>
-
-      {file && (
-        <p className="hint" role="status">
-          {t("import.fileStats", { name: file.name, count: file.content.length })}
-        </p>
-      )}
-
-      {busy && (
-        <p role="status">
-          {busy === "confirm" ? t("import.importing") : t("import.reading")}
-        </p>
-      )}
-      {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error.render(language, t)}</p>}
-      {error && errorDetail && (
-        <details className="import-error-detail">
-          <summary>{t("import.technicalDetail")}</summary>
-          <pre className="code-block">{errorDetail}</pre>
-        </details>
-      )}
-
-      {report && counts && (
-        <div className="import-report">
-          <p ref={summaryRef} role="status" className="import-summary" tabIndex={-1}>
-            {t(confirmed ? "import.summaryComplete" : "import.summary", {
-              status: t(confirmed ? "import.complete" : "import.previewOnly"),
-              imported: counts.imported,
-              skipped: counts.skipped,
-              warnings: warningCountLabel(counts.warnings, language),
-              unsupported: counts.unsupported,
-            })}
-          </p>
-          {!confirmed && counts.imported === 0 && (
-            <p className="hint warning" data-testid="import-nothing-to-import">
-              {t("import.nothingToImport")}
-            </p>
-          )}
-          <div className="report-grid">
-            <ReportList title={t("import.imported")} items={report.imported} />
-            <SkipList entries={reportView?.entries ?? []} />
-            <ReportList title={t("import.warnings")} items={reportView?.warnings ?? []} />
-            <ReportList title={t("import.unsupported")} items={report.unsupported} />
+        {step === 0 && (
+          <div className="import-choose">
+            <div className="field file-picker">
+              <span className="field-label" id="import-file-label">{t("import.fileLabel")}</span>
+              <p className="hint">{t("import.dropHint")}</p>
+              <div className="file-picker-control">
+                {/* In Tauri the button asks Rust for the native dialog (WebView2
+                    does not open a chooser for this hidden input); the hidden input
+                    stays as the browser fallback and keeps the existing test/handler
+                    path for environments without Tauri. The button itself is the
+                    focusable, labeled control for keyboard, screen readers and UIA. */}
+                <input
+                  ref={inputRef}
+                  id="import-file-input"
+                  name="import-file"
+                  className="visually-hidden"
+                  type="file"
+                  accept=".json,.toml"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  aria-describedby="import-file-label import-file-name"
+                  onChange={(event) => void selectFile(event)}
+                  disabled={busy !== null}
+                />
+                <button
+                  ref={chooseButtonRef}
+                  id="import-file-choose"
+                  type="button"
+                  className={`btn-secondary file-picker-button${busy !== null ? " is-disabled" : ""}`}
+                  onClick={() => void chooseFile()}
+                  disabled={busy !== null}
+                  aria-describedby="import-file-label import-file-name"
+                >
+                  <Icon name="upload" size={16} />
+                  <span>{t("import.chooseFile")}</span>
+                </button>
+                <span id="import-file-name" className="file-picker-name" data-testid="import-file-name">
+                  {file ? file.name : t("import.noFile")}
+                </span>
+              </div>
+            </div>
+            {file && (
+              <p className="hint" role="status">
+                {t("import.fileStats", { name: file.name, count: file.content.length })}
+              </p>
+            )}
+            {busy && (
+              <p role="status" className="import-busy">
+                {busy === "confirm" ? t("import.importing") : t("import.reading")}
+              </p>
+            )}
+            {error && (
+              <Alert tone="danger" title={t("import.invalidTitle")} testId="import-error">
+                <p ref={errorRef} tabIndex={-1}>{error.render(language, t)}</p>
+              </Alert>
+            )}
           </div>
-        </div>
-      )}
+        )}
 
-      {syncNotice && syncNotice.tone !== "none" && (
-        <div
-          className={`auto-sync-notice auto-sync-${syncNotice.tone}`}
-          role={syncNotice.tone === "warning" ? "alert" : "status"}
-        >
-          <p>{syncNotice.text}</p>
-          {syncNotice.reloadCommands.length > 0 && (
-            <details>
-              <summary>{t("autoSync.reloadTitle")}</summary>
-              <ul>
-                {syncNotice.reloadCommands.map((command) => (
-                  <li key={command}><code>{command}</code></li>
-                ))}
-              </ul>
-            </details>
-          )}
-        </div>
-      )}
+        {error && step !== 0 && (
+          <Alert tone="danger" title={t("import.invalidTitle")} testId="import-error">
+            <p ref={errorRef} tabIndex={-1}>{error.render(language, t)}</p>
+          </Alert>
+        )}
+        {error && errorDetail && (
+          <details className="import-error-detail">
+            <summary>{t("import.technicalDetail")}</summary>
+            <pre className="code-block">{errorDetail}</pre>
+          </details>
+        )}
 
-      <div className="form-actions">
-        <button type="button" onClick={reset} disabled={busy === "confirm"}>
-          {t("common.cancel")}
-        </button>
-        <button
-          ref={confirmButtonRef}
-          type="button"
-          className="btn-primary"
-          onClick={confirm}
-          disabled={!report || confirmed || busy !== null || !counts || counts.imported === 0}
-          aria-busy={busy === "confirm"}
-        >
-          {busy === "confirm" ? t("import.importingShort") : t("import.confirm")}
-        </button>
+        {report && counts && step > 0 && (
+          <div className="import-report">
+            <div className="import-report-head">
+              <p ref={summaryRef} role="status" className="import-summary" tabIndex={-1}>
+                {confirmed
+                  ? t("import.doneTitle", { imported: counts.imported, total: totalItems })
+                  : t("import.readyToImport", { imported: counts.imported, total: totalItems })}
+              </p>
+              <p className="visually-hidden">
+                {t(confirmed ? "import.summaryComplete" : "import.summary", {
+                  status: t(confirmed ? "import.complete" : "import.previewOnly"),
+                  imported: counts.imported,
+                  skipped: counts.skipped,
+                  warnings: warningCountLabel(counts.warnings, language),
+                  unsupported: counts.unsupported,
+                })}
+              </p>
+            </div>
+            <ul className="stat-chips" aria-label={t("import.dialogTitle")}>
+              <li><Badge tone="success" icon="circle-check">{t("import.importedCount", { count: counts.imported })}</Badge></li>
+              <li><Badge tone="neutral" icon="circle-x">{t("import.skippedCount", { count: counts.skipped })}</Badge></li>
+              <li><Badge tone={counts.warnings > 0 ? "warning" : "neutral"} icon="alert-triangle">{t("import.warningsCount", { count: counts.warnings })}</Badge></li>
+              <li><Badge tone="neutral" icon="info">{t("import.unsupportedCount", { count: counts.unsupported })}</Badge></li>
+            </ul>
+            {!confirmed && counts.imported === 0 && (
+              <p className="hint warning" data-testid="import-nothing-to-import">
+                {t("import.nothingToImport")}
+              </p>
+            )}
+            <div className="report-grid">
+              <ReportList title={t("import.imported")} items={report.imported} />
+              <SkipList entries={reportView?.entries ?? []} />
+              <ReportList title={t("import.warnings")} items={reportView?.warnings ?? []} />
+              <ReportList title={t("import.unsupported")} items={report.unsupported} />
+            </div>
+          </div>
+        )}
+
+        {syncNotice && syncNotice.tone !== "none" && (
+          <div
+            className={`auto-sync-notice auto-sync-${syncNotice.tone}`}
+            role={syncNotice.tone === "warning" ? "alert" : "status"}
+            data-testid="auto-sync-notice"
+          >
+            <p>{syncNotice.text}</p>
+            {syncNotice.reloadCommands.length > 0 && (
+              <details>
+                <summary>{t("autoSync.reloadTitle")}</summary>
+                <ul>
+                  {syncNotice.reloadCommands.map((command) => (
+                    <li key={command}><code>{command}</code></li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        )}
       </div>
-    </section>
+
+      <ModalFooter>
+        {step < 2 ? (
+          <>
+            <button type="button" className="btn-secondary" onClick={close} disabled={busy === "confirm"}>
+              {t("common.cancel")}
+            </button>
+            {step === 1 && (
+              <button
+                ref={confirmButtonRef}
+                type="button"
+                className="btn-primary"
+                onClick={() => void confirm()}
+                disabled={!report || confirmed || busy !== null || !counts || counts.imported === 0}
+                aria-busy={busy === "confirm"}
+              >
+                {busy === "confirm"
+                  ? t("import.importingShort")
+                  : t("import.importButton", { count: counts?.imported ?? 0 })}
+              </button>
+            )}
+          </>
+        ) : (
+          <button type="button" className="btn-primary" onClick={close}>
+            {t("common.done")}
+          </button>
+        )}
+      </ModalFooter>
+    </Modal>
   );
 }
 

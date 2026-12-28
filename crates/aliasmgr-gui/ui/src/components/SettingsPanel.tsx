@@ -24,7 +24,24 @@ import { LANGUAGES, isLanguage, t as translate } from "../i18n";
 import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
+import { Badge } from "./Badge";
+import { Icon } from "./Icon";
+import type { IconName } from "./Icon";
+import { InfoTip } from "./InfoTip";
 import { ShellSettingsPanel } from "./ShellSettingsPanel";
+import { Switch } from "./Switch";
+import { useToast } from "./Toast";
+import { UninstallPanel } from "./UninstallPanel";
+
+type SettingsSection = "general" | "shell" | "data" | "advanced" | "danger";
+
+const SETTINGS_NAV: ReadonlyArray<{ id: SettingsSection; labelKey: "settings.navGeneral" | "settings.navShell" | "settings.navData" | "settings.navAdvanced" | "settings.navDanger"; icon: IconName }> = [
+  { id: "general", labelKey: "settings.navGeneral", icon: "settings" },
+  { id: "shell", labelKey: "settings.navShell", icon: "terminal" },
+  { id: "data", labelKey: "settings.navData", icon: "database" },
+  { id: "advanced", labelKey: "settings.navAdvanced", icon: "sliders" },
+  { id: "danger", labelKey: "settings.navDanger", icon: "alert-triangle" },
+];
 
 export function SettingsPanel({
   focusShellsToken = 0,
@@ -36,6 +53,9 @@ export function SettingsPanel({
   onDirtyChange,
   onBaselineLanguageChange,
   onSettingsSaved,
+  onOpenImport,
+  onOpenExport,
+  onUninstalled,
 }: {
   focusShellsToken?: number;
   onShellsChanged?: () => void;
@@ -52,13 +72,20 @@ export function SettingsPanel({
   /** Shares the persisted settings snapshot so other pages (for example the
    * alias wizard's working-directory policy) see saved changes immediately. */
   onSettingsSaved?: (settings: Settings) => void;
+  /** Opens the shared Import dialog (Data & backup). */
+  onOpenImport?: () => void;
+  /** Opens the shared Export dialog (Data & backup). */
+  onOpenExport?: () => void;
+  /** Called after the Danger zone uninstall completes. */
+  onUninstalled?: () => void;
 }) {
   const { language, setLanguage, t } = useI18n();
   const latest = useLatestI18n();
+  const toast = useToast();
+  const [section, setSection] = useState<SettingsSection>("general");
   const [loaded, setLoaded] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [retryingLoad, setRetryingLoad] = useState(false);
   const retryingLoadRef = useRef(false);
@@ -69,6 +96,8 @@ export function SettingsPanel({
   const [platform] = useState(() => detectPathPlatform());
   const [exampleCopied, setExampleCopied] = useState<LocalizedMessage | null>(null);
   const [exampleError, setExampleError] = useState<LocalizedMessage | null>(null);
+  const [pathCopied, setPathCopied] = useState<LocalizedMessage | null>(null);
+  const [pathCopyError, setPathCopyError] = useState<LocalizedMessage | null>(null);
   const [pendingDiscard, setPendingDiscard] = useState<"cancel" | "reload" | null>(null);
   const discardConfirmRef = useRef<HTMLButtonElement | null>(null);
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
@@ -97,9 +126,13 @@ export function SettingsPanel({
     else if (target === "reload") reloadButtonRef.current?.focus();
   }, [pendingDiscard]);
 
+  // "Open shell setup" from a preflight/banner lands on Shell integration.
+  useEffect(() => {
+    if (focusShellsToken > 0) setSection("shell");
+  }, [focusShellsToken]);
+
   const load = async () => {
     setError(null);
-    setSaved(null);
     setPendingDiscard(null);
     try {
       const value = normalizeSettings(await tauriInvoke("config_get"));
@@ -120,7 +153,6 @@ export function SettingsPanel({
     retryingLoadRef.current = true;
     setRetryingLoad(true);
     let ok = false;
-    setSaved(null);
     setPendingDiscard(null);
     try {
       const value = normalizeSettings(await tauriInvoke("config_get"));
@@ -143,15 +175,15 @@ export function SettingsPanel({
     if (retryFocusToken === 0) return;
     const target = retryFocusTargetRef.current;
     retryFocusTargetRef.current = null;
-    const active = document.activeElement;
+    const activeElement = document.activeElement;
     if (target === "title") {
       // The Retry button unmounted; only take focus when it was actually lost,
       // never stealing it from a control the user moved to during the retry.
-      if (focusIsLost(active, document.body)) document.getElementById("settings-title")?.focus();
+      if (focusIsLost(activeElement, document.body)) document.getElementById("settings-title")?.focus();
     } else if (target === "retry") {
       // On failure the button stays mounted; restore only when focus was lost
       // or remains on that Retry button, never from another focused control.
-      if (focusIsLost(active, document.body) || active === retryButtonRef.current) {
+      if (focusIsLost(activeElement, document.body) || activeElement === retryButtonRef.current) {
         (retryButtonRef.current ?? loadErrorRef.current)?.focus();
       }
     }
@@ -177,14 +209,12 @@ export function SettingsPanel({
     setLoaded({ ...next });
     setDraft({ ...next });
     setLanguage(next.language);
-    setSaved(null);
     setError(null);
   }, [externalRefreshToken]);
 
   const edit = (patch: Partial<Settings>) => {
     setPendingDiscard(null);
     setDraft((value) => (value ? { ...value, ...patch } : value));
-    setSaved(null);
     setError(null);
   };
 
@@ -194,6 +224,7 @@ export function SettingsPanel({
     const next: Language = value;
     edit({ language: next });
     setLanguage(next);
+    toast.push({ tone: "info", message: localized((_lang, translateFn) => translateFn("settings.languageChanged")) });
   };
 
   const cancel = () => {
@@ -202,7 +233,6 @@ export function SettingsPanel({
     setDraft({ ...loaded });
     setLanguage(loaded.language);
     setError(null);
-    setSaved(null);
   };
 
   // Cancel/Reload never silently throw away an unsaved draft: ask inline first.
@@ -236,8 +266,8 @@ export function SettingsPanel({
       setPendingDiscard(null);
       void load().then(() => {
         // Slow reloads must not pull focus away if the user moved on.
-        const active = document.activeElement;
-        const focusWasLost = !active || active === document.body || !active.isConnected;
+        const activeElement = document.activeElement;
+        const focusWasLost = !activeElement || activeElement === document.body || !activeElement.isConnected;
         if (focusWasLost) reloadButtonRef.current?.focus();
       });
       return;
@@ -253,9 +283,21 @@ export function SettingsPanel({
     setExampleCopied(null);
     try {
       await copyToClipboard(exampleCommand, latest.language());
-      setExampleCopied(localized((_lang, translate) => translate("settings.exampleCopied")));
+      setExampleCopied(localized((_lang, translateFn) => translateFn("settings.exampleCopied")));
     } catch (reason) {
-      setExampleError(localized((_lang, translate) => translate("settings.exampleCopyFailed", { error: String(reason) })));
+      setExampleError(localized((_lang, translateFn) => translateFn("settings.exampleCopyFailed", { error: String(reason) })));
+    }
+  };
+
+  const copyConfigPath = async () => {
+    if (!draft) return;
+    setPathCopyError(null);
+    setPathCopied(null);
+    try {
+      await copyToClipboard(draft.config_directory, latest.language());
+      setPathCopied(localized((_lang, translateFn) => translateFn("settings.pathCopied")));
+    } catch (reason) {
+      setPathCopyError(localized((_lang, translateFn) => translateFn("settings.exampleCopyFailed", { error: String(reason) })));
     }
   };
 
@@ -264,13 +306,11 @@ export function SettingsPanel({
     setPendingDiscard(null);
     const errors = settingsValidation(draft, language);
     if (errors.length > 0) {
-      setSaved(null);
       setError(errors.join(" "));
       return;
     }
     saveFocusRef.current = { target: resolveBusyTrigger(trigger) ?? saveButtonRef.current };
     setBusy(true);
-    setSaved(null);
     setError(null);
     try {
       const stored = normalizeSettings(await tauriInvoke("config_save", { settings: draft }));
@@ -278,10 +318,12 @@ export function SettingsPanel({
       setDraft({ ...stored });
       setLanguage(stored.language);
       onSettingsSaved?.({ ...stored });
-      setSaved(translate(stored.language, "settings.saved", { directory: stored.config_directory }));
+      toast.push({
+        tone: "success",
+        message: localized((lang, translateFn) => translateFn("settings.saved", { directory: stored.config_directory })),
+      });
     } catch (reason) {
       // Keep the draft intact so the user can correct the path and retry.
-      setSaved(null);
       setError(String(reason));
     } finally {
       setBusy(false);
@@ -290,7 +332,7 @@ export function SettingsPanel({
 
   if (!draft) {
     return (
-      <section className="panel" aria-labelledby="settings-title">
+      <section className="panel settings-loading" aria-labelledby="settings-title">
         {error ? (
           <>
             <p ref={loadErrorRef} className="form-error" role="alert">{t("settings.loadError", { error })}</p>
@@ -298,6 +340,7 @@ export function SettingsPanel({
               <button
                 type="button"
                 ref={retryButtonRef}
+                className="btn-secondary"
                 aria-label={t("settings.retryAria")}
                 aria-busy={retryingLoad || undefined}
                 onClick={() => void retryLoad()}
@@ -315,9 +358,8 @@ export function SettingsPanel({
   }
 
   return (
-    <section
-      className="panel"
-      aria-labelledby="settings-title"
+    <div
+      className="settings-layout"
       onKeyDown={(event) => {
         if (!pendingDiscard || busy) return;
         if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
@@ -330,140 +372,254 @@ export function SettingsPanel({
         setPendingDiscard(null);
       }}
     >
-      <p className="hint">{t("settings.hint")}</p>
-
-      <div className="settings-grid">
-        <div className="field field-full">
-          <span title={configDirExplanation(language)}>{t("settings.configDirectory")}</span>
-          <input
-            name="config-directory"
-            value={draft.config_directory}
-            readOnly
-            aria-readonly="true"
-            aria-label={t("settings.configDirectory")}
-            autoComplete="off"
-            spellCheck={false}
-            aria-describedby="config-directory-hint"
-            title={configDirExplanation(language)}
-          />
-          <span id="config-directory-hint" className="hint" title={configDirExplanation(language)}>
-            {t("settings.configDirHintBefore")}
-            {" "}<code>ALIASMGR_CONFIG_DIR=&lt;path&gt;</code> {t("settings.configDirHintAfter")}
-          </span>
-          <span className="hint" title={configDirExplanation(language)}>
-            {t("settings.configDirExample", {
-              platform: configDirPlatformLabel(platform, language),
-              command: exampleCommand,
-            })}
-          </span>
-          <span>
-            <button type="button" onClick={() => void copyExample()} disabled={busy}>
-              {t("settings.copyExample")}
-            </button>
-          </span>
-          {exampleCopied && <span className="hint" role="status">{exampleCopied.render(language, t)}</span>}
-          {exampleError && <span className="form-error" role="alert">{exampleError.render(language, t)}</span>}
-        </div>
-
-        <label className="field">
-          <span>{t("settings.language")}</span>
-          <select
-            name="language"
-            autoComplete="off"
-            value={draft.language}
-            onChange={(event) => changeLanguage(event.target.value)}
+      <nav className="settings-nav" aria-label={t("settings.navAria")}>
+        {SETTINGS_NAV.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`settings-nav-item${section === item.id ? " active" : ""}${item.id === "danger" ? " is-danger" : ""}`}
+            aria-current={section === item.id ? "page" : undefined}
+            onClick={() => setSection(item.id)}
           >
-            {LANGUAGES.map((option) => <option key={option.value} value={option.value}>{t(option.labelKey)}</option>)}
-          </select>
-          <span className="hint">{t("settings.languageHint")}</span>
-        </label>
+            <Icon name={item.icon} size={16} />
+            <span>{t(item.labelKey)}</span>
+          </button>
+        ))}
+      </nav>
 
-        <label className="field">
-          <span>{t("settings.defaultShell")}</span>
-          <select name="default-shell" autoComplete="off" value={draft.default_shell} onChange={(event) => edit({ default_shell: event.target.value })}>
-            {SHELLS.map((shell) => <option key={shell} value={shell}>{shellLabel(shell, language)}</option>)}
-          </select>
-        </label>
+      <div className="settings-content">
+        <div hidden={section !== "general"} data-settings-section="general">
+          <section className="panel settings-section" aria-labelledby="settings-general-title">
+            <h2 id="settings-general-title">{t("settings.sectionGeneral")}</h2>
+            <div className="settings-group">
+              <div className="setting-row">
+                <label className="field" htmlFor="settings-language">
+                  <span className="field-label">{t("settings.language")}</span>
+                  <select
+                    id="settings-language"
+                    name="language"
+                    autoComplete="off"
+                    value={draft.language}
+                    onChange={(event) => changeLanguage(event.target.value)}
+                  >
+                    {LANGUAGES.map((option) => <option key={option.value} value={option.value}>{t(option.labelKey)}</option>)}
+                  </select>
+                </label>
+                <Badge tone="info" icon="globe" title={t("settings.languageHint")}>{t("settings.languageImmediate")}</Badge>
+              </div>
 
-        <label className="field">
-          <span>{t("settings.backupKeep")}</span>
-          <input
-            type="number"
-            name="backup-keep"
-            autoComplete="off"
-            min={0}
-            step={1}
-            value={draft.backup_keep}
-            onChange={(event) => edit({ backup_keep: parseKeepCountInput(event.target.value, draft.backup_keep) })}
-          />
-        </label>
+              <div className="setting-row">
+                <label className="field" htmlFor="settings-default-shell">
+                  <span className="field-label">{t("settings.defaultShell")}</span>
+                  <select id="settings-default-shell" name="default-shell" autoComplete="off" value={draft.default_shell} onChange={(event) => edit({ default_shell: event.target.value })}>
+                    {SHELLS.map((shell) => <option key={shell} value={shell}>{shellLabel(shell, language)}</option>)}
+                  </select>
+                </label>
+              </div>
 
-        <label className="field">
-          <span>{t("settings.logKeep")}</span>
-          <input
-            type="number"
-            name="log-keep"
-            autoComplete="off"
-            min={0}
-            step={1}
-            value={draft.log_keep}
-            onChange={(event) => edit({ log_keep: parseKeepCountInput(event.target.value, draft.log_keep) })}
-          />
-        </label>
+              <div className="setting-row setting-row-switch">
+                <div className="switch-copy">
+                  <span className="field-label">{t("settings.allowRelativePaths")}</span>
+                  <span className="hint">{t("settings.allowRelativePathsHint")}</span>
+                </div>
+                <Switch
+                  name="allow-relative-paths"
+                  checked={draft.allow_relative_paths}
+                  label={t("settings.allowRelativePaths")}
+                  onChange={(checked) => edit({ allow_relative_paths: checked })}
+                />
+              </div>
 
-        <label className="check-row field-full">
-          <input
-            type="checkbox"
-            name="allow-relative-paths"
-            checked={draft.allow_relative_paths}
-            onChange={(event) => edit({ allow_relative_paths: event.target.checked })}
-          />
-          <span>{t("settings.allowRelativePaths")}</span>
-        </label>
+              <div className="setting-row setting-row-switch">
+                <div className="switch-copy">
+                  <span className="field-label">{t("settings.autoSync")}</span>
+                  <span className="hint">{t("settings.autoSyncHint")}</span>
+                </div>
+                <Switch
+                  name="auto-sync"
+                  checked={draft.auto_sync}
+                  label={t("settings.autoSync")}
+                  onChange={(checked) => edit({ auto_sync: checked })}
+                />
+              </div>
 
-        <label className="check-row field-full">
-          <input
-            type="checkbox"
-            name="auto-sync"
-            checked={draft.auto_sync}
-            onChange={(event) => edit({ auto_sync: event.target.checked })}
-          />
-          <span>{t("settings.autoSync")}</span>
-        </label>
-      </div>
-
-      {loaded && settingsDirty(loaded, draft) && <p className="hint" role="status">{t("settings.unsaved")}</p>}
-      {pendingDiscard && draftDirty && (
-        <div className="discard-confirm" data-testid="settings-discard-confirm">
-          <p className="hint warning" role="alert">{t("settings.discardConfirm")}</p>
-          <div className="form-actions">
-            <button type="button" ref={keepEditingRef} onClick={dismissDiscard} disabled={busy}>
-              {t("settings.discardConfirmKeep")}
-            </button>
-            <button type="button" ref={discardConfirmRef} className="btn-danger" onClick={confirmDiscard} disabled={busy}>
-              {t("settings.discardConfirmAction")}
-            </button>
-          </div>
+              <div className="setting-row setting-row-inline">
+                <label className="field" htmlFor="settings-backup-keep">
+                  <span className="field-label">{t("settings.backupKeep")}</span>
+                  <input
+                    id="settings-backup-keep"
+                    type="number"
+                    name="backup-keep"
+                    autoComplete="off"
+                    min={0}
+                    step={1}
+                    value={draft.backup_keep}
+                    onChange={(event) => edit({ backup_keep: parseKeepCountInput(event.target.value, draft.backup_keep) })}
+                  />
+                </label>
+                <label className="field" htmlFor="settings-log-keep">
+                  <span className="field-label">{t("settings.logKeep")}</span>
+                  <input
+                    id="settings-log-keep"
+                    type="number"
+                    name="log-keep"
+                    autoComplete="off"
+                    min={0}
+                    step={1}
+                    value={draft.log_keep}
+                    onChange={(event) => edit({ log_keep: parseKeepCountInput(event.target.value, draft.log_keep) })}
+                  />
+                </label>
+              </div>
+            </div>
+          </section>
         </div>
-      )}
-      {saved && <p role="status">{saved}</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
 
-      <div className="form-actions">
-        <button type="button" ref={cancelButtonRef} onClick={requestCancel} disabled={busy} aria-label={t("settings.cancelAria")}>{t("common.cancel")}</button>
-        <button type="button" ref={reloadButtonRef} onClick={requestReload} disabled={busy}>{t("settings.reload")}</button>
-        <button type="button" ref={saveButtonRef} className="btn-primary" onClick={(event) => void save(event.currentTarget)} disabled={busy}>
-          {busy ? t("common.saving") : t("settings.save")}
-        </button>
+        <div hidden={section !== "shell"} data-settings-section="shell">
+          <ShellSettingsPanel
+            focusToken={focusShellsToken}
+            onChanged={onShellsChanged}
+            initialStatuses={shellStatuses}
+            active={active && section === "shell"}
+          />
+        </div>
+
+        <div hidden={section !== "data"} data-settings-section="data">
+          <section className="panel settings-section" aria-labelledby="settings-data-title">
+            <h2 id="settings-data-title">{t("settings.sectionData")}</h2>
+            <div className="data-actions">
+              {onOpenImport && (
+                <div className="data-action-card">
+                  <Icon name="upload" size={18} />
+                  <div>
+                    <h3>{t("settings.dataImportTitle")}</h3>
+                    <p className="hint">{t("settings.dataImportHint")}</p>
+                  </div>
+                  <button type="button" className="btn-secondary" onClick={onOpenImport}>
+                    <Icon name="upload" size={14} />
+                    <span>{t("settings.dataImportAction")}</span>
+                  </button>
+                </div>
+              )}
+              {onOpenExport && (
+                <div className="data-action-card">
+                  <Icon name="download" size={18} />
+                  <div>
+                    <h3>{t("settings.dataExportTitle")}</h3>
+                    <p className="hint">{t("settings.dataExportHint")}</p>
+                  </div>
+                  <button type="button" className="btn-secondary" onClick={onOpenExport}>
+                    <Icon name="download" size={14} />
+                    <span>{t("settings.dataExportAction")}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="settings-group config-folder-card">
+              <label className="field field-full" htmlFor="settings-config-directory">
+                <span className="field-label">{t("settings.configFolder")}</span>
+                <div className="copy-field">
+                  <input
+                    id="settings-config-directory"
+                    name="config-directory"
+                    value={draft.config_directory}
+                    readOnly
+                    aria-readonly="true"
+                    aria-label={t("settings.configDirectory")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-describedby="config-directory-hint"
+                    title={configDirExplanation(language)}
+                  />
+                  <button type="button" className="btn-secondary" onClick={() => void copyConfigPath()} disabled={busy}>
+                    <Icon name="copy" size={14} />
+                    <span>{t("settings.copyPath")}</span>
+                  </button>
+                </div>
+                <span id="config-directory-hint" className="hint" title={configDirExplanation(language)}>
+                  {t("settings.configFolderHint")}
+                </span>
+              </label>
+              {pathCopied && <span className="hint" role="status">{pathCopied.render(language, t)}</span>}
+              {pathCopyError && <span className="form-error" role="alert">{pathCopyError.render(language, t)}</span>}
+            </div>
+          </section>
+        </div>
+
+        <div hidden={section !== "advanced"} data-settings-section="advanced">
+          <section className="panel settings-section" aria-labelledby="settings-advanced-title">
+            <div className="panel-header">
+              <h2 id="settings-advanced-title">{t("settings.sectionAdvanced")}</h2>
+              <InfoTip label={t("settings.howToChangeConfig")} text={configDirExplanation(language)} />
+            </div>
+            <div className="settings-group">
+              <div className="field field-full">
+                <span className="field-label">{t("settings.howToChangeConfig")}</span>
+                <span className="hint" title={configDirExplanation(language)}>
+                  {t("settings.configDirHintBefore")}
+                  {" "}<code>ALIASMGR_CONFIG_DIR=&lt;path&gt;</code> {t("settings.configDirHintAfter")}
+                </span>
+                <span className="hint" title={configDirExplanation(language)}>
+                  {t("settings.configDirExample", {
+                    platform: configDirPlatformLabel(platform, language),
+                    command: exampleCommand,
+                  })}
+                </span>
+                <span>
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => void copyExample()} disabled={busy}>
+                    <Icon name="copy" size={14} />
+                    <span>{t("settings.copyExample")}</span>
+                  </button>
+                </span>
+                {exampleCopied && <span className="hint" role="status">{exampleCopied.render(language, t)}</span>}
+                {exampleError && <span className="form-error" role="alert">{exampleError.render(language, t)}</span>}
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div hidden={section !== "danger"} data-settings-section="danger">
+          <UninstallPanel onUninstalled={onUninstalled} />
+        </div>
+
+        {error && <p className="form-error" role="alert">{error}</p>}
+
+        {(draftDirty || busy) && (
+          <div className="settings-save-bar" role="region" aria-label={t("settings.stickyBarAria")}>
+            <p className="settings-unsaved" role="status">
+              <span className="status-dot status-dot-warning" aria-hidden="true" />
+              <span>{t("settings.unsaved")}</span>
+              <span className="hint">{t("settings.otherChangesHint")}</span>
+            </p>
+            {pendingDiscard && draftDirty ? (
+              <div className="discard-confirm" data-testid="settings-discard-confirm">
+                <p className="hint warning" role="alert">{t("settings.discardConfirm")}</p>
+                <div className="form-actions">
+                  <button type="button" ref={keepEditingRef} className="btn-secondary" onClick={dismissDiscard} disabled={busy}>
+                    {t("settings.discardConfirmKeep")}
+                  </button>
+                  <button type="button" ref={discardConfirmRef} className="btn-danger" onClick={confirmDiscard} disabled={busy}>
+                    {t("settings.discardConfirmAction")}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="settings-save-actions">
+                <button type="button" className="btn-secondary" ref={cancelButtonRef} onClick={requestCancel} disabled={busy} aria-label={t("settings.cancelAria")}>{t("common.cancel")}</button>
+                <button type="button" className="btn-secondary" ref={reloadButtonRef} onClick={requestReload} disabled={busy}>
+                  <Icon name="rotate" size={14} />
+                  <span>{t("settings.reload")}</span>
+                </button>
+                <button type="button" ref={saveButtonRef} className="btn-primary" onClick={(event) => void save(event.currentTarget)} disabled={busy} aria-busy={busy || undefined}>
+                  {busy ? t("common.saving") : t("settings.save")}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
-
-      <ShellSettingsPanel
-        focusToken={focusShellsToken}
-        onChanged={onShellsChanged}
-        initialStatuses={shellStatuses}
-        active={active}
-      />
-    </section>
+    </div>
   );
 }
 

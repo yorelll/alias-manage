@@ -17,11 +17,20 @@ import {
 import { useI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
+import { Icon } from "./Icon";
+import { Modal, ModalFooter, ModalHeader } from "./Modal";
 
 type Stage = "idle" | "reviewed" | "done";
 
+/**
+ * Settings → Danger zone: a single entry opens the uninstall Review Dialog.
+ * Destruction is always two-step (preview impact, then confirm); purge needs
+ * an explicit acknowledgement and implementation file names live only inside
+ * the collapsed Technical details section.
+ */
 export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }) {
   const { language, t } = useI18n();
+  const [open, setOpen] = useState(false);
   const [purge, setPurge] = useState(false);
   const [stage, setStage] = useState<Stage>("idle");
   const [error, setError] = useState<LocalizedMessage | null>(null);
@@ -37,6 +46,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const actionFocusRef = useRef<BusyFocusRequest | null>(null);
   const previousStage = useRef<Stage>("idle");
   const risk = uninstallRiskSummary(purge, language);
+  const retainedData = impact ? uninstallRetainedDataFiles(impact) : [];
 
   // Step changes swap the focused button out of the tree: land focus on the
   // new step's heading, or back on Review when returning to the start.
@@ -70,6 +80,18 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     setBusy(false);
     setImpact(null);
     setPurgeAcknowledged(false);
+  };
+
+  const openDialog = () => {
+    reset();
+    setPurge(false);
+    setOpen(true);
+  };
+
+  const closeDialog = () => {
+    if (busy) return;
+    reset();
+    setOpen(false);
   };
 
   const selectMode = (value: boolean) => {
@@ -121,178 +143,229 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     }
   };
 
-  const retainedData = impact ? uninstallRetainedDataFiles(impact) : [];
-
   return (
-    <section className="panel danger-zone" aria-labelledby="uninstall-title">
-      <h2 id="uninstall-title" tabIndex={-1}>{t("uninstall.title")}</h2>
-      <p className="hint">{t("uninstall.hint")}</p>
-
-      <fieldset className="field-group uninstall-mode">
-        <legend>{t("uninstall.mode")}</legend>
-        <label className="check-row">
-          <input type="radio" name="uninstall-mode" checked={!purge} onChange={() => selectMode(false)} />
-          <span>{t("uninstall.retain")}</span>
-        </label>
-        <label className="check-row">
-          <input type="radio" name="uninstall-mode" checked={purge} onChange={() => selectMode(true)} />
-          <span>{t("uninstall.purge")}</span>
-        </label>
-      </fieldset>
-
-      <div className="risk-summary" role="group" aria-label={t("uninstall.riskSummary")}>
-        <div className="risk-column">
-          <h3>{t("uninstall.kept")}</h3>
-          <ul>{risk.kept.map((item) => <li key={item}>{item}</li>)}</ul>
+    <section className="panel danger-zone" aria-labelledby="uninstall-title" data-testid="danger-zone">
+      <div className="danger-zone-row">
+        <span className="danger-zone-icon" aria-hidden="true"><Icon name="alert-triangle" size={20} /></span>
+        <div className="danger-zone-copy">
+          <h2 id="uninstall-title" tabIndex={-1}>{t("uninstall.dangerTitle")}</h2>
+          <p className="hint">{t("uninstall.dangerHint")}</p>
         </div>
-        <div className="risk-column">
-          <h3>{t("uninstall.removed")}</h3>
-          <ul>{risk.removed.map((item) => <li key={item}>{item}</li>)}</ul>
-        </div>
+        <button type="button" className="btn-danger" onClick={openDialog}>
+          {t("uninstall.open")}
+        </button>
       </div>
-      <p className="boundary-note">{risk.protected.join(" ")}</p>
 
-      {stage === "reviewed" && (
-        <div className="review-block">
-          <h3 ref={reviewHeadingRef} tabIndex={-1}>{t("uninstall.reviewTitle")}</h3>
-          <ul>{risk.removed.map((item) => <li key={item}>{item}</li>)}</ul>
-          <p className="hint">{t("uninstall.keptInline", { items: risk.kept.join("; ") })}</p>
+      {open && (
+        <Modal
+          labelledBy="uninstall-dialog-title"
+          describedBy="uninstall-dialog-desc"
+          size="md"
+          busy={busy}
+          initialFocusRef={reviewButtonRef}
+          onRequestClose={closeDialog}
+          testId="uninstall-dialog"
+          className="uninstall-dialog"
+        >
+          <ModalHeader
+            id="uninstall-dialog-title"
+            title={t("uninstall.dialogTitle")}
+            description={t("uninstall.dialogIntro")}
+            descriptionId="uninstall-dialog-desc"
+            closeLabel={t("uninstall.closeDialogAria")}
+            onClose={closeDialog}
+            busy={busy}
+          />
+          <div className="modal-body">
+            {stage === "idle" && (
+              <>
+                <fieldset className="field-group uninstall-mode">
+                  <legend>{t("uninstall.mode")}</legend>
+                  <label className={`choice-card${!purge ? " is-selected" : ""}`}>
+                    <input type="radio" name="uninstall-mode" checked={!purge} onChange={() => selectMode(false)} />
+                    <span className="choice-copy">
+                      <strong>{t("uninstall.retainTitle")}</strong>
+                      <span className="hint">{t("uninstall.retainSummary")}</span>
+                    </span>
+                  </label>
+                  <label className={`choice-card is-danger${purge ? " is-selected" : ""}`}>
+                    <input type="radio" name="uninstall-mode" checked={purge} onChange={() => selectMode(true)} />
+                    <span className="choice-copy">
+                      <strong>{t("uninstall.purgeTitle")}</strong>
+                      <span className="hint">{t("uninstall.purgeSummary")}</span>
+                    </span>
+                  </label>
+                </fieldset>
 
-          {impact && (
-            <div className="uninstall-impact" data-testid="uninstall-impact">
-              <h4>{t("uninstall.impactTitle")}</h4>
+                <details className="uninstall-what-changes">
+                  <summary>{t("uninstall.whatChanges")}</summary>
+                  <div className="risk-summary" role="group" aria-label={t("uninstall.riskSummary")}>
+                    <div className="risk-column">
+                      <h3>{t("uninstall.kept")}</h3>
+                      <ul>{risk.kept.map((item) => <li key={item}>{item}</li>)}</ul>
+                    </div>
+                    <div className="risk-column">
+                      <h3>{t("uninstall.removed")}</h3>
+                      <ul>{risk.removed.map((item) => <li key={item}>{item}</li>)}</ul>
+                    </div>
+                  </div>
+                  <p className="boundary-note">{risk.protected.join(" ")}</p>
+                </details>
+              </>
+            )}
 
-              {impact.blockers.length > 0 && (
-                <div className="form-error" role="alert" data-testid="uninstall-blockers">
-                  <p>{t("uninstall.blockers")}</p>
-                  <ul>
-                    {impact.blockers.map((issue, index) => (
-                      <li key={`blocker-${index}`}>{uninstallIssueText(issue, language)}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {impact.warnings.length > 0 && (
-                <div data-testid="uninstall-warnings">
-                  <p><strong>{t("uninstall.warnings")}</strong></p>
-                  <ul>
-                    {impact.warnings.map((issue, index) => (
-                      <li key={`warning-${index}`}>{uninstallIssueText(issue, language)}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+            {stage === "reviewed" && (
+              <div className="review-block">
+                <h3 ref={reviewHeadingRef} tabIndex={-1}>{t("uninstall.reviewTitle")}</h3>
+                <ul>{risk.removed.map((item) => <li key={item}>{item}</li>)}</ul>
+                <p className="hint">{t("uninstall.keptInline", { items: risk.kept.join("; ") })}</p>
 
-              <h4>{t("uninstall.loaders")}</h4>
-              {impact.loaders.length === 0 ? (
-                <p className="hint">{t("uninstall.loader.empty")}</p>
-              ) : (
-                <ul>
-                  {impact.loaders.map((loader, index) => (
-                    <li key={`loader-${index}`}>
-                      {t("uninstall.loader.line", {
-                        shells: uninstallLoaderShellsText(loader.shells, language),
-                        state: uninstallLoaderStateLabel(loader.state, language),
-                        target: loader.target,
-                      })}
-                      {loader.willBackup && loader.backupDir && (
-                        <span className="hint">
-                          {" "}
-                          {t("uninstall.loader.backup", { dir: loader.backupDir, keep: impact.backupKeep })}
-                        </span>
+                {impact && (
+                  <div className="uninstall-impact" data-testid="uninstall-impact">
+                    <h4>{t("uninstall.impactTitle")}</h4>
+
+                    {impact.blockers.length > 0 && (
+                      <div className="form-error" role="alert" data-testid="uninstall-blockers">
+                        <p>{t("uninstall.blockers")}</p>
+                        <ul>
+                          {impact.blockers.map((issue, index) => (
+                            <li key={`blocker-${index}`}>{uninstallIssueText(issue, language)}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {impact.warnings.length > 0 && (
+                      <div data-testid="uninstall-warnings">
+                        <p><strong>{t("uninstall.warnings")}</strong></p>
+                        <ul>
+                          {impact.warnings.map((issue, index) => (
+                            <li key={`warning-${index}`}>{uninstallIssueText(issue, language)}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <h4>{t("uninstall.loaders")}</h4>
+                    {impact.loaders.length === 0 ? (
+                      <p className="hint">{t("uninstall.loader.empty")}</p>
+                    ) : (
+                      <ul>
+                        {impact.loaders.map((loader, index) => (
+                          <li key={`loader-${index}`}>
+                            {t("uninstall.loader.line", {
+                              shells: uninstallLoaderShellsText(loader.shells, language),
+                              state: uninstallLoaderStateLabel(loader.state, language),
+                              target: loader.target,
+                            })}
+                            {loader.willBackup && loader.backupDir && (
+                              <span className="hint">
+                                {" "}
+                                {t("uninstall.loader.backup", { dir: loader.backupDir, keep: impact.backupKeep })}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    <details className="technical-details">
+                      <summary>{t("uninstall.technicalDetails")}</summary>
+                      {impact.mode === "purge" ? (
+                        <>
+                          <h4>{t("uninstall.purgeDeletions", { count: impact.purgeDeletions.length })}</h4>
+                          <ul>
+                            {impact.purgeDeletions.map((path) => <li key={`delete-${path}`}>{path}</li>)}
+                          </ul>
+                        </>
+                      ) : (
+                        <>
+                          <h4>{t("uninstall.retainedData", { count: retainedData.length })}</h4>
+                          <ul>
+                            {retainedData.map((path) => <li key={`keep-${path}`}>{path}</li>)}
+                          </ul>
+                        </>
                       )}
-                    </li>
-                  ))}
-                </ul>
-              )}
+                      <h4>{t("uninstall.retainedBackups")}</h4>
+                      {impact.retainedBackups.length === 0 ? (
+                        <p className="hint">{t("uninstall.retainedBackups.empty")}</p>
+                      ) : (
+                        <ul>
+                          {impact.retainedBackups.map((path) => <li key={`backup-${path}`}>{path}</li>)}
+                        </ul>
+                      )}
+                      <p className="hint">{t("uninstall.retainedConfig", { path: impact.configFile })}</p>
+                    </details>
+                    <p className="boundary-note">{t("uninstall.targetsNeverDeleted")}</p>
+                  </div>
+                )}
 
-              {impact.mode === "purge" ? (
-                <>
-                  <h4>{t("uninstall.purgeDeletions", { count: impact.purgeDeletions.length })}</h4>
-                  <ul>
-                    {impact.purgeDeletions.map((path) => <li key={`delete-${path}`}>{path}</li>)}
-                  </ul>
-                </>
-              ) : (
-                <>
-                  <h4>{t("uninstall.retainedData", { count: retainedData.length })}</h4>
-                  <ul>
-                    {retainedData.map((path) => <li key={`keep-${path}`}>{path}</li>)}
-                  </ul>
-                </>
-              )}
+                {impact && !impact.canApply ? (
+                  <p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>
+                ) : (
+                  <>
+                    {purge && (
+                      <label className="check-row purge-confirm-check">
+                        <input
+                          type="checkbox"
+                          name="uninstall-purge-acknowledge"
+                          checked={purgeAcknowledged}
+                          onChange={(event) => setPurgeAcknowledged(event.target.checked)}
+                          disabled={busy}
+                        />
+                        <span>{t("uninstall.purgeConfirmCheck")}</span>
+                      </label>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
 
-              <h4>{t("uninstall.retainedBackups")}</h4>
-              {impact.retainedBackups.length === 0 ? (
-                <p className="hint">{t("uninstall.retainedBackups.empty")}</p>
-              ) : (
-                <ul>
-                  {impact.retainedBackups.map((path) => <li key={`backup-${path}`}>{path}</li>)}
-                </ul>
-              )}
-              <p className="hint">{t("uninstall.retainedConfig", { path: impact.configFile })}</p>
-              <p className="boundary-note">{t("uninstall.targetsNeverDeleted")}</p>
-            </div>
-          )}
+            {stage === "done" && (
+              <div className="review-block uninstall-done" role="status">
+                <span className="empty-state-icon is-success" aria-hidden="true"><Icon name="circle-check" size={24} /></span>
+                <h3 ref={doneHeadingRef} tabIndex={-1}>{t("uninstall.doneTitle")}</h3>
+                <p>{uninstallOutcomeText(purge, language)}</p>
+              </div>
+            )}
 
-          {impact && !impact.canApply ? (
-            <p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>
-          ) : (
-            <>
-              <p className="hint">
-                {t(purge ? "uninstall.confirmPurgeHint" : "uninstall.confirmUninstallHint")}
-              </p>
-              {purge && (
-                <label className="check-row purge-confirm-check">
-                  <input
-                    type="checkbox"
-                    name="uninstall-purge-acknowledge"
-                    checked={purgeAcknowledged}
-                    onChange={(event) => setPurgeAcknowledged(event.target.checked)}
-                    disabled={busy}
-                  />
-                  <span>{t("uninstall.purgeConfirmCheck")}</span>
-                </label>
-              )}
-            </>
-          )}
-        </div>
+            {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error.render(language, t)}</p>}
+          </div>
+
+          <ModalFooter>
+            {stage === "idle" && (
+              <>
+                <button type="button" className="btn-secondary" onClick={closeDialog} disabled={busy}>
+                  {t("common.cancel")}
+                </button>
+                <button type="button" className="btn-primary" ref={reviewButtonRef} onClick={() => void review()} disabled={busy} aria-busy={busy || undefined}>
+                  {busy ? t("uninstall.loadingImpact") : (purge ? t("uninstall.reviewPurge") : t("uninstall.reviewUninstall"))}
+                </button>
+              </>
+            )}
+            {stage === "reviewed" && (
+              <>
+                <button type="button" className="btn-secondary" onClick={reset} disabled={busy} aria-label={t("uninstall.cancelReviewAria")}>
+                  {t("common.cancel")}
+                </button>
+                <button
+                  ref={confirmButtonRef}
+                  type="button"
+                  className="btn-danger btn-danger-solid"
+                  onClick={() => void confirm()}
+                  disabled={busy || !impact || !impact.canApply || (purge && !purgeAcknowledged)}
+                >
+                  {busy ? t("uninstall.working") : (purge ? t("uninstall.confirmPurge") : t("uninstall.confirmUninstall"))}
+                </button>
+              </>
+            )}
+            {stage === "done" && (
+              <button type="button" className="btn-primary" onClick={closeDialog}>
+                {t("uninstall.close")}
+              </button>
+            )}
+          </ModalFooter>
+        </Modal>
       )}
-
-      {stage === "done" && (
-        <div className="review-block" role="status">
-          <h3 ref={doneHeadingRef} tabIndex={-1}>{t("uninstall.cleanupComplete")}</h3>
-          <p>{uninstallOutcomeText(purge, language)}</p>
-          <p className="hint">{risk.protected.join(" ")}</p>
-        </div>
-      )}
-
-      {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error.render(language, t)}</p>}
-
-      <div className="form-actions">
-        {stage === "reviewed" && (
-          <button type="button" onClick={reset} disabled={busy} aria-label={t("uninstall.cancelReviewAria")}>
-            {t("common.cancel")}
-          </button>
-        )}
-        {stage === "done" && <button type="button" onClick={reset}>{t("uninstall.startOver")}</button>}
-        {stage === "idle" && (
-          <button type="button" ref={reviewButtonRef} onClick={review} disabled={busy}>
-            {busy ? t("uninstall.loadingImpact") : t(purge ? "uninstall.reviewPurge" : "uninstall.reviewUninstall")}
-          </button>
-        )}
-        {stage === "reviewed" && (
-          <button
-            ref={confirmButtonRef}
-            type="button"
-            className="btn-danger btn-danger-solid"
-            onClick={confirm}
-            disabled={busy || !impact || !impact.canApply || (purge && !purgeAcknowledged)}
-          >
-            {busy ? t("uninstall.working") : t(purge ? "uninstall.confirmPurge" : "uninstall.confirmUninstall")}
-          </button>
-        )}
-      </div>
     </section>
   );
 }

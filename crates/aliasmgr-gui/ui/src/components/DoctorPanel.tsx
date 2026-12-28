@@ -32,10 +32,23 @@ import {
 import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
+import { Alert } from "./Alert";
+import { Badge } from "./Badge";
+import { EmptyState } from "./EmptyState";
+import { Icon } from "./Icon";
+import type { IconName } from "./Icon";
+import { InfoTip } from "./InfoTip";
+import { PageHeader } from "./PageHeader";
 
 function severityClass(severity: string): string {
   return `severity-badge severity-${severity}`;
 }
+
+const SEVERITY_ICONS: Record<string, IconName> = {
+  error: "circle-x",
+  warning: "alert-triangle",
+  info: "info",
+};
 
 /**
  * Doctor findings and overridden definitions are read from the shared config
@@ -70,6 +83,7 @@ export function DoctorPanel({
   const [actionNotice, setActionNotice] = useState<LocalizedMessage | null>(null);
   const [actionError, setActionError] = useState<LocalizedMessage | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [severityFilter, setSeverityFilter] = useState<string | null>(null);
   const announceNextScan = useRef(false);
   const [rescanAnnouncement, setRescanAnnouncement] = useState<StatusAnnouncement | null>(null);
   const [rescanNotice, setRescanNotice] = useState<LocalizedMessage | null>(null);
@@ -263,6 +277,7 @@ export function DoctorPanel({
 
   const counts = severityCounts(findings);
   const severities = orderedSeverities(counts);
+  const visibleFindings = severityFilter ? findings.filter((finding) => finding.severity === severityFilter) : findings;
   // Copy feedback renders next to the button that produced it.
   const copyFeedback = (key: string) => (
     <>
@@ -272,34 +287,45 @@ export function DoctorPanel({
   );
 
   return (
-    <section className="panel" ref={panelRef}>
-      <div className="panel-header">
-        <h1 className="page-title" tabIndex={-1}>{t("doctor.title")}</h1>
-        <button
-          type="button"
-          ref={rescanButtonRef}
-          onClick={(event) => {
-            rescanFocusRef.current = {
-              target: resolveBusyTrigger(event.currentTarget),
-              fallback: headingElement,
-            };
-            announceNextScan.current = true;
-            setReloadToken((value) => value + 1);
-          }}
-          disabled={loading}
-        >
-          {loading ? t("doctor.scanning") : t("doctor.rescan")}
-        </button>
-      </div>
+    <section className="panel doctor-panel" ref={panelRef}>
+      <PageHeader
+        title={t("doctor.title")}
+        subtitle={t("doctor.subtitle")}
+        actions={(
+          <>
+            <InfoTip label={t("doctor.howActionsWork")} testId="doctor-how-actions-work">
+              <span data-testid="doctor-purpose" title={t("doctor.purposeHover")}>{t("doctor.purposeShort")}</span>
+              <span>{t("doctor.purpose")}</span>
+              <span className="boundary-note" data-testid="manual-boundary" title={t("doctor.purposeHover")}>{manualOnlyBoundary(language)}</span>
+              <span data-testid="doctor-manual-hint">{t("doctor.manualHint")}</span>
+              <span>{t("doctor.actionsExplain")}</span>
+            </InfoTip>
+            <button
+              type="button"
+              ref={rescanButtonRef}
+              className="btn-primary"
+              onClick={(event) => {
+                rescanFocusRef.current = {
+                  target: resolveBusyTrigger(event.currentTarget),
+                  fallback: headingElement,
+                };
+                announceNextScan.current = true;
+                setReloadToken((value) => value + 1);
+              }}
+              disabled={loading}
+              aria-busy={loading || undefined}
+            >
+              <Icon name={loading ? "refresh" : "rotate"} size={14} className={loading ? "spin" : undefined} />
+              <span>{loading ? t("doctor.scanning") : t("doctor.rescan")}</span>
+            </button>
+          </>
+        )}
+      />
 
-      <p className="hint" data-testid="doctor-purpose" title={t("doctor.purposeHover")}>
-        {t("doctor.purpose")}
-      </p>
-      <p className="boundary-note" data-testid="manual-boundary" title={t("doctor.purposeHover")}>{manualOnlyBoundary(language)}</p>
-      <p className="hint" data-testid="doctor-manual-hint">{t("doctor.manualHint")}</p>
       {rescanNotice && (
         <p className="hint rescan-notice" role="status" data-testid="doctor-rescan-notice">
-          {rescanNotice.render(language, t)}
+          <Icon name="circle-check" size={14} />
+          <span>{rescanNotice.render(language, t)}</span>
         </p>
       )}
 
@@ -310,60 +336,76 @@ export function DoctorPanel({
         {rescanAnnouncement?.slot === 1 ? rescanAnnouncement.text : ""}
       </p>
 
-      {actionNotice && <p ref={actionNoticeRef} role="status" tabIndex={-1}>{actionNotice.render(language, t)}</p>}
+      {actionNotice && <p ref={actionNoticeRef} className="sync-status-line" role="status" tabIndex={-1}>{actionNotice.render(language, t)}</p>}
       {actionError && <p ref={actionErrorRef} className="form-error" role="alert" tabIndex={-1}>{actionError.render(language, t)}</p>}
-      {error && <p className="form-error" role="alert">{t("doctor.loadError", { error })}</p>}
+      {error && <Alert tone="danger" testId="doctor-load-error">{t("doctor.loadError", { error })}</Alert>}
 
       {severities.length > 0 && (
         <div className="severity-summary" role="group" aria-label={t("doctor.severityCounts")}>
+          <button
+            type="button"
+            className={`severity-chip${severityFilter === null ? " is-active" : ""}`}
+            aria-pressed={severityFilter === null}
+            onClick={() => setSeverityFilter(null)}
+          >
+            <span>{t("doctor.filterAll")}</span>
+            <span className="severity-count">{findings.length}</span>
+          </button>
           {severities.map((severity) => (
-            <span className={severityClass(severity)} key={severity}>{severityLabel(severity, language)}: {counts[severity]}</span>
+            <button
+              type="button"
+              key={severity}
+              className={`${severityClass(severity)} severity-chip${severityFilter === severity ? " is-active" : ""}`}
+              aria-pressed={severityFilter === severity}
+              onClick={() => setSeverityFilter(severityFilter === severity ? null : severity)}
+            >
+              <Icon name={SEVERITY_ICONS[severity] ?? "info"} size={14} />
+              <span>{severityLabel(severity, language)}</span>
+              <span className="severity-count">{counts[severity]}</span>
+            </button>
           ))}
         </div>
       )}
 
       {loading && findings.length === 0 && <p role="status">{t("doctor.scanningConfig")}</p>}
-      {!loading && findings.length === 0 && !error && <p>{t("doctor.noFindings")}</p>}
+      {!loading && findings.length === 0 && !error && (
+        <EmptyState
+          tone="success"
+          icon="circle-check"
+          title={t("doctor.healthyTitle")}
+          description={t("doctor.healthyDescription")}
+          testId="doctor-healthy"
+        />
+      )}
 
       <div className="finding-list">
-        {findings.map((finding, index) => {
+        {visibleFindings.map((finding, index) => {
           const text = doctorFindingText(finding, language);
           const codeLabel = findingCodeLabel(finding.code, language);
           const action = doctorActionFor(finding);
           const actionKey = `${finding.code}-${finding.shell ?? "global"}-${index}`;
           const actionContext = `${finding.shell ? shellLabel(finding.shell, language) : t("doctor.global")} — ${text.title}`;
           return (
-            <details className="finding" key={`${finding.shell ?? "global"}-${finding.code}-${index}`}>
-              <summary>
-                <span className={severityClass(finding.severity)}>{severityLabel(finding.severity, language)}</span>
-                <span className="finding-scope">{finding.shell ? shellLabel(finding.shell, language) : t("doctor.global")}</span>
-                <span className="finding-title">{text.title}</span>
-                {codeLabel !== text.title && (
-                  <span className="finding-code" title={finding.code}>{codeLabel}</span>
-                )}
-              </summary>
-              <div className="finding-body">
-                <p>{text.message}</p>
-                {text.action && (
-                  <div className="finding-action">
-                    <p><strong>{t("doctor.suggestedAction")}</strong> {text.action}</p>
-                    <span className="copy-feedback">
-                      <button
-                        type="button"
-                        onClick={() => void copy(text.action ?? "", () => latest.t("doctor.labelSuggestion"), `suggestion-${index}`)}
-                        aria-label={t("doctor.copySuggestionAria", { index: index + 1, title: text.title })}
-                      >
-                        {t("doctor.copySuggestion")}
-                      </button>
-                      {copyFeedback(`suggestion-${index}`)}
-                    </span>
-                  </div>
-                )}
+            <article
+              className={`finding finding-${finding.severity}`}
+              key={`${finding.shell ?? "global"}-${finding.code}-${index}`}
+            >
+              <div className="finding-row">
+                <Icon name={SEVERITY_ICONS[finding.severity] ?? "info"} size={18} className={`severity-icon severity-${finding.severity}`} />
+                <div className="finding-main">
+                  <p className="finding-title">
+                    <span className="visually-hidden">{severityLabel(finding.severity, language)}: </span>
+                    <span className="finding-scope">{finding.shell ? shellLabel(finding.shell, language) : t("doctor.global")}</span>
+                    {" · "}
+                    <span>{text.title}</span>
+                  </p>
+                  <p className="finding-message">{text.message}</p>
+                </div>
                 {action && (
                   <div className="finding-action">
                     <button
                       type="button"
-                      className="btn-primary"
+                      className="btn-primary btn-sm"
                       onClick={() => void runAction(finding, index)}
                       disabled={actionBusy !== null || loading}
                       aria-busy={actionBusy === actionKey}
@@ -376,23 +418,53 @@ export function DoctorPanel({
                     </button>
                   </div>
                 )}
-                {finding.detail && <pre className="code-block">{finding.detail}</pre>}
-                {finding.code && (
-                  <p className="hint finding-code-detail">
-                    {t("doctor.findingCode")}: <code title={finding.code}>{finding.code}</code>
-                  </p>
-                )}
               </div>
-            </details>
+              <details className="finding-more">
+                <summary>{t("doctor.showDetails")}</summary>
+                <div className="finding-body">
+                  {text.action && (
+                    <div className="finding-action">
+                      <p><strong>{t("doctor.suggestedAction")}</strong> {text.action}</p>
+                      <span className="copy-feedback">
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() => void copy(text.action ?? "", () => latest.t("doctor.labelSuggestion"), `suggestion-${index}`)}
+                          aria-label={t("doctor.copySuggestionAria", { index: index + 1, title: text.title })}
+                        >
+                          <Icon name="copy" size={14} />
+                          <span>{t("doctor.copySuggestion")}</span>
+                        </button>
+                        {copyFeedback(`suggestion-${index}`)}
+                      </span>
+                    </div>
+                  )}
+                  {finding.detail && <pre className="code-block">{finding.detail}</pre>}
+                  {finding.code && (
+                    <p className="hint finding-code-detail">
+                      {t("doctor.findingCode")}: <code title={finding.code}>{finding.code}</code>
+                      {codeLabel !== text.title && (
+                        <span className="finding-code" title={finding.code}> · {codeLabel}</span>
+                      )}
+                    </p>
+                  )}
+                </div>
+              </details>
+            </article>
           );
         })}
       </div>
 
       <section className="overridden-section" aria-labelledby="overridden-title">
         <div className="panel-header">
-          <h2 id="overridden-title">{t("doctor.overriddenTitle")}</h2>
+          <div className="section-heading-row">
+            <h2 id="overridden-title">{t("doctor.overriddenTitle")}</h2>
+            <Badge tone="neutral">{t("doctor.overriddenCount", { count: overrides.length })}</Badge>
+            <InfoTip label={t("doctor.overriddenTitle")} text={t("doctor.overriddenHint")} />
+          </div>
           <button
             type="button"
+            className="btn-secondary btn-sm"
             onClick={(event) => {
               overridesFocusRef.current = {
                 target: resolveBusyTrigger(event.currentTarget),
@@ -402,12 +474,12 @@ export function DoctorPanel({
             }}
             disabled={overridesLoading || loading}
           >
-            {overridesLoading ? t("doctor.scanningOverrides") : t("doctor.scanOverrides")}
+            <Icon name="rotate" size={14} />
+            <span>{overridesLoading ? t("doctor.scanningOverrides") : t("doctor.scanOverrides")}</span>
           </button>
         </div>
-        <p className="hint">{t("doctor.overriddenHint")}</p>
         {overrideError && <p className="form-error" role="alert">{t("doctor.overrideScanError", { error: overrideError })}</p>}
-        {!overrideError && !loading && overrides.length === 0 && <p>{t("doctor.noOverrides")}</p>}
+        {!overrideError && !loading && overrides.length === 0 && <p className="hint">{t("doctor.noOverrides")}</p>}
         {overrides.length > 0 && (
           <ul className="override-list">
             {overrides.map((entry, index) => {
@@ -432,10 +504,12 @@ export function DoctorPanel({
                   <div className="copy-feedback">
                     <button
                       type="button"
+                      className="btn-secondary btn-sm"
                       onClick={() => void copy(metadata, () => latest.t("doctor.labelOverrideMetadata"), `override-${index}`)}
                       aria-label={t("doctor.copyMetadataAria", { summary: overrideSummary(entry, language) })}
                     >
-                      {t("doctor.copyMetadata")}
+                      <Icon name="copy" size={14} />
+                      <span>{t("doctor.copyMetadata")}</span>
                     </button>
                     {copyFeedback(`override-${index}`)}
                   </div>

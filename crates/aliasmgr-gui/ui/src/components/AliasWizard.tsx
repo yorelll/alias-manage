@@ -53,6 +53,10 @@ import {
 import { useI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
+import { Icon } from "./Icon";
+import { InfoTip } from "./InfoTip";
+import { Modal, ModalFooter, ModalHeader } from "./Modal";
+import { Switch } from "./Switch";
 import { TagInput } from "./TagInput";
 
 interface AliasWizardProps {
@@ -87,8 +91,9 @@ export function AliasWizard({
   const [draft, setDraft] = useState<AliasDto>(initial ?? emptyAliasDraft());
   const [envRows, setEnvRows] = useState<EnvRow[]>(() => environmentToRows((initial ?? emptyAliasDraft()).environment));
   const [advanced, setAdvanced] = useState(() => Boolean(initial && (
-    initial.working_directory || initial.fixed_args.length > 0 || Object.keys(initial.environment).length > 0
+    initial.fixed_args.length > 0 || Object.keys(initial.environment).length > 0
   )));
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<AliasDraftField, string>>>({});
   const [errorFocusTarget, setErrorFocusTarget] = useState<AliasSaveFocusTarget>("error");
@@ -113,21 +118,7 @@ export function AliasWizard({
   const nameRef = useRef<HTMLInputElement | null>(null);
   const errorSummaryRef = useRef<HTMLParagraphElement | null>(null);
   const preflightRef = useRef<HTMLDivElement | null>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
   const previewFocusRef = useRef<BusyFocusRequest | null>(null);
-
-  useEffect(() => {
-    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    nameRef.current?.focus();
-    return () => {
-      const opener = returnFocusRef.current;
-      if (opener?.isConnected && opener !== document.body) {
-        opener.focus();
-      } else {
-        document.querySelector<HTMLElement>('[data-testid="aliases-page"]')?.focus();
-      }
-    };
-  }, []);
 
   // A failed save moves focus to the summary (error copy or blocking
   // preflight) and scrolls it into view, so a keyboard user at the bottom of
@@ -316,6 +307,19 @@ export function AliasWizard({
     }
     onCancel();
   };
+  // Escape / overlay click: close the inline discard confirmation first, ask
+  // when the draft is dirty, or close cleanly. Modal gates this while saving.
+  const handleRequestClose = () => {
+    if (saving) return;
+    if (pendingDiscard) {
+      discardReturnFocus.current = true;
+      setPendingDiscard(false);
+    } else if (dirty) {
+      setPendingDiscard(true);
+    } else {
+      onCancel();
+    }
+  };
   const noEnabledShells = shellStatuses.length > 0 && shellStatuses.every((status) => !status.enabled);
   const workingDirectoryValue = (draft.working_directory ?? "").trim();
   const unknownShells = draft.shells.filter((shell) => !(SHELLS as readonly string[]).includes(shell));
@@ -331,27 +335,29 @@ export function AliasWizard({
       : previews
         ? (previews.length === 0 ? t("wizard.noPreview") : t("wizard.previewReady", { results: resultCountLabel(previews.length, language) }))
         : "";
+  const title = initial ? t("wizard.editTitle", { name: initial.name }) : t("wizard.addTitle");
+  const subtitle = initial ? t("wizard.subtitleEdit") : t("wizard.subtitleCreate");
 
   return (
-    <section
-      className="alias-wizard"
-      aria-labelledby="alias-wizard-title"
-      data-testid="alias-wizard"
-      onKeyDown={(event) => {
-        if (isImeComposing(event)) return;
-        if (event.key === "Escape" && !saving && !event.defaultPrevented) {
-          event.preventDefault();
-          if (pendingDiscard) {
-            discardReturnFocus.current = true;
-            setPendingDiscard(false);
-          } else if (dirty) {
-            setPendingDiscard(true);
-          } else {
-            onCancel();
-          }
-        }
-      }}
+    <Modal
+      labelledBy="alias-wizard-title"
+      describedBy="alias-wizard-desc"
+      size="lg"
+      busy={saving}
+      initialFocusRef={nameRef}
+      onRequestClose={handleRequestClose}
+      testId="alias-wizard"
+      className="alias-wizard-dialog"
     >
+      <ModalHeader
+        id="alias-wizard-title"
+        title={title}
+        description={subtitle}
+        descriptionId="alias-wizard-desc"
+        closeLabel={t("wizard.closeAria")}
+        onClose={handleRequestClose}
+        busy={saving}
+      />
       <form
         className="alias-wizard-form"
         noValidate
@@ -361,456 +367,507 @@ export function AliasWizard({
         }}
         onKeyDown={handleFormKeyDown}
       >
-      <h2 id="alias-wizard-title">{initial ? t("wizard.editTitle", { name: initial.name }) : t("wizard.addTitle")}</h2>
-
-      {error && (
-        <p
-          ref={errorSummaryRef}
-          className="form-error"
-          role="alert"
-          tabIndex={-1}
-          data-testid="wizard-error-summary"
-        >
-          {t("wizard.unableToSave", { error: error.render(language, t) })}
-        </p>
-      )}
-
-      {pendingDiscard && (
-        <div className="discard-confirm" data-testid="wizard-discard-confirm">
-          <p className="hint warning" role="alert">{t("wizard.discardConfirm")}</p>
-          <div className="form-actions">
-            <button
-              type="button"
-              ref={keepEditingRef}
-              onClick={() => {
-                discardReturnFocus.current = true;
-                setPendingDiscard(false);
-              }}
+        <div className="modal-body alias-wizard-body">
+          {error && (
+            <p
+              ref={errorSummaryRef}
+              className="form-error"
+              role="alert"
+              tabIndex={-1}
+              data-testid="wizard-error-summary"
             >
-              {t("wizard.discardConfirmKeep")}
-            </button>
-            <button type="button" className="btn-danger" onClick={onCancel}>
-              {t("wizard.discardConfirmAction")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {preflight && !preflight.ok && (
-        <div
-          ref={preflightRef}
-          className="preflight-block"
-          role="alert"
-          tabIndex={-1}
-          data-testid="alias-preflight-block"
-        >
-          <p className="form-error">{preflightMessage(preflight, language)}</p>
-          <p className="hint">{t("preflight.draftKept")}</p>
-          {onOpenShellSetup && (
-            <button type="button" className="btn-primary" onClick={onOpenShellSetup}>
-              {t("preflight.openSetup")}
-            </button>
+              {t("wizard.unableToSave", { error: error.render(language, t) })}
+            </p>
           )}
-        </div>
-      )}
 
-      <div className="field-grid">
-        <div className="field">
-          <label className="field-label" htmlFor="alias-name">{t("wizard.name")}</label>
-          <input
-            id="alias-name"
-            name="alias-name"
-            ref={nameRef}
-            value={draft.name}
-            onChange={(event) => update({ name: event.target.value })}
-            placeholder={t("wizard.namePlaceholder")}
-            autoComplete="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            aria-invalid={fieldErrors.name ? true : undefined}
-            aria-describedby={fieldErrors.name ? "alias-name-error" : undefined}
-          />
-          {fieldErrors.name && <span id="alias-name-error" className="field-error">{fieldErrors.name}</span>}
-        </div>
-
-        <div className="field">
-          <label className="field-label" htmlFor="alias-target-type">{t("wizard.targetType")}</label>
-          <select
-            id="alias-target-type"
-            name="alias-target-type"
-            autoComplete="off"
-            value={draft.target_type}
-            aria-invalid={fieldErrors.target_type ? true : undefined}
-            aria-describedby={fieldErrors.target_type ? "alias-target-type-error alias-target-type-hint" : "alias-target-type-hint"}
-            onChange={(event) => update({ target_type: event.target.value })}
-          >
-            {TARGET_TYPES.map((option) => <option key={option.value} value={option.value}>{targetTypeLabel(option.value, language)}</option>)}
-          </select>
-          {fieldErrors.target_type && (
-            <span id="alias-target-type-error" className="field-error">{fieldErrors.target_type}</span>
+          {pendingDiscard && (
+            <div className="discard-confirm" data-testid="wizard-discard-confirm">
+              <p className="hint warning" role="alert">{t("wizard.discardConfirm")}</p>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  ref={keepEditingRef}
+                  onClick={() => {
+                    discardReturnFocus.current = true;
+                    setPendingDiscard(false);
+                  }}
+                >
+                  {t("wizard.discardConfirmKeep")}
+                </button>
+                <button type="button" className="btn-danger" onClick={onCancel}>
+                  {t("wizard.discardConfirmAction")}
+                </button>
+              </div>
+            </div>
           )}
-          {!TARGET_TYPES.some((option) => option.value === draft.target_type) && (
-            <span className="hint">
-              {t("wizard.unsupportedType", { type: targetTypeLabel(draft.target_type, language) })}
-            </span>
-          )}
-        </div>
 
-        <div className="field field-full">
-          <label className="field-label" htmlFor="alias-target">{t("wizard.targetLabel")}</label>
-          <input
-            id="alias-target"
-            name="alias-target"
-            value={draft.executable}
-            onChange={(event) => update({ executable: event.target.value })}
-            placeholder={t("wizard.targetPlaceholder")}
-            autoComplete="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            aria-invalid={fieldErrors.executable ? true : undefined}
-            aria-describedby={[
-              fieldErrors.executable ? "alias-target-error" : null,
-              executableWarning ? "target-executable-warning" : null,
-            ].filter(Boolean).join(" ") || undefined}
-          />
-          {fieldErrors.executable && (
-            <span id="alias-target-error" className="field-error">{fieldErrors.executable}</span>
-          )}
-          {executableWarning && (
-            <span id="target-executable-warning" className="hint warning" role="status">
-              {executableWarning}
-            </span>
-          )}
-          <span className="hint" data-testid="argv-preview">
-            {t("wizard.argvPreview")}: <code>{JSON.stringify(argvPreview)}</code>
-          </span>
-        </div>
-
-        <p className="hint field-full" id="alias-target-type-hint" title={targetTypeHint}>{targetTypeHint}</p>
-
-        <label className="field field-full">
-          <span>{t("wizard.description")}</span>
-          <textarea
-            name="alias-description"
-            autoComplete="off"
-            value={draft.description}
-            onChange={(event) => update({ description: event.target.value })}
-            rows={2}
-          />
-        </label>
-
-        <fieldset
-          className="field-group field-full"
-          aria-describedby={fieldErrors.shells ? "alias-shells-error" : undefined}
-        >
-          <legend>{t("wizard.shells")}</legend>
-          {noEnabledShells && (
-            <div className="inline-notice" role="status" data-testid="wizard-no-enabled-shell">
-              <p><strong>{t("wizard.noEnabledShellTitle")}</strong></p>
-              <p className="hint">{t("wizard.noEnabledShellBody")}</p>
+          {preflight && !preflight.ok && (
+            <div
+              ref={preflightRef}
+              className="preflight-block"
+              role="alert"
+              tabIndex={-1}
+              data-testid="alias-preflight-block"
+            >
+              <p className="form-error">{preflightMessage(preflight, language)}</p>
+              <p className="hint">{t("preflight.draftKept")}</p>
               {onOpenShellSetup && (
-                <button type="button" className="btn-secondary" onClick={onOpenShellSetup}>
+                <button type="button" className="btn-primary" onClick={onOpenShellSetup}>
                   {t("preflight.openSetup")}
                 </button>
               )}
             </div>
           )}
-          <div className="check-group">
-            {SHELLS.map((shell) => {
-              const status = shellStatuses.find((entry) => entry.shell === shell);
-              return (
-                <label className="check-row" key={shell}>
-                  <input
-                    type="checkbox"
-                    name="alias-shells"
-                    value={shell}
-                    checked={draft.shells.includes(shell)}
-                    onChange={() => update({ shells: toggleShell(draft.shells, shell) })}
-                  />
-                  <span>{shellLabel(shell, language)}</span>
-                  {status && (
-                    <span className="hint" data-shell-status={shell}>
-                      {shellOptionStateLabel(shellOptionState(status), language)}
-                      {status.enabled ? ` · ${shellLoaderLabel(status.loader_status, language)}` : ""}
-                    </span>
-                  )}
-                </label>
-              );
-            })}
-          </div>
-          {fieldErrors.shells && (
-            <p id="alias-shells-error" className="field-error">{fieldErrors.shells}</p>
-          )}
-          {unknownShells.length > 0 && (
-            <p className="hint">{t("wizard.alsoTargets", { shells: unknownShells.map((shell) => shellLabel(shell, language)).join(", ") })}</p>
-          )}
-        </fieldset>
 
-        <label className="check-row field-full">
-          <input type="checkbox" name="alias-pass-args" checked={draft.pass_args} onChange={(event) => update({ pass_args: event.target.checked })} />
-          <span>{t("wizard.passArgs")}</span>
-        </label>
+          <section className="form-section" aria-labelledby="alias-section-basics">
+            <h3 id="alias-section-basics" className="form-section-title">{t("wizard.sectionBasics")}</h3>
+            <div className="field-grid">
+              <div className="field">
+                <label className="field-label" htmlFor="alias-name">{t("wizard.name")}</label>
+                <input
+                  id="alias-name"
+                  name="alias-name"
+                  ref={nameRef}
+                  value={draft.name}
+                  onChange={(event) => update({ name: event.target.value })}
+                  placeholder={t("wizard.namePlaceholder")}
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-invalid={fieldErrors.name ? true : undefined}
+                  aria-describedby={fieldErrors.name ? "alias-name-error" : undefined}
+                />
+                {fieldErrors.name && <span id="alias-name-error" className="field-error">{fieldErrors.name}</span>}
+              </div>
 
-        <div className="field field-full">
-          <TagInput label={t("wizard.tags")} tags={draft.tags} suggestions={tags} onChange={(next) => update({ tags: next })} />
-        </div>
+              <div className="field">
+                <label className="field-label" htmlFor="alias-target-type">{t("wizard.targetType")}</label>
+                <select
+                  id="alias-target-type"
+                  name="alias-target-type"
+                  autoComplete="off"
+                  value={draft.target_type}
+                  aria-invalid={fieldErrors.target_type ? true : undefined}
+                  aria-describedby={fieldErrors.target_type ? "alias-target-type-error alias-target-type-hint" : "alias-target-type-hint"}
+                  onChange={(event) => update({ target_type: event.target.value })}
+                >
+                  {TARGET_TYPES.map((option) => <option key={option.value} value={option.value}>{targetTypeLabel(option.value, language)}</option>)}
+                </select>
+                {fieldErrors.target_type && (
+                  <span id="alias-target-type-error" className="field-error">{fieldErrors.target_type}</span>
+                )}
+                {!TARGET_TYPES.some((option) => option.value === draft.target_type) && (
+                  <span className="hint">
+                    {t("wizard.unsupportedType", { type: targetTypeLabel(draft.target_type, language) })}
+                  </span>
+                )}
+                <span id="alias-target-type-hint" className="hint field-hint">
+                  {t("wizard.targetTypeShortHint")}
+                  <InfoTip label={t("wizard.targetType")} text={targetTypeHint} />
+                </span>
+              </div>
 
-        <label className="check-row field-full">
-          <input
-            type="checkbox"
-            name="alias-restriction-enabled"
-            checked={restriction !== null}
-            onChange={(event) => {
-              if (!event.target.checked) setRestrictionPath("");
-              update({
-                restriction: event.target.checked
-                  ? { mode: "whitelist", paths: [] }
-                  : null,
-              });
-            }}
-          />
-          <span id="alias-restriction-label">{t("wizard.restriction")}</span>
-        </label>
+              <div className="field field-full">
+                <label className="field-label" htmlFor="alias-target">{t("wizard.targetLabel")}</label>
+                <input
+                  id="alias-target"
+                  name="alias-target"
+                  value={draft.executable}
+                  onChange={(event) => update({ executable: event.target.value })}
+                  placeholder={t("wizard.targetPlaceholder")}
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-invalid={fieldErrors.executable ? true : undefined}
+                  aria-describedby={[
+                    fieldErrors.executable ? "alias-target-error" : null,
+                    executableWarning ? "target-executable-warning" : null,
+                  ].filter(Boolean).join(" ") || undefined}
+                />
+                {fieldErrors.executable && (
+                  <span id="alias-target-error" className="field-error">{fieldErrors.executable}</span>
+                )}
+                {executableWarning && (
+                  <span id="target-executable-warning" className="hint warning" role="status">
+                    {executableWarning}
+                  </span>
+                )}
+              </div>
 
-        {restriction && (
-          <div
-            className="field field-full restriction-editor"
-            role="group"
-            aria-labelledby="alias-restriction-label"
-            aria-describedby={`alias-restriction-hint${fieldErrors.restriction ? " alias-restriction-error" : ""}`}
-            data-testid="restriction-editor"
-          >
-            <p className="hint" id="alias-restriction-hint">{t("wizard.restrictionHint")}</p>
-            <label className="field">
-              <span>{t("wizard.restrictionMode")}</span>
-              <select
-                name="alias-restriction-mode"
-                autoComplete="off"
-                value={restriction.mode}
-                onChange={(event) => setRestriction({
-                  ...restriction,
-                  mode: event.target.value as RestrictionMode,
-                })}
+              <label className="field field-full">
+                <span>{t("wizard.description")}</span>
+                <textarea
+                  name="alias-description"
+                  autoComplete="off"
+                  value={draft.description}
+                  placeholder={t("wizard.descriptionPlaceholder")}
+                  onChange={(event) => update({ description: event.target.value })}
+                  rows={2}
+                />
+              </label>
+
+              <div className="field field-full">
+                <TagInput label={t("wizard.tags")} tags={draft.tags} suggestions={tags} onChange={(next) => update({ tags: next })} />
+              </div>
+            </div>
+          </section>
+
+          <section className="form-section" aria-labelledby="alias-section-behavior">
+            <h3 id="alias-section-behavior" className="form-section-title">{t("wizard.sectionBehavior")}</h3>
+            <div className="field-grid">
+              <fieldset
+                className="field-group field-full shell-choice-group"
+                aria-describedby={fieldErrors.shells ? "alias-shells-error" : undefined}
               >
-                <option value="whitelist">{t("wizard.restrictionWhitelist")}</option>
-                <option value="blacklist">{t("wizard.restrictionBlacklist")}</option>
-              </select>
-            </label>
-            <div className="field">
-              <span>{t("wizard.restrictionPaths")}</span>
-              <div className="row-editor">
-                {restriction.paths.length === 0 && <p className="hint">{t("wizard.noRestrictionPaths")}</p>}
-                {restriction.paths.map((path, index) => (
-                  <div className="row-editor-row" key={path}>
-                    <code className="restriction-path">{path}</code>
-                    <button
-                      type="button"
-                      aria-label={t("wizard.removeRestrictionPathAria", { index: index + 1 })}
-                      onClick={() => setRestriction({
+                <legend>{t("wizard.shells")}</legend>
+                <p className="hint">{t("wizard.shellsHint")}</p>
+                {noEnabledShells && (
+                  <div className="inline-notice" role="status" data-testid="wizard-no-enabled-shell">
+                    <p><strong>{t("wizard.noEnabledShellTitle")}</strong></p>
+                    <p className="hint">{t("wizard.noEnabledShellBody")}</p>
+                    {onOpenShellSetup && (
+                      <button type="button" className="btn-secondary" onClick={onOpenShellSetup}>
+                        {t("preflight.openSetup")}
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="check-group shell-choice-chips">
+                  {SHELLS.map((shell) => {
+                    const status = shellStatuses.find((entry) => entry.shell === shell);
+                    return (
+                      <label className="check-row shell-chip" key={shell}>
+                        <input
+                          type="checkbox"
+                          name="alias-shells"
+                          value={shell}
+                          checked={draft.shells.includes(shell)}
+                          onChange={() => update({ shells: toggleShell(draft.shells, shell) })}
+                        />
+                        <span>{shellLabel(shell, language)}</span>
+                        {status && (
+                          <span className="hint shell-chip-status" data-shell-status={shell}>
+                            {shellOptionStateLabel(shellOptionState(status), language)}
+                            {status.enabled ? ` · ${shellLoaderLabel(status.loader_status, language)}` : ""}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+                {fieldErrors.shells && (
+                  <p id="alias-shells-error" className="field-error">{fieldErrors.shells}</p>
+                )}
+                {unknownShells.length > 0 && (
+                  <p className="hint">{t("wizard.alsoTargets", { shells: unknownShells.map((shell) => shellLabel(shell, language)).join(", ") })}</p>
+                )}
+              </fieldset>
+
+              <div className="switch-field">
+                <span className="field-label">{t("wizard.passArgs")}</span>
+                <Switch
+                  checked={draft.pass_args}
+                  label={t("wizard.passArgs")}
+                  name="alias-pass-args"
+                  onChange={(checked) => update({ pass_args: checked })}
+                />
+              </div>
+
+              <div className="field field-full">
+                <label className="field-label" htmlFor="alias-working-directory">{t("wizard.workingDirectory")}</label>
+                <input
+                  id="alias-working-directory"
+                  name="alias-working-directory"
+                  value={draft.working_directory ?? ""}
+                  onChange={(event) => update({ working_directory: event.target.value.trim() ? event.target.value : null })}
+                  placeholder={cwdPlaceholder(language, platform)}
+                  aria-invalid={fieldErrors.working_directory ? true : undefined}
+                  aria-describedby={[
+                    "alias-working-directory-hint",
+                    fieldErrors.working_directory ? "alias-working-directory-error" : null,
+                  ].filter(Boolean).join(" ")}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                {fieldErrors.working_directory && (
+                  <span id="alias-working-directory-error" className="field-error">{fieldErrors.working_directory}</span>
+                )}
+                <span id="alias-working-directory-hint" className="hint field-hint">
+                  {allowRelativePaths && workingDirectoryValue && !isAbsolutePath(workingDirectoryValue, platform) && !workingDirectoryValue.startsWith("~")
+                    ? t("wizard.workingDirectoryRelativeAllowed")
+                    : (<>{t("wizard.workingDirectoryShort")} <InfoTip label={t("wizard.workingDirectory")} text={t("wizard.workingDirectoryHint")} /></>)}
+                </span>
+              </div>
+
+              <div className="switch-field field-full">
+                <span id="alias-restriction-label" className="field-label">{t("wizard.restriction")}</span>
+                <Switch
+                  checked={restriction !== null}
+                  label={t("wizard.restriction")}
+                  name="alias-restriction-enabled"
+                  onChange={(checked) => {
+                    if (!checked) setRestrictionPath("");
+                    update({
+                      restriction: checked
+                        ? { mode: "whitelist", paths: [] }
+                        : null,
+                    });
+                  }}
+                />
+                <span className="hint field-hint">{t("wizard.restrictionShortHint")}</span>
+              </div>
+
+              {restriction && (
+                <div
+                  className="field field-full restriction-editor"
+                  role="group"
+                  aria-labelledby="alias-restriction-label"
+                  aria-describedby={`alias-restriction-hint${fieldErrors.restriction ? " alias-restriction-error" : ""}`}
+                  data-testid="restriction-editor"
+                >
+                  <p className="hint" id="alias-restriction-hint">{t("wizard.restrictionHint")}</p>
+                  <label className="field">
+                    <span>{t("wizard.restrictionMode")}</span>
+                    <select
+                      name="alias-restriction-mode"
+                      autoComplete="off"
+                      value={restriction.mode}
+                      onChange={(event) => setRestriction({
                         ...restriction,
-                        paths: restriction.paths.filter((_, position) => position !== index),
+                        mode: event.target.value as RestrictionMode,
                       })}
                     >
-                      {t("common.remove")}
-                    </button>
+                      <option value="whitelist">{t("wizard.restrictionWhitelist")}</option>
+                      <option value="blacklist">{t("wizard.restrictionBlacklist")}</option>
+                    </select>
+                  </label>
+                  <div className="field">
+                    <span>{t("wizard.restrictionPaths")}</span>
+                    <div className="row-editor">
+                      {restriction.paths.length === 0 && <p className="hint">{t("wizard.noRestrictionPaths")}</p>}
+                      {restriction.paths.map((path, index) => (
+                        <div className="row-editor-row" key={path}>
+                          <code className="restriction-path">{path}</code>
+                          <button
+                            type="button"
+                            className="btn-ghost btn-sm"
+                            aria-label={t("wizard.removeRestrictionPathAria", { index: index + 1 })}
+                            onClick={() => setRestriction({
+                              ...restriction,
+                              paths: restriction.paths.filter((_, position) => position !== index),
+                            })}
+                          >
+                            <Icon name="x" size={14} />
+                            <span>{t("common.remove")}</span>
+                          </button>
+                        </div>
+                      ))}
+                      <div className="row-editor-row">
+                        <input
+                          aria-label={t("wizard.restrictionPathAria", { index: restriction.paths.length + 1 })}
+                          name="alias-restriction-path"
+                          aria-invalid={fieldErrors.restriction || restrictionPathInvalid ? true : undefined}
+                          aria-describedby={[
+                            "alias-restriction-hint",
+                            fieldErrors.restriction ? "alias-restriction-error" : null,
+                            restrictionPathInvalid ? "alias-restriction-input-error" : null,
+                          ].filter(Boolean).join(" ")}
+                          value={restrictionPath}
+                          onChange={(event) => { setRestrictionPath(event.target.value); setRestrictionPathInvalid(false); }}
+                          onKeyDown={(event) => {
+                            if (isImeComposing(event)) return;
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              addRestrictionPath();
+                            }
+                          }}
+                          placeholder={t("wizard.restrictionPathPlaceholder")}
+                          autoComplete="off"
+                          spellCheck={false}
+                        />
+                        <button type="button" className="btn-secondary" onClick={addRestrictionPath}>
+                          {t("wizard.addRestrictionPath")}
+                        </button>
+                      </div>
+                    </div>
+                    {restrictionPathInvalid && (
+                      <p id="alias-restriction-input-error" className="field-error" role="alert">
+                        {t("wizard.restrictionPathAbsolute")}
+                      </p>
+                    )}
+                    {fieldErrors.restriction && (
+                      <p id="alias-restriction-error" className="field-error">{fieldErrors.restriction}</p>
+                    )}
                   </div>
-                ))}
-                <div className="row-editor-row">
-                  <input
-                    aria-label={t("wizard.restrictionPathAria", { index: restriction.paths.length + 1 })}
-                    name="alias-restriction-path"
-                    aria-invalid={fieldErrors.restriction || restrictionPathInvalid ? true : undefined}
-                    aria-describedby={[
-                      "alias-restriction-hint",
-                      fieldErrors.restriction ? "alias-restriction-error" : null,
-                      restrictionPathInvalid ? "alias-restriction-input-error" : null,
-                    ].filter(Boolean).join(" ")}
-                    value={restrictionPath}
-                    onChange={(event) => { setRestrictionPath(event.target.value); setRestrictionPathInvalid(false); }}
-                    onKeyDown={(event) => {
-                      if (isImeComposing(event)) return;
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        addRestrictionPath();
-                      }
-                    }}
-                    placeholder={t("wizard.restrictionPathPlaceholder")}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <button type="button" onClick={addRestrictionPath}>
-                    {t("wizard.addRestrictionPath")}
-                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="form-section form-section-collapsible">
+            <button
+              type="button"
+              className="collapsible-toggle advanced-toggle"
+              aria-expanded={advanced}
+              aria-controls="alias-wizard-advanced"
+              aria-label={t("wizard.sectionAdvanced")}
+              onClick={() => setAdvanced((value) => !value)}
+            >
+              <Icon name={advanced ? "chevron-down" : "chevron-right"} size={14} />
+              <span>{advanced ? t("wizard.hideAdvanced") : t("wizard.showAdvanced")}</span>
+              <span className="collapsible-meta">{t("wizard.advancedSummary")}</span>
+            </button>
+
+            {advanced && (
+              <div id="alias-wizard-advanced" className="advanced-section">
+                <div className="field-grid">
+                  <div className="field">
+                    <span>{t("wizard.fixedArguments")}</span>
+                    <p className="hint">{fixedArgsPlaceholderHint(language)}</p>
+                    <div className="row-editor">
+                      {draft.fixed_args.length === 0 && <p className="hint">{t("wizard.noFixedArguments")}</p>}
+                      {draft.fixed_args.map((argument, index) => (
+                        <div className="row-editor-row" key={index}>
+                          <input
+                            name={`alias-fixed-arg-${index + 1}`}
+                            aria-label={t("wizard.fixedArgumentAria", { index: index + 1 })}
+                            value={argument}
+                            onChange={(event) => {
+                              const next = [...draft.fixed_args];
+                              next[index] = event.target.value;
+                              update({ fixed_args: next });
+                            }}
+                            placeholder={t("wizard.argumentPlaceholder")}
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={t("wizard.removeFixedArgumentAria", { index: index + 1 })}
+                            onClick={() => update({ fixed_args: draft.fixed_args.filter((_, position) => position !== index) })}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        </div>
+                      ))}
+                      <button type="button" className="btn-secondary" onClick={() => update({ fixed_args: [...draft.fixed_args, ""] })}>
+                        <Icon name="plus" size={14} />
+                        <span>{t("wizard.addArgument")}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <span>{t("wizard.environmentVariables")}</span>
+                    <div className="row-editor">
+                      {envRows.length === 0 && <p className="hint">{t("wizard.noEnvironmentVariables")}</p>}
+                      {envRows.map((row, index) => (
+                        <div className="row-editor-row" key={index}>
+                          <input
+                            name={`alias-env-key-${index + 1}`}
+                            aria-label={t("wizard.envKeyAria", { index: index + 1 })}
+                            value={row.key}
+                            onChange={(event) => {
+                              const next = [...envRows];
+                              next[index] = { ...next[index], key: event.target.value };
+                              updateEnvRows(next);
+                            }}
+                            placeholder={t("wizard.envKeyPlaceholder")}
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <input
+                            name={`alias-env-value-${index + 1}`}
+                            aria-label={t("wizard.envValueAria", { index: index + 1 })}
+                            value={row.value}
+                            onChange={(event) => {
+                              const next = [...envRows];
+                              next[index] = { ...next[index], value: event.target.value };
+                              updateEnvRows(next);
+                            }}
+                            placeholder={t("wizard.envValuePlaceholder")}
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={t("wizard.removeEnvAria", { index: index + 1 })}
+                            onClick={() => updateEnvRows(envRows.filter((_, position) => position !== index))}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        </div>
+                      ))}
+                      <button type="button" className="btn-secondary" onClick={() => updateEnvRows([...envRows, { key: "", value: "" }])}>
+                        <Icon name="plus" size={14} />
+                        <span>{t("wizard.addVariable")}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="field field-full">
+                    <span className="field-label">{t("wizard.commandPreview")}</span>
+                    <span className="hint" data-testid="argv-preview">
+                      {t("wizard.commandPreview")}: <code>{JSON.stringify(argvPreview)}</code>
+                    </span>
+                  </div>
                 </div>
               </div>
-              {restrictionPathInvalid && (
-                <p id="alias-restriction-input-error" className="field-error" role="alert">
-                  {t("wizard.restrictionPathAbsolute")}
-                </p>
-              )}
-              {fieldErrors.restriction && (
-                <p id="alias-restriction-error" className="field-error">{fieldErrors.restriction}</p>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <button
-        type="button"
-        className="btn-secondary advanced-toggle"
-        aria-expanded={advanced}
-        aria-controls="alias-wizard-advanced"
-        onClick={() => setAdvanced((value) => !value)}
-      >
-        {advanced ? t("wizard.hideAdvanced") : t("wizard.showAdvanced")}
-      </button>
-
-      {advanced && (
-        <div id="alias-wizard-advanced" className="advanced-section">
-          <div className="field-grid">
-            <div className="field field-full">
-              <label className="field-label" htmlFor="alias-working-directory">{t("wizard.workingDirectory")}</label>
-              <input
-                id="alias-working-directory"
-                name="alias-working-directory"
-                value={draft.working_directory ?? ""}
-                onChange={(event) => update({ working_directory: event.target.value.trim() ? event.target.value : null })}
-                placeholder={cwdPlaceholder(language, platform)}
-                aria-invalid={fieldErrors.working_directory ? true : undefined}
-                aria-describedby={[
-                  "alias-working-directory-hint",
-                  fieldErrors.working_directory ? "alias-working-directory-error" : null,
-                ].filter(Boolean).join(" ")}
-                autoComplete="off"
-                spellCheck={false}
-              />
-              {fieldErrors.working_directory && (
-                <span id="alias-working-directory-error" className="field-error">{fieldErrors.working_directory}</span>
-              )}
-              <span id="alias-working-directory-hint" className="hint">
-                {allowRelativePaths && workingDirectoryValue && !isAbsolutePath(workingDirectoryValue, platform) && !workingDirectoryValue.startsWith("~")
-                  ? t("wizard.workingDirectoryRelativeAllowed")
-                  : t("wizard.workingDirectoryHint")}
-              </span>
-            </div>
-          </div>
-
-          <div className="field">
-            <span>{t("wizard.fixedArguments")}</span>
-            <p className="hint">{fixedArgsPlaceholderHint(language)}</p>
-            <div className="row-editor">
-              {draft.fixed_args.length === 0 && <p className="hint">{t("wizard.noFixedArguments")}</p>}
-              {draft.fixed_args.map((argument, index) => (
-                <div className="row-editor-row" key={index}>
-                  <input
-                    name={`alias-fixed-arg-${index + 1}`}
-                    aria-label={t("wizard.fixedArgumentAria", { index: index + 1 })}
-                    value={argument}
-                    onChange={(event) => {
-                      const next = [...draft.fixed_args];
-                      next[index] = event.target.value;
-                      update({ fixed_args: next });
-                    }}
-                    placeholder={t("wizard.argumentPlaceholder")}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <button
-                    type="button"
-                    aria-label={t("wizard.removeFixedArgumentAria", { index: index + 1 })}
-                    onClick={() => update({ fixed_args: draft.fixed_args.filter((_, position) => position !== index) })}
-                  >
-                    {t("common.remove")}
-                  </button>
-                </div>
-              ))}
-              <button type="button" onClick={() => update({ fixed_args: [...draft.fixed_args, ""] })}>
-                {t("wizard.addArgument")}
-              </button>
-            </div>
-          </div>
-
-          <div className="field">
-            <span>{t("wizard.environmentVariables")}</span>
-            <div className="row-editor">
-              {envRows.length === 0 && <p className="hint">{t("wizard.noEnvironmentVariables")}</p>}
-              {envRows.map((row, index) => (
-                <div className="row-editor-row" key={index}>
-                  <input
-                    name={`alias-env-key-${index + 1}`}
-                    aria-label={t("wizard.envKeyAria", { index: index + 1 })}
-                    value={row.key}
-                    onChange={(event) => {
-                      const next = [...envRows];
-                      next[index] = { ...next[index], key: event.target.value };
-                      updateEnvRows(next);
-                    }}
-                    placeholder={t("wizard.envKeyPlaceholder")}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <input
-                    name={`alias-env-value-${index + 1}`}
-                    aria-label={t("wizard.envValueAria", { index: index + 1 })}
-                    value={row.value}
-                    onChange={(event) => {
-                      const next = [...envRows];
-                      next[index] = { ...next[index], value: event.target.value };
-                      updateEnvRows(next);
-                    }}
-                    placeholder={t("wizard.envValuePlaceholder")}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <button
-                    type="button"
-                    aria-label={t("wizard.removeEnvAria", { index: index + 1 })}
-                    onClick={() => updateEnvRows(envRows.filter((_, position) => position !== index))}
-                  >
-                    {t("common.remove")}
-                  </button>
-                </div>
-              ))}
-              <button type="button" onClick={() => updateEnvRows([...envRows, { key: "", value: "" }])}>
-                {t("wizard.addVariable")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div className="preview-block">
-        <div className="preview-header">
-          <h3>{t("wizard.preview")}</h3>
-          <button type="button" onClick={(event) => void runPreview(event.currentTarget)} disabled={previewing}>
-            {previewing ? t("wizard.rendering") : t("wizard.renderPreview")}
-          </button>
-        </div>
-        <p className="visually-hidden" role="status" data-testid="wizard-preview-status">{previewStatus}</p>
-        <p className="hint">{t("wizard.previewHint")}</p>
-        <p className="hint">{t("wizard.previewMaskedHint")}</p>
-        {previewError && <p className="form-error" role="alert">{t("wizard.previewFailed", { error: previewError.render(language, t) })}</p>}
-        {previews && previews.length === 0 && <p className="hint">{t("wizard.noPreview")}</p>}
-        {previews?.map((snippet, index) => (
-          <section className="preview-snippet" key={`${snippet.shell}-${index}`}>
-            <h4>{snippet.shell ? shellLabel(snippet.shell, language) : t("wizard.shellFallback")}</h4>
-            {snippet.error
-              ? <p className="form-error" role="alert">{snippet.error}</p>
-              : <pre className="code-block">{snippet.content}</pre>}
+            )}
           </section>
-        ))}
-      </div>
 
-      <div className="wizard-actions">
-        <button type="button" ref={cancelButtonRef} onClick={requestCancel} disabled={saving}>
-          {t("common.cancel")}
-        </button>
-        <button type="button" className="btn-primary" onClick={save} disabled={saving} aria-busy={saving}>
-          {saving ? t("common.saving") : t("common.save")}
-        </button>
-      </div>
+          <section className="form-section form-section-collapsible">
+            <h3 className="form-section-heading">
+              <button
+                type="button"
+                className="collapsible-toggle"
+                aria-expanded={previewOpen}
+                aria-controls="alias-wizard-preview"
+                onClick={() => setPreviewOpen((value) => !value)}
+              >
+                <Icon name={previewOpen ? "chevron-down" : "chevron-right"} size={14} />
+                <span>{t("wizard.sectionPreview")}</span>
+              </button>
+            </h3>
+            <div id="alias-wizard-preview" className="preview-block" hidden={!previewOpen}>
+              <p className="hint field-hint">
+                {t("wizard.previewOnlyNote")}
+                <InfoTip label={t("wizard.sectionPreview")} text={`${t("wizard.previewHint")} ${t("wizard.previewMaskedHint")}`} />
+              </p>
+              <div className="preview-header">
+                <h4>{t("wizard.preview")}</h4>
+                <button type="button" className="btn-secondary" onClick={(event) => void runPreview(event.currentTarget)} disabled={previewing}>
+                  {previewing ? t("wizard.rendering") : t("wizard.renderPreview")}
+                </button>
+              </div>
+              <p className="visually-hidden" role="status" data-testid="wizard-preview-status">{previewStatus}</p>
+              {previewError && <p className="form-error" role="alert">{t("wizard.previewFailed", { error: previewError.render(language, t) })}</p>}
+              {previews && previews.length === 0 && <p className="hint">{t("wizard.noPreview")}</p>}
+              {previews?.map((snippet, index) => (
+                <section className="preview-snippet" key={`${snippet.shell}-${index}`}>
+                  <h4>{snippet.shell ? shellLabel(snippet.shell, language) : t("wizard.shellFallback")}</h4>
+                  {snippet.error
+                    ? <p className="form-error" role="alert">{snippet.error}</p>
+                    : <pre className="code-block">{snippet.content}</pre>}
+                </section>
+              ))}
+            </div>
+          </section>
+        </div>
+
+        <ModalFooter>
+          <button type="button" className="btn-secondary" ref={cancelButtonRef} onClick={requestCancel} disabled={saving}>
+            {t("common.cancel")}
+          </button>
+          <button type="button" className="btn-primary" onClick={save} disabled={saving} aria-busy={saving}>
+            {saving ? t("common.saving") : (initial ? t("wizard.saveChanges") : t("wizard.saveAlias"))}
+          </button>
+        </ModalFooter>
       </form>
-    </section>
+    </Modal>
   );
 }
+
+export default AliasWizard;

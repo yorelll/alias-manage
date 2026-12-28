@@ -7,11 +7,17 @@ import { AliasWizard } from "./components/AliasWizard";
 import { DoctorPanel } from "./components/DoctorPanel";
 import { GeneratedFilePanel } from "./components/GeneratedFilePanel";
 import { ImportPanel } from "./components/ImportPanel";
+import { ExportDialog } from "./components/ExportDialog";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShellSetupWizard } from "./components/ShellSetupWizard";
 import { ShellStartupBanner } from "./components/ShellStartupBanner";
-import { UninstallPanel } from "./components/UninstallPanel";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { EmptyState } from "./components/EmptyState";
+import { PageHeader } from "./components/PageHeader";
+import { StatusDot } from "./components/Badge";
+import { ToastProvider, useToast } from "./components/Toast";
 import { Icon } from "./components/Icon";
+import type { IconName } from "./components/Icon";
 import type { AliasDto, AliasRowAction, AutoSync, AutoSyncOperation, LocalizedMessage, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
 import {
   type StartupStatus,
@@ -20,18 +26,19 @@ import {
   aliasCountLabel,
   aliasSaveErrorMessage,
   autoSyncNotice,
+  copyToClipboard,
   createAliasPayload,
   aliasFiltersActive,
   claimAliasBusy,
   clearAliasFilters,
   focusIsLost,
-  isImeComposing,
   localized,
   releaseAliasBusy,
   decideExternalLanguage,
   mergeEditedAlias,
   nextDataVersion,
   normalizeDeleteAliasResult,
+  normalizeDoctorFindings,
   normalizeSaveAliasResult,
   normalizeSettings,
   normalizeShellStartupState,
@@ -41,8 +48,8 @@ import {
   searchAliasesArgs,
   setAliasEnabledArgs,
   revealInMainScroll,
+  severityCounts,
   statusShellText,
-  stickySectionOffset,
   statusSummaryText,
   tauriInvoke,
   usesFilteredSearch,
@@ -59,95 +66,197 @@ export { tauriInvoke, setTauriInvoke } from "./lib";
 const SEARCH_LIMIT = 200;
 /** Coalesce focus/page-switch bursts before probing shell executables. */
 const SHELL_STATE_REFRESH_DEBOUNCE_MS = 150;
-/** In-page anchors for the long Settings page; order matches panel mount order. */
-const SETTINGS_SECTIONS = [
-  { id: "settings-title", labelKey: "settings.navGeneral" },
-  { id: "shell-settings-title", labelKey: "settings.navShell" },
-  { id: "uninstall-title", labelKey: "settings.navUninstall" },
-] as const;
 /** Stable empty identity so status-sharing effects do not refetch every render. */
 const EMPTY_SHELL_STATUSES: ShellStatus[] = [];
-/** Grace period before "Confirm delete" can fire, so a double-click cannot delete. */
-const DELETE_ARM_DELAY_MS = 450;
+const NAV_ICONS: Record<Page, IconName> = {
+  aliases: "list",
+  sync: "refresh",
+  doctor: "stethoscope",
+  settings: "settings",
+};
+const NAV_GROUPS: ReadonlyArray<{ id: string; labelKey: "nav.groupWorkspace" | "nav.groupSystem"; items: readonly Page[] }> = [
+  { id: "workspace", labelKey: "nav.groupWorkspace", items: ["aliases", "sync", "doctor"] },
+  { id: "system", labelKey: "nav.groupSystem", items: ["settings"] },
+];
 
-interface StatusDrawerProps {
-  status: StartupStatus | null;
-  error: boolean;
-}
+type WizardState = { mode: "create" } | { mode: "edit"; alias: AliasDto };
+type StatusFilter = "all" | "enabled" | "disabled";
 
-export function StatusDrawer({ status, error }: StatusDrawerProps) {
+/**
+ * Sidebar footer status: compact dot + label that opens a popover with the
+ * version, detected shells and the config folder (copy path / open folder).
+ */
+function SidebarStatus({ status, error }: { status: StartupStatus | null; error: boolean }) {
   const { language, t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const summaryText = statusSummaryText(status, error, language);
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState<LocalizedMessage | null>(null);
+  const [copyError, setCopyError] = useState<LocalizedMessage | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const copyPath = async () => {
+    if (!status) return;
+    setCopyError(null);
+    setCopied(null);
+    try {
+      await copyToClipboard(status.config_directory, language);
+      setCopied(localized((_lang, translateFn) => translateFn("status.configCopied")));
+    } catch (reason) {
+      setCopyError(localized((_lang, translateFn) => translateFn("status.copyFailed", { error: String(reason) })));
+    }
+  };
+
+  const openFolder = async () => {
+    setCopyError(null);
+    try {
+      await tauriInvoke("open_config_dir");
+    } catch (reason) {
+      setCopyError(localized((lang) => openConfigDirErrorMessage(reason, lang)));
+    }
+  };
+
+  const tone = status ? "success" : error ? "danger" : "neutral";
+  const label = status
+    ? t("status.footerReady")
+    : error
+      ? t("status.footerUnavailable")
+      : t("common.loading");
 
   return (
-    <div className="status-drawer" data-testid="status-drawer">
-      <div
-        className="status-drawer-header"
-        role="button"
-        aria-expanded={expanded}
-        aria-controls="status-drawer-body"
-        tabIndex={0}
-        onClick={() => setExpanded((value) => !value)}
-        onKeyDown={(event) => {
-          if (isImeComposing(event)) return;
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            setExpanded((value) => !value);
-          }
-        }}
+    <div className="sidebar-footer" ref={rootRef}>
+      <button
+        type="button"
+        className="sidebar-status-button"
+        data-testid="sidebar-status"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls="sidebar-status-popover"
+        title={statusSummaryText(status, error, language)}
+        onClick={() => setOpen((value) => !value)}
       >
-        <span className="status-drawer-summary" data-testid="status-summary">
-          {summaryText}
-        </span>
-        <span className="status-drawer-toggle" aria-hidden="true">
-          <Icon name={expanded ? "chevron-up" : "chevron-down"} size={14} />
-          <span>{expanded ? t("status.collapse") : t("status.expand")}</span>
-        </span>
-      </div>
-      {expanded && (
-        error ? (
-          <div id="status-drawer-body" className="status-drawer-body" data-testid="status-drawer-body">
+        <StatusDot tone={tone} />
+        <span className="sidebar-status-label">{label}</span>
+        <Icon name={open ? "chevron-down" : "chevron-up"} size={12} />
+      </button>
+      {status && <span className="sidebar-version">v{status.version}</span>}
+      {open && (
+        <div
+          id="sidebar-status-popover"
+          className="status-popover"
+          role="dialog"
+          aria-label={t("status.openDetails")}
+          data-testid="status-popover"
+        >
+          {error ? (
             <p className="status-unavailable" role="alert">{t("status.startupUnavailable")}</p>
-          </div>
-        ) : status ? (
-          <dl id="status-drawer-body" className="status-drawer-body" data-testid="status-drawer-body">
-            <dt className="status-label">{t("status.version")}</dt><dd className="status-value">{status.version}</dd>
-            <dt className="status-label">{t("status.shell")}</dt><dd className="status-value">{statusShellText(status, language)}</dd>
-            <dt className="status-label">{t("status.configDir")}</dt><dd className="status-value">{status.config_directory}</dd>
-          </dl>
-        ) : (
-          <div id="status-drawer-body" className="status-drawer-body" data-testid="status-drawer-body">
-            <p className="status-value">{t("common.loading")}</p>
-          </div>
-        )
+          ) : status ? (
+            <>
+              <dl className="status-popover-grid">
+                <dt className="status-label">{t("status.version")}</dt><dd className="status-value">{status.version}</dd>
+                <dt className="status-label">{t("status.shell")}</dt><dd className="status-value">{statusShellText(status, language)}</dd>
+                <dt className="status-label">{t("status.configDir")}</dt><dd className="status-value mono">{status.config_directory}</dd>
+              </dl>
+              <div className="status-popover-actions">
+                <button type="button" className="btn-secondary btn-sm" onClick={() => void copyPath()}>
+                  <Icon name="copy" size={14} />
+                  <span>{t("status.copyConfigPath")}</span>
+                </button>
+                <button type="button" className="btn-secondary btn-sm" onClick={() => void openFolder()}>
+                  <Icon name="folder" size={14} />
+                  <span>{t("status.openConfigFolder")}</span>
+                </button>
+              </div>
+              {copied && <p className="hint" role="status">{copied.render(language, t)}</p>}
+              {copyError && <p className="form-error" role="alert">{copyError.render(language, t)}</p>}
+            </>
+          ) : (
+            <p className="hint">{t("status.configNotReady")}</p>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
-/** Scroll a Settings section into view and move focus to its heading. */
-function revealSettingsSection(id: string) {
-  // While Settings is still loading (or failed to load), the Shell section is
-  // not mounted yet; land on the Settings heading instead of ignoring the link.
-  const heading = document.getElementById(id) ?? document.getElementById("settings-title");
-  if (!heading) return;
-  revealInMainScroll(heading, stickySectionOffset(heading));
-  heading.focus({ preventScroll: true });
+function Sidebar({
+  page,
+  onNavigate,
+  doctorAlerts,
+  status,
+  statusError,
+}: {
+  page: Page;
+  onNavigate: (page: Page) => void;
+  doctorAlerts: number;
+  status: StartupStatus | null;
+  statusError: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <nav className="sidebar" aria-label={t("nav.aria")}>
+      <div className="sidebar-brand">
+        <span className="sidebar-logo" aria-hidden="true"><Icon name="terminal" size={18} /></span>
+        <span className="sidebar-brand-text">{t("app.title")}</span>
+      </div>
+      <div className="sidebar-groups">
+        {NAV_GROUPS.map((group) => (
+          <div className="sidebar-group" key={group.id}>
+            <span className="sidebar-group-label">{t(group.labelKey)}</span>
+            <ul className="sidebar-nav">
+              {NAV_ITEMS.filter((item) => group.items.includes(item.id)).map(({ id, labelKey }) => (
+                <li key={id}>
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item${page === id ? " active" : ""}`}
+                    onClick={() => onNavigate(id)}
+                    aria-current={page === id ? "page" : undefined}
+                  >
+                    <Icon name={NAV_ICONS[id]} size={16} />
+                    <span className="sidebar-nav-label">{t(labelKey)}</span>
+                    {id === "doctor" && doctorAlerts > 0 && (
+                      <span className="nav-badge" aria-label={t("nav.doctorAlertAria", { count: doctorAlerts })}>
+                        {doctorAlerts}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+      <div className="sidebar-spacer" />
+      <SidebarStatus status={status} error={statusError} />
+    </nav>
+  );
 }
-
-type WizardState = { mode: "create" } | { mode: "edit"; alias: AliasDto };
 
 export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpenImport, onOpenShellSetup, onOpenDoctor, shellStatuses = [], allowRelativePaths = false }: { refreshToken?: number; externalRefreshToken?: number; onOpenImport?: () => void; onOpenShellSetup?: () => void; onOpenDoctor?: () => void; shellStatuses?: ShellStatus[]; allowRelativePaths?: boolean }) {
   const { language, t } = useI18n();
+  const toast = useToast();
   const [aliases, setAliases] = useState<AliasDto[]>([]);
   const [tagCounts, setTagCounts] = useState<Record<string, number>>({});
   const [query, setQuery] = useState("");
   const [fuzzy, setFuzzy] = useState(false);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [wizard, setWizard] = useState<WizardState | null>(null);
-  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
-  const [deleteArmed, setDeleteArmed] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<AliasDto | null>(null);
   const [deletedAliasId, setDeletedAliasId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadSucceeded, setLoadSucceeded] = useState(false);
@@ -161,16 +270,11 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
   const [loadingReason, setLoadingReason] = useState<"search" | "refresh" | null>(null);
   const lastFilters = useRef({ query, fuzzy, selectedTags });
   const [errorFocusToken, setErrorFocusToken] = useState(0);
-  const deleteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasLoaded = useRef(false);
   const busyAliasesRef = useRef<Record<string, AliasRowAction>>({});
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const errorRef = useRef<HTMLParagraphElement | null>(null);
   const focusAliasesTitle = useCallback(() => { titleRef.current?.focus(); }, []);
-
-  useEffect(() => () => {
-    if (deleteTimer.current) clearTimeout(deleteTimer.current);
-  }, []);
 
   // Row-action failures scroll the shared alert into view and take focus so
   // the message is not left above the fold on a long alias list.
@@ -276,16 +380,20 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
     setErrorFocusToken((value) => value + 1);
   };
 
-  const cancelDelete = () => {
-    if (deleteTimer.current) {
-      clearTimeout(deleteTimer.current);
-      deleteTimer.current = null;
-    }
-    setPendingDeleteId(null);
-    setDeleteArmed(false);
-  };
+  const cancelDelete = () => setPendingDelete(null);
 
   const showAutoSync = (autoSync: AutoSync, operation: AutoSyncOperation = "save") => {
+    const notice = autoSyncNotice(autoSync, language, operation);
+    if (notice.tone === "ok") {
+      // Successful auto-sync feedback is a toast; the inline notice area is
+      // reserved for warnings that need attention.
+      toast.push({
+        tone: "success",
+        message: localized((lang) => autoSyncNotice(autoSync, lang, operation).text),
+      });
+      setSyncAutoSync(null);
+      return;
+    }
     setSyncAutoSync(autoSync);
     setSyncOperation(operation);
   };
@@ -310,18 +418,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
 
   const requestDelete = (alias: AliasDto) => {
     if (busyAliasesRef.current[alias.id]) return;
-    if (pendingDeleteId !== alias.id) {
-      if (deleteTimer.current) clearTimeout(deleteTimer.current);
-      setPendingDeleteId(alias.id);
-      setDeleteArmed(false);
-      deleteTimer.current = setTimeout(() => {
-        setDeleteArmed(true);
-        deleteTimer.current = null;
-      }, DELETE_ARM_DELAY_MS);
-      return;
-    }
-    if (!deleteArmed) return;
-    void executeDelete(alias);
+    setPendingDelete(alias);
   };
 
   const saveAlias = async (draft: AliasDto): Promise<SaveAliasOutcome> => {
@@ -336,6 +433,19 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
         // shared setup flow. Nothing was written to the database.
         setError(null);
         return { error: null, preflight: result.preflight };
+      }
+      if (autoSyncNotice(result.autoSync, language, "save").tone === "none") {
+        // Auto-sync was not attempted (for example no shell needs a file yet):
+        // still confirm the save with a toast that includes the alias name.
+        const editing = wizard?.mode === "edit";
+        const savedName = draft.name;
+        toast.push({
+          tone: "success",
+          message: localized((_lang, translateFn) => translateFn(
+            editing ? "wizard.editSaveToast" : "wizard.savingToast",
+            { name: savedName },
+          )),
+        });
       }
       showAutoSync(result.autoSync, "save");
       cancelDelete();
@@ -385,30 +495,49 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
     }
   };
 
-  const filtered = usesFilteredSearch(query, selectedTags);
+  const clearFilters = () => {
+    const cleared = clearAliasFilters();
+    setQuery(cleared.query);
+    setFuzzy(cleared.fuzzy);
+    setSelectedTags(cleared.tags);
+    setStatusFilter("all");
+  };
+
+  const filtersOn = aliasFiltersActive(query, fuzzy, selectedTags) || statusFilter !== "all";
+  const filtered = usesFilteredSearch(query, selectedTags) || statusFilter !== "all";
+  const displayAliases = statusFilter === "all"
+    ? aliases
+    : aliases.filter((alias) => (statusFilter === "enabled" ? alias.enabled : !alias.enabled));
   const loadFailed = Boolean(error) && !loadSucceeded && !loading;
   const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language, syncOperation) : null;
 
   return (
     <div data-testid="aliases-page" tabIndex={-1}>
-      <div className="page-header">
-        <h1 className="page-title" ref={titleRef} tabIndex={-1}>{t("aliases.title")}</h1>
-        <div className="page-actions">
-          {onOpenImport && (
-            <>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={onOpenImport}
-                title={t("aliases.importHint")}
-                aria-describedby="aliases-import-hint"
-              >{t("aliases.import")}</button>
-              <span id="aliases-import-hint" className="visually-hidden">{t("aliases.importHint")}</span>
-            </>
-          )}
-          <button type="button" className="btn-add-alias" onClick={() => { cancelDelete(); setError(null); setSyncAutoSync(null); setWizard({ mode: "create" }); }}><Icon name="plus" size={16} />{t("aliases.add")}</button>
-        </div>
-      </div>
+      <PageHeader
+        title={t("aliases.title")}
+        subtitle={t("aliases.subtitle")}
+        titleRef={titleRef}
+        actions={(
+          <>
+            {onOpenImport && (
+              <>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={onOpenImport}
+                  title={t("aliases.importHint")}
+                  aria-describedby="aliases-import-hint"
+                >
+                  <Icon name="upload" size={14} />
+                  <span>{t("aliases.importAliases")}</span>
+                </button>
+                <span id="aliases-import-hint" className="visually-hidden">{t("aliases.importHint")}</span>
+              </>
+            )}
+            <button type="button" className="btn-primary btn-add-alias" onClick={() => { cancelDelete(); setError(null); setSyncAutoSync(null); setWizard({ mode: "create" }); }}><Icon name="plus" size={16} />{t("aliases.add")}</button>
+          </>
+        )}
+      />
       {error && (
         <p
           ref={errorRef}
@@ -440,27 +569,44 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
         </div>
       )}
       <div className="alias-toolbar">
-        <SearchBar
-          query={query}
-          fuzzy={fuzzy}
-          limit={SEARCH_LIMIT}
-          disabled={loadFailed}
-          onChange={(value) => { setQuery(value.query); setFuzzy(value.fuzzy); }}
-        />
-        <TagFacet counts={tagCounts} selected={selectedTags} disabled={loadFailed} onChange={setSelectedTags} />
-        <button
-          type="button"
-          className="btn-secondary"
-          disabled={loadFailed || !aliasFiltersActive(query, fuzzy, selectedTags)}
-          onClick={() => {
-            const cleared = clearAliasFilters();
-            setQuery(cleared.query);
-            setFuzzy(cleared.fuzzy);
-            setSelectedTags(cleared.tags);
-          }}
-        >
-          {t("aliases.clearFilters")}
-        </button>
+        <div className="alias-toolbar-filters">
+          <SearchBar
+            query={query}
+            fuzzy={fuzzy}
+            limit={SEARCH_LIMIT}
+            disabled={loadFailed}
+            onChange={(value) => { setQuery(value.query); setFuzzy(value.fuzzy); }}
+          />
+          <TagFacet counts={tagCounts} selected={selectedTags} disabled={loadFailed} onChange={setSelectedTags} />
+          <label className="filter-select-wrap">
+            <Icon name="sliders" size={14} />
+            <select
+              className="filter-select"
+              name="alias-status-filter"
+              aria-label={t("aliases.statusFilter")}
+              value={statusFilter}
+              disabled={loadFailed}
+              onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}
+            >
+              <option value="all">{`${t("aliases.statusFilter")}: ${t("aliases.statusAll")}`}</option>
+              <option value="enabled">{`${t("aliases.statusFilter")}: ${t("aliases.statusEnabled")}`}</option>
+              <option value="disabled">{`${t("aliases.statusFilter")}: ${t("aliases.statusDisabled")}`}</option>
+            </select>
+          </label>
+          {filtersOn && (
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              disabled={loadFailed}
+              onClick={clearFilters}
+            >
+              {t("aliases.clearFilters")}
+            </button>
+          )}
+        </div>
+        {!loading && loadSucceeded && aliases.length > 0 && (
+          <p className="alias-count" data-testid="alias-count" role="status">{aliasCountLabel(displayAliases.length, language)}</p>
+        )}
       </div>
       <p className="visually-hidden" role="status" data-testid="alias-search-status">
         {searching ? t(loadingReason === "search" ? "aliases.searching" : "aliases.refreshing") : ""}
@@ -477,10 +623,11 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
             >{t("aliases.retryLoad")}</button>
             <button
               type="button"
+              className="btn-secondary"
               onClick={() => void openConfigDir()}
             >{t("aliases.openConfigDir")}</button>
             {onOpenDoctor && (
-              <button type="button" onClick={onOpenDoctor}>{t("aliases.goToDoctor")}</button>
+              <button type="button" className="btn-secondary" onClick={onOpenDoctor}>{t("aliases.goToDoctor")}</button>
             )}
           </div>
           {configDirError && (
@@ -489,9 +636,6 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
             </p>
           )}
         </div>
-      )}
-      {!loading && loadSucceeded && aliases.length > 0 && (
-        <p className="alias-count" data-testid="alias-count">{aliasCountLabel(aliases.length, language)}</p>
       )}
       {wizard && (
         <AliasWizard
@@ -505,13 +649,57 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           allowRelativePaths={allowRelativePaths}
         />
       )}
+      {pendingDelete && (
+        <ConfirmDialog
+          title={t("table.deleteTitle", { name: pendingDelete.name })}
+          description={t("table.deleteBody")}
+          confirmLabel={t("table.deleteConfirm")}
+          busyLabel={t("table.deleting")}
+          cancelLabel={t("common.cancel")}
+          busy={busyAliases[pendingDelete.id] === "delete"}
+          onConfirm={() => void executeDelete(pendingDelete)}
+          onCancel={cancelDelete}
+          testId="delete-alias-dialog"
+        />
+      )}
       {loading ? (
-        <p className="alias-loading" role="status">{t("aliases.loading")}</p>
-      ) : aliases.length === 0 ? (
+        <div className="alias-skeleton" role="status" aria-label={t("aliases.skeletonAria")}>
+          <p className="visually-hidden">{t("aliases.loading")}</p>
+          {[0, 1, 2, 3, 4].map((row) => (
+            <div className="skeleton-row" key={row} aria-hidden="true">
+              <span className="skeleton-bar skeleton-wide" />
+              <span className="skeleton-bar" />
+              <span className="skeleton-bar skeleton-short" />
+            </div>
+          ))}
+        </div>
+      ) : displayAliases.length === 0 ? (
         error || !loadSucceeded ? null : filtered ? (
-          <ul className="alias-list" aria-busy={searching || undefined}><li className="alias-list-empty"><span>{t("aliases.noMatches")}</span></li></ul>
+          <EmptyState
+            icon="search"
+            title={t("aliases.noMatches")}
+            action={<button type="button" className="btn-secondary" onClick={clearFilters}>{t("aliases.clearFilters")}</button>}
+          />
         ) : (
-          <ul className="alias-list" aria-busy={searching || undefined}><li className="alias-list-empty"><Icon name="terminal" size={24} /><span>{t("aliases.empty")}</span></li></ul>
+          <EmptyState
+            icon="terminal"
+            title={t("aliases.emptyTitle")}
+            description={t("aliases.emptyDescription")}
+            action={(
+              <div className="empty-state-actions">
+                <button type="button" className="btn-primary btn-add-alias" onClick={() => { cancelDelete(); setError(null); setSyncAutoSync(null); setWizard({ mode: "create" }); }}>
+                  <Icon name="plus" size={16} />
+                  <span>{t("aliases.add")}</span>
+                </button>
+                {onOpenImport && (
+                  <button type="button" className="btn-secondary" onClick={onOpenImport}>
+                    <Icon name="upload" size={14} />
+                    <span>{t("aliases.importAliases")}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          />
         )
       ) : (
         <>
@@ -521,15 +709,12 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
             </p>
           )}
           <AliasTable
-            aliases={aliases}
+            aliases={displayAliases}
             busyAliases={busyAliases}
             searching={searching}
             onEdit={(alias) => { cancelDelete(); setError(null); setSyncAutoSync(null); setWizard({ mode: "edit", alias }); }}
             onToggle={toggleEnabled}
             onDelete={requestDelete}
-            onCancelDelete={cancelDelete}
-            pendingDeleteId={pendingDeleteId}
-            confirmDeleteDisabled={!deleteArmed}
             deletedAliasId={deletedAliasId}
             onDeleteFocusFallback={focusAliasesTitle}
           />
@@ -570,13 +755,14 @@ export function App() {
   const [startupRetryFocusToken, setStartupRetryFocusToken] = useState(0);
   const syncPageRef = useRef<HTMLDivElement | null>(null);
   const pageAreaRef = useRef<HTMLElement | null>(null);
-  const sectionNavRef = useRef<HTMLElement | null>(null);
-  const focusSyncAfterNavigation = useRef(false);
   const focusPageHeading = useRef(false);
   const focusAfterWizardClose = useRef(false);
   const shellStateRequestRef = useRef(0);
   const shellRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initialFirstRunPendingRef = useRef(true);
+  const [doctorAlerts, setDoctorAlerts] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
 
   const loadShellState = useCallback(async () => {
     // Only the newest startup probe may update state, error or loading; an
@@ -605,6 +791,22 @@ export function App() {
   const refreshSharedData = useCallback(() => {
     setDataVersion((value) => nextDataVersion(value));
   }, []);
+
+  // The sidebar Doctor badge is advisory: errors + warnings from the shared
+  // doctor_status probe, refreshed with shared data and page switches.
+  const refreshDoctorAlerts = useCallback(async () => {
+    try {
+      const findings = normalizeDoctorFindings(await tauriInvoke("doctor_status"));
+      const counts = severityCounts(findings);
+      setDoctorAlerts((counts.error ?? 0) + (counts.warning ?? 0));
+    } catch {
+      // Doctor shows load errors; the sidebar count simply stays stale.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDoctorAlerts();
+  }, [refreshDoctorAlerts, dataVersion, page]);
 
   // Focus, visibility and page switches can fire back-to-back; one debounced
   // shell_startup_state probe serves them all instead of spawning the same
@@ -663,9 +865,12 @@ export function App() {
     setPage("settings");
   };
 
-  const openImportPage = () => {
-    focusSyncAfterNavigation.current = true;
-    setPage("sync");
+  const openImportDialog = () => setImportOpen(true);
+
+  const navigate = (id: Page) => {
+    focusPageHeading.current = id !== page;
+    if (id !== page) { refreshSharedData(); scheduleShellStateRefresh(); }
+    setPage(id);
   };
 
   const i18n = useMemo<I18nContextValue>(() => ({
@@ -804,43 +1009,7 @@ export function App() {
     }
   }, [startupRetryFocusToken, page]);
 
-  // Measure the sticky Settings section nav (it wraps at 320px/400% zoom);
-  // CSS scroll-margin and revealInMainScroll share the same clearance.
   useEffect(() => {
-    const nav = sectionNavRef.current;
-    if (!nav) return;
-    const measure = () => {
-      const rect = nav.getBoundingClientRect();
-      if (rect.height <= 0) return;
-      const scroller = nav.closest<HTMLElement>(".main-scroll");
-      if (!scroller) return;
-      const top = parseFloat(getComputedStyle(nav).top) || 0;
-      scroller.style.setProperty("--section-nav-offset", `${Math.round(rect.height + top + 14)}px`);
-    };
-    measure();
-    let observer: ResizeObserver | undefined;
-    if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(measure);
-      observer.observe(nav);
-    }
-    window.addEventListener("resize", measure);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [page, language]);
-
-  useEffect(() => {
-    if (page === "sync" && focusSyncAfterNavigation.current) {
-      focusSyncAfterNavigation.current = false;
-      focusPageHeading.current = false;
-      const fileButton = document.getElementById("import-file-choose") as HTMLButtonElement | null;
-      const fileInput = document.getElementById("import-file-input") as HTMLInputElement | null;
-      if (fileButton && !fileButton.disabled) fileButton.focus();
-      else if (fileInput && !fileInput.disabled) fileInput.focus();
-      else syncPageRef.current?.focus();
-      return;
-    }
     if (!focusPageHeading.current) return;
     focusPageHeading.current = false;
     // Sidebar navigation moves focus to the new page's heading.
@@ -877,136 +1046,128 @@ export function App() {
     ));
   };
 
-  const refreshShellState = () => { void loadShellState(); };
+  const refreshShellState = () => {
+    void loadShellState();
+    void refreshDoctorAlerts();
+  };
   const hasStartupNotices = Boolean(pendingExternalLanguage || showShellWizard || shellState || shellStateError);
 
   return (
     <I18nContext.Provider value={i18n}>
-      <div className="app-layout">
-        <a
-          className="skip-link"
-          href="#main-content"
-          onClick={(event) => {
-            event.preventDefault();
-            const main = pageAreaRef.current;
-            if (!main) return;
-            main.focus({ preventScroll: true });
-            revealInMainScroll(main);
-          }}
-        >
-          {i18n.t("nav.skipToMain")}
-        </a>
-        <nav className="sidebar" aria-label={i18n.t("nav.aria")}>
-          <span className="sidebar-title">{i18n.t("app.title")}</span>
-          <ul className="sidebar-nav">
-            {NAV_ITEMS.map(({ id, labelKey }) => <li key={id}><button className={`sidebar-nav-item${page === id ? " active" : ""}`} onClick={() => { focusPageHeading.current = id !== page; if (id !== page) { refreshSharedData(); scheduleShellStateRefresh(); } setPage(id); }} aria-current={page === id ? "page" : undefined}>{i18n.t(labelKey)}</button></li>)}
-          </ul>
-        </nav>
-        <div className="main-content">
-          <div className="main-scroll">
-          <main
-            id="main-content"
-            className={hasStartupNotices ? "page-area has-startup-notices" : "page-area"}
-            ref={pageAreaRef}
-            tabIndex={-1}
+      <ToastProvider>
+        <div className="app-layout">
+          <a
+            className="skip-link"
+            href="#main-content"
+            onClick={(event) => {
+              event.preventDefault();
+              const main = pageAreaRef.current;
+              if (!main) return;
+              main.focus({ preventScroll: true });
+              revealInMainScroll(main);
+            }}
           >
-          {pendingExternalLanguage && (
-            <div className="shell-startup-banners" data-testid="language-deferred-notice">
-              <div className="shell-banner shell-banner-warning" role="status">
-                <p>{i18n.t("settings.externalLanguagePending")}</p>
-              </div>
-            </div>
-          )}
-          {showShellWizard && (
-            <div className="shell-startup-banners" data-testid="shell-setup-banner">
-              <ShellSetupWizard
-                statuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
-                loading={shellStateLoading}
-                error={shellStateError}
-                firstRun
-                onRescan={() => void loadShellState()}
-                onClose={closeShellWizard}
-                onApplied={() => void loadShellState()}
-              />
-            </div>
-          )}
-          {!showShellWizard && shellState && (
-            <ShellStartupBanner
-              state={shellState}
-              ignored={ignoredShellWarnings}
-              onIgnore={ignoreShellWarning}
-              onChanged={refreshShellState}
-              onOpenSetup={openShellSetup}
-            />
-          )}
-          {!showShellWizard && shellStateError && (
-            <div className="shell-startup-banners" data-testid="shell-startup-error">
-              <div className="shell-banner shell-banner-warning" role="alert">
-                <div>
-                  <strong>{i18n.t("shellSetup.startupErrorTitle")}</strong>
-                  <p className="hint">{i18n.t("shellSetup.wizardFailed", { error: shellStateError })}</p>
+            {i18n.t("nav.skipToMain")}
+          </a>
+          <Sidebar
+            page={page}
+            onNavigate={navigate}
+            doctorAlerts={doctorAlerts}
+            status={status}
+            statusError={statusError}
+          />
+          <div className="main-content">
+            <div className="main-scroll">
+            <main
+              id="main-content"
+              className={hasStartupNotices ? "page-area has-startup-notices" : "page-area"}
+              ref={pageAreaRef}
+              tabIndex={-1}
+            >
+            {pendingExternalLanguage && (
+              <div className="shell-startup-banners" data-testid="language-deferred-notice">
+                <div className="shell-banner shell-banner-info" role="status">
+                  <div className="shell-banner-body">
+                    <p>{i18n.t("settings.externalLanguagePending")}</p>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  ref={startupRetryButtonRef}
-                  className="btn-secondary"
-                  aria-label={i18n.t("shellSetup.retryAria")}
-                  aria-busy={shellRetrying || undefined}
-                  onClick={() => void retryShellState()}
-                >
-                  {i18n.t("shellSetup.retry")}
-                </button>
-                {shellRetrying && <p role="status" className="hint">{i18n.t("common.loading")}</p>}
               </div>
-            </div>
-          )}
-            {/* Pages stay mounted so drafts survive navigation; inactive pages
-                are hidden from layout, the accessibility tree, and tab order. */}
-            <div hidden={page !== "aliases"} data-page="aliases"><AliasesPage refreshToken={dataVersion} externalRefreshToken={dataVersion} onOpenImport={openImportPage} onOpenShellSetup={openShellSetup} onOpenDoctor={() => setPage("doctor")} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} allowRelativePaths={externalSettings?.allow_relative_paths ?? false} /></div>
-            <div hidden={page !== "sync"} data-page="sync" ref={syncPageRef} tabIndex={-1}>
-              <div className="page-header">
-                <h1 className="page-title" tabIndex={-1}>{i18n.t("sync.title")}</h1>
+            )}
+            {showShellWizard && (
+              <div data-testid="shell-setup-banner">
+                <ShellSetupWizard
+                  statuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
+                  loading={shellStateLoading}
+                  error={shellStateError}
+                  firstRun
+                  onRescan={() => void loadShellState()}
+                  onClose={closeShellWizard}
+                  onApplied={() => void loadShellState()}
+                />
               </div>
-              {/* Sync is the page's primary action; Import is secondary below it. */}
-              <GeneratedFilePanel /><ImportPanel onImported={invalidateAliasData} />
-            </div>
-            <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel active={page === "doctor"} refreshToken={dataVersion} onSharedDataChanged={refreshShellState} /></div>
-            <div hidden={page !== "settings"} data-page="settings">
-              <div className="page-header">
-                <h1 id="settings-title" className="page-title" tabIndex={-1}>{i18n.t("settings.title")}</h1>
-              </div>
-              <nav className="page-section-nav" aria-label={i18n.t("settings.navAria")} ref={sectionNavRef}>
-                {SETTINGS_SECTIONS.map((section) => (
-                  <a
-                    key={section.id}
-                    href={`#${section.id}`}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      revealSettingsSection(section.id);
-                    }}
-                  >
-                    {i18n.t(section.labelKey)}
-                  </a>
-                ))}
-              </nav>
-              <SettingsPanel
-                focusShellsToken={shellPanelToken}
-                onShellsChanged={refreshShellState}
-                shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
-                active={page === "settings"}
-                externalRefreshToken={externalRefreshToken}
-                externalSettings={externalSettings}
-                onDirtyChange={handleSettingsDirtyChange}
-                onBaselineLanguageChange={handleBaselineLanguageChange}
-                onSettingsSaved={handleSettingsSaved}
+            )}
+            {!showShellWizard && shellState && (
+              <ShellStartupBanner
+                state={shellState}
+                ignored={ignoredShellWarnings}
+                onIgnore={ignoreShellWarning}
+                onChanged={refreshShellState}
+                onOpenSetup={openShellSetup}
               />
-              <UninstallPanel onUninstalled={invalidateAliasData} />
+            )}
+            {!showShellWizard && shellStateError && (
+              <div className="shell-startup-banners" data-testid="shell-startup-error">
+                <div className="shell-banner shell-banner-warning" role="alert">
+                  <div className="shell-banner-body">
+                    <strong className="shell-banner-title"><Icon name="alert-triangle" size={16} /><span>{i18n.t("shellSetup.startupErrorTitle")}</span></strong>
+                    <p className="hint">{i18n.t("shellSetup.wizardFailed", { error: shellStateError })}</p>
+                  </div>
+                  <button
+                    type="button"
+                    ref={startupRetryButtonRef}
+                    className="btn-secondary btn-sm"
+                    aria-label={i18n.t("shellSetup.retryAria")}
+                    aria-busy={shellRetrying || undefined}
+                    onClick={() => void retryShellState()}
+                  >
+                    {i18n.t("shellSetup.retry")}
+                  </button>
+                  {shellRetrying && <p role="status" className="hint">{i18n.t("common.loading")}</p>}
+                </div>
+              </div>
+            )}
+              {/* Pages stay mounted so drafts survive navigation; inactive pages
+                  are hidden from layout, the accessibility tree, and tab order. */}
+              <div hidden={page !== "aliases"} data-page="aliases"><AliasesPage refreshToken={dataVersion} externalRefreshToken={dataVersion} onOpenImport={openImportDialog} onOpenShellSetup={openShellSetup} onOpenDoctor={() => setPage("doctor")} shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES} allowRelativePaths={externalSettings?.allow_relative_paths ?? false} /></div>
+              <div hidden={page !== "sync"} data-page="sync" ref={syncPageRef} tabIndex={-1}>
+                <PageHeader title={i18n.t("sync.title")} subtitle={i18n.t("sync.subtitle")} />
+                <GeneratedFilePanel />
+              </div>
+              <div hidden={page !== "doctor"} data-page="doctor"><DoctorPanel active={page === "doctor"} refreshToken={dataVersion} onSharedDataChanged={refreshShellState} /></div>
+              <div hidden={page !== "settings"} data-page="settings">
+                <PageHeader title={i18n.t("settings.title")} titleId="settings-title" />
+                <SettingsPanel
+                  focusShellsToken={shellPanelToken}
+                  onShellsChanged={refreshShellState}
+                  shellStatuses={shellState?.shells ?? EMPTY_SHELL_STATUSES}
+                  active={page === "settings"}
+                  externalRefreshToken={externalRefreshToken}
+                  externalSettings={externalSettings}
+                  onDirtyChange={handleSettingsDirtyChange}
+                  onBaselineLanguageChange={handleBaselineLanguageChange}
+                  onSettingsSaved={handleSettingsSaved}
+                  onOpenImport={openImportDialog}
+                  onOpenExport={() => setExportOpen(true)}
+                  onUninstalled={invalidateAliasData}
+                />
+              </div>
+            </main>
             </div>
-          </main>
           </div>
-          <StatusDrawer status={status} error={statusError} />
         </div>
-      </div>
+        {importOpen && <ImportPanel onClose={() => setImportOpen(false)} onImported={invalidateAliasData} />}
+        {exportOpen && <ExportDialog onClose={() => setExportOpen(false)} />}
+      </ToastProvider>
     </I18nContext.Provider>
   );
 }

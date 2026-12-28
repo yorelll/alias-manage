@@ -30,6 +30,10 @@ import {
 import { useI18n, useLatestI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
+import { Badge } from "./Badge";
+import { Icon } from "./Icon";
+import { Modal, ModalFooter } from "./Modal";
+import { Switch } from "./Switch";
 
 interface ShellSetupWizardProps {
   statuses: ShellStatus[];
@@ -40,6 +44,8 @@ interface ShellSetupWizardProps {
   onClose: () => void;
   onApplied: () => void;
 }
+
+type WizardStep = "choose" | "preview" | "result";
 
 export function ShellSetupWizard({
   statuses,
@@ -59,12 +65,13 @@ export function ShellSetupWizard({
   const [actionError, setActionError] = useState<LocalizedMessage | null>(null);
   const [busy, setBusy] = useState<"preview" | "apply" | "skip" | null>(null);
   const [applied, setApplied] = useState(false);
+  const [step, setStep] = useState<WizardStep>("choose");
   const [previewAnnouncement, setPreviewAnnouncement] = useState<StatusAnnouncement | null>(null);
   const [resultAnnouncement, setResultAnnouncement] = useState<StatusAnnouncement | null>(null);
   const initialized = useRef(false);
   const previewSlot = useRef<0 | 1>(0);
   const resultSlot = useRef<0 | 1>(0);
-  const titleRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
   const busyFocusRef = useRef<BusyFocusRequest | null>(null);
   const rescanFocusRef = useRef<BusyFocusRequest | null>(null);
 
@@ -110,6 +117,7 @@ export function ShellSetupWizard({
     setActionError(null);
     setPreviewAnnouncement(null);
     setResultAnnouncement(null);
+    setStep("choose");
   };
 
   const toggle = (shell: string) => {
@@ -151,6 +159,7 @@ export function ShellSetupWizard({
         next.push(plan);
       }
       setPlans(next);
+      setStep("preview");
       const announcement = nextStatusAnnouncement(
         previewSlot.current,
         latest.t("shellSetup.wizardPreviewReady", { shells: shellCountLabel(next.length, latest.language()) }),
@@ -191,6 +200,7 @@ export function ShellSetupWizard({
       setOutcomes(results);
       setApplied(results.length > 0);
       if (results.length > 0) {
+        setStep("result");
         const announcement = nextStatusAnnouncement(
           resultSlot.current,
           latest.t("shellSetup.wizardResultReady", { shells: shellCountLabel(results.length, latest.language()) }),
@@ -216,202 +226,271 @@ export function ShellSetupWizard({
     }
   };
 
+  const stepIndex = step === "choose" ? 0 : step === "preview" ? 1 : 2;
+  const stepLabels = [t("shellSetup.stepChoose"), t("shellSetup.stepPreview"), t("shellSetup.stepResult")];
+
   return (
-    <section
-      className="panel shell-setup-wizard"
-      aria-labelledby="shell-setup-title"
-      data-testid="shell-setup-wizard"
+    <Modal
+      labelledBy="shell-setup-title"
+      describedBy="shell-setup-desc"
+      size="md"
+      busy={busy !== null}
+      initialFocusRef={firstRun ? titleRef : undefined}
+      onRequestClose={() => { if (!applied && busy === null) onClose(); }}
+      testId="shell-setup-wizard"
+      className="shell-setup-wizard"
     >
-      <div className="panel-header">
-        <div id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>
-          {firstRun ? t("shellSetup.firstRunTitle") : t("shellSetup.title")}
+      <header className="modal-header">
+        <div className="modal-heading">
+          <h2 id="shell-setup-title" className="modal-title" ref={titleRef} tabIndex={-1}>
+            {firstRun ? t("shellSetup.firstRunTitle") : t("shellSetup.title")}
+          </h2>
+          <p id="shell-setup-desc" className="modal-description">
+            {firstRun ? t("shellSetup.firstRunIntro") : t("shellSetup.settingsHint")}
+          </p>
         </div>
         <button
           type="button"
-          onClick={(event) => {
-            rescanFocusRef.current = {
-              target: resolveBusyTrigger(event.currentTarget),
-              fallback: () => titleRef.current,
-            };
-            onRescan();
-          }}
-          disabled={loading || busy !== null}
-          aria-label={loading ? t("shellSetup.scanning") : t("shellSetup.rescanWizardAria")}
+          className="icon-button modal-close"
+          aria-label={t("common.close")}
+          onClick={onClose}
+          disabled={busy !== null}
         >
-          {loading ? t("shellSetup.scanning") : t("shellSetup.rescan")}
+          <Icon name="x" size={16} />
         </button>
-      </div>
-      <p className="hint">{firstRun ? t("shellSetup.firstRunIntro") : t("shellSetup.settingsHint")}</p>
-      <p className="hint">{t("shellSetup.selectHint")}</p>
+      </header>
 
-      <p className="visually-hidden" role="status" data-testid="shell-setup-preview-status">
-        {plans.length > 0 && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
-      </p>
-      <p className="visually-hidden" role="status" data-testid="shell-setup-preview-status-alt">
-        {plans.length > 0 && previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}
-      </p>
-      <p className="visually-hidden" role="status" data-testid="shell-setup-result-status">
-        {outcomes.length > 0 && resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}
-      </p>
-      <p className="visually-hidden" role="status" data-testid="shell-setup-result-status-alt">
-        {outcomes.length > 0 && resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}
-      </p>
-
-      {error && <p className="form-error" role="alert">{t("shellSetup.wizardFailed", { error })}</p>}
-      {actionError && <p className="form-error" role="alert">{actionError.render(language, t)}</p>}
-      {loading && statuses.length === 0 && <p role="status">{t("shellSetup.scanning")}</p>}
-
-      <ul className="shell-list">
-        {statuses.map((status) => {
-          const state = shellOptionState(status);
-          const checked = selected.includes(status.shell);
-          const override = overrides[status.shell] ?? {};
-          const editable = checked && (status.action === "needs_path" || !status.detected || status.wsl);
-          return (
-            <li className="shell-row" key={status.shell} data-shell={status.shell}>
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={busy !== null}
-                  onChange={() => toggle(status.shell)}
-                  aria-label={`${shellLabel(status.shell, language)} — ${shellOptionStateLabel(state, language)}`}
-                />
-                <strong>{shellLabel(status.shell, language)}</strong>
-                <span className={`badge badge-${state}`}>{shellOptionStateLabel(state, language)}</span>
-              </label>
-
-              <p className="hint">
-                {status.detected
-                  ? `${status.executable ?? ""} · ${shellSourceLabel(status.source, language)}${
-                      status.version ? ` · ${t("shellSetup.version")} ${status.version}` : ""
-                    }`
-                  : t("shellSetup.notDetected")}
-              </p>
-              <p className="hint">
-                {shellLoaderLabel(status.loader_status, language)}
-                {status.loader_target ? ` — ${status.loader_target}` : ""}
-              </p>
-
-              {status.wsl && <p className="hint warning">{t("shellSetup.wslHint")}</p>}
-
-              {editable && (
-                <div className="field-grid shell-path-editor">
-                  <label className="field">
-                    <span>{t("shellSetup.executable")}</span>
-                    <input
-                      name={`shell-setup-${status.shell}-executable`}
-                      value={override.executable ?? ""}
-                      placeholder={status.executable ?? ""}
-                      onChange={(event) => setOverride(status.shell, { executable: event.target.value })}
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>{t("shellSetup.profile")}</span>
-                    <input
-                      name={`shell-setup-${status.shell}-profile`}
-                      value={override.profile ?? ""}
-                      placeholder={status.loader_target ?? ""}
-                      onChange={(event) => setOverride(status.shell, { profile: event.target.value })}
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </label>
-                  <p className="hint field-full">
-                    {t("shellSetup.useDefault")} {t("shellSetup.notDetectedHint")}
-                  </p>
-                </div>
-              )}
+      <div className="modal-body">
+        <ol className="step-indicator" aria-label={t("shellSetup.stepIndicator", { current: stepIndex + 1, total: 3 })}>
+          {stepLabels.map((label, index) => (
+            <li
+              key={label}
+              className={`step${index === stepIndex ? " is-current" : ""}${index < stepIndex ? " is-done" : ""}`}
+              aria-current={index === stepIndex ? "step" : undefined}
+            >
+              <span className="step-number" aria-hidden="true">{index < stepIndex ? <Icon name="check" size={12} /> : index + 1}</span>
+              <span>{label}</span>
             </li>
-          );
-        })}
-      </ul>
-
-      {plans.length > 0 && (
-        <section className="shell-preview" aria-labelledby="shell-preview-title">
-          <p id="shell-preview-title" className="section-title">{t("shellSetup.previewTitle")}</p>
-          {plans.map((plan) => (
-            <div className="shell-preview-item" key={plan.shell}>
-              <p className="shell-result-shell">{shellLabel(plan.shell, language)}</p>
-              {plan.previewTarget ? (
-                <>
-                  <p>
-                    <strong>{t("shellSetup.target")}:</strong> <code>{plan.previewTarget}</code>
-                  </p>
-                  <pre className="code-block">{plan.loaderBlock ?? ""}</pre>
-                </>
-              ) : (
-                <p className="hint">{t("shellSetup.noPreview")}</p>
-              )}
-            </div>
           ))}
-        </section>
-      )}
+        </ol>
 
-      {outcomes.length > 0 && (
-        <section className="shell-result" aria-labelledby="shell-result-title">
-          <p id="shell-result-title" className="section-title">{t("shellSetup.resultTitle")}</p>
-          {outcomes.map((outcome) => (
-            <div className="shell-result-item" key={outcome.shell}>
-              <p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>
-              <ul>
-                {shellSetupOutcomeLines(outcome, language).map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-              {outcome.loaderError && (
-                <p className="form-error" role="alert">
-                  {t("shellSetup.loaderNotInstalled")} {setupOutcomeLoaderErrorText(outcome, language)}
-                </p>
-              )}
-            </div>
-          ))}
-        </section>
-      )}
+        <p className="visually-hidden" role="status" data-testid="shell-setup-preview-status">
+          {plans.length > 0 && previewAnnouncement?.slot === 0 ? previewAnnouncement.text : ""}
+        </p>
+        <p className="visually-hidden" role="status" data-testid="shell-setup-preview-status-alt">
+          {plans.length > 0 && previewAnnouncement?.slot === 1 ? previewAnnouncement.text : ""}
+        </p>
+        <p className="visually-hidden" role="status" data-testid="shell-setup-result-status">
+          {outcomes.length > 0 && resultAnnouncement?.slot === 0 ? resultAnnouncement.text : ""}
+        </p>
+        <p className="visually-hidden" role="status" data-testid="shell-setup-result-status-alt">
+          {outcomes.length > 0 && resultAnnouncement?.slot === 1 ? resultAnnouncement.text : ""}
+        </p>
 
-      <div className="form-actions">
-        {!applied && (
-          <button
-            type="button"
-            onClick={(event) => {
-              busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
-              void skip();
-            }}
-            disabled={busy !== null}
-          >
-            {busy === "skip" ? t("shellSetup.applying") : t("shellSetup.skip")}
-          </button>
+        {error && <p className="form-error" role="alert">{t("shellSetup.wizardFailed", { error })}</p>}
+        {actionError && <p className="form-error" role="alert">{actionError.render(language, t)}</p>}
+        {loading && statuses.length === 0 && <p role="status">{t("shellSetup.scanning")}</p>}
+
+        {step === "choose" && (
+          <>
+            <p className="hint">{t("shellSetup.selectHint")}</p>
+            <ul className="shell-list">
+              {statuses.map((status) => {
+                const state = shellOptionState(status);
+                const checked = selected.includes(status.shell);
+                const override = overrides[status.shell] ?? {};
+                const editable = checked && (status.action === "needs_path" || !status.detected || status.wsl);
+                const detected = status.detected;
+                return (
+                  <li className="shell-row" key={status.shell} data-shell={status.shell}>
+                    <div className="shell-row-header">
+                      <span className="shell-row-title">
+                        <Icon name="terminal" size={16} />
+                        <strong>{shellLabel(status.shell, language)}</strong>
+                        <Badge tone={detected ? "success" : "neutral"} icon={detected ? "circle-check" : "circle"}>
+                          {t(detected ? "shellSetup.detectedBadge" : "shellSetup.notDetectedBadge")}
+                        </Badge>
+                      </span>
+                      <Switch
+                        checked={checked}
+                        label={`${shellLabel(status.shell, language)} — ${shellOptionStateLabel(state, language)}`}
+                        name={`shell-setup-${status.shell}-selected`}
+                        disabled={busy !== null}
+                        onChange={() => toggle(status.shell)}
+                      />
+                    </div>
+                    <p className="hint">
+                      {detected
+                        ? t("shellSetup.targetFile", { path: status.loader_target ?? status.executable ?? "—" })
+                        : t("shellSetup.notDetectedBadge")}
+                      {status.wsl ? ` · ${shellOptionStateLabel(state, language)}` : ""}
+                    </p>
+                    <details className="shell-row-details">
+                      <summary>{t("shellSetup.detailsToggle")}</summary>
+                      <p className="hint">
+                        {detected
+                          ? `${status.executable ?? ""} · ${shellSourceLabel(status.source, language)}${
+                              status.version ? ` · ${t("shellSetup.version")} ${status.version}` : ""
+                            }`
+                          : t("shellSetup.notDetected")}
+                      </p>
+                      <p className="hint">
+                        {shellLoaderLabel(status.loader_status, language)}
+                        {status.loader_target ? ` — ${status.loader_target}` : ""}
+                      </p>
+                      {status.wsl && <p className="hint warning">{t("shellSetup.wslHint")}</p>}
+                    </details>
+
+                    {editable && (
+                      <div className="field-grid shell-path-editor">
+                        <label className="field">
+                          <span>{t("shellSetup.executable")}</span>
+                          <input
+                            name={`shell-setup-${status.shell}-executable`}
+                            value={override.executable ?? ""}
+                            placeholder={status.executable ?? ""}
+                            onChange={(event) => setOverride(status.shell, { executable: event.target.value })}
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                        </label>
+                        <label className="field">
+                          <span>{t("shellSetup.profile")}</span>
+                          <input
+                            name={`shell-setup-${status.shell}-profile`}
+                            value={override.profile ?? ""}
+                            placeholder={status.loader_target ?? ""}
+                            onChange={(event) => setOverride(status.shell, { profile: event.target.value })}
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                        </label>
+                        <p className="hint field-full">
+                          {t("shellSetup.useDefault")} {t("shellSetup.notDetectedHint")}
+                        </p>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
         )}
-        <button
-          type="button"
-          onClick={(event) => {
-            busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
-            void preview();
-          }}
-          disabled={busy !== null || !readiness.ready}
-        >
-          {busy === "preview" ? t("shellSetup.previewing") : t("shellSetup.preview")}
-        </button>
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={(event) => {
-            busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
-            void apply();
-          }}
-          disabled={busy !== null || !readiness.ready || plans.length !== selected.length}
-        >
-          {busy === "apply" ? t("shellSetup.applying") : t("shellSetup.apply")}
-        </button>
-        {applied && (
-          <button type="button" onClick={onClose}>
-            {t("common.close")}
-          </button>
+
+        {step === "preview" && (
+          <section className="shell-preview" aria-labelledby="shell-preview-title">
+            <h3 id="shell-preview-title" className="section-title">{t("shellSetup.previewTitle")}</h3>
+            <p className="hint">{t("shellSetup.previewHintShort")}</p>
+            {plans.map((plan) => (
+              <div className="shell-preview-item" key={plan.shell}>
+                <p className="shell-result-shell">{shellLabel(plan.shell, language)}</p>
+                {plan.previewTarget ? (
+                  <>
+                    <p>
+                      <strong>{t("shellSetup.target")}:</strong> <code>{plan.previewTarget}</code>
+                    </p>
+                    <pre className="code-block">{plan.loaderBlock ?? ""}</pre>
+                  </>
+                ) : (
+                  <p className="hint">{t("shellSetup.noPreview")}</p>
+                )}
+              </div>
+            ))}
+          </section>
+        )}
+
+        {step === "result" && outcomes.length > 0 && (
+          <section className="shell-result" aria-labelledby="shell-result-title">
+            <span className="empty-state-icon is-success" aria-hidden="true"><Icon name="circle-check" size={24} /></span>
+            <h3 id="shell-result-title" className="section-title">{t("shellSetup.resultDone")}</h3>
+            <p className="hint">{t("shellSetup.resultDoneBody")}</p>
+            {outcomes.map((outcome) => (
+              <div className="shell-result-item" key={outcome.shell}>
+                <p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>
+                <ul>
+                  {shellSetupOutcomeLines(outcome, language).map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+                {outcome.loaderError && (
+                  <p className="form-error" role="alert">
+                    {t("shellSetup.loaderNotInstalled")} {setupOutcomeLoaderErrorText(outcome, language)}
+                  </p>
+                )}
+              </div>
+            ))}
+          </section>
         )}
       </div>
-    </section>
+
+      <ModalFooter>
+        {step === "choose" && (
+          <>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={(event) => {
+                busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
+                void skip();
+              }}
+              disabled={busy !== null}
+            >
+              {busy === "skip" ? t("shellSetup.applying") : t("shellSetup.skip")}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={(event) => {
+                rescanFocusRef.current = {
+                  target: resolveBusyTrigger(event.currentTarget),
+                  fallback: () => titleRef.current,
+                };
+                onRescan();
+              }}
+              disabled={loading || busy !== null}
+              aria-label={loading ? t("shellSetup.scanning") : t("shellSetup.rescanWizardAria")}
+            >
+              <Icon name="rotate" size={14} />
+              <span>{loading ? t("shellSetup.scanning") : t("shellSetup.rescan")}</span>
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={(event) => {
+                busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
+                void preview();
+              }}
+              disabled={busy !== null || !readiness.ready}
+            >
+              {busy === "preview" ? t("shellSetup.previewing") : t("shellSetup.next")}
+            </button>
+          </>
+        )}
+        {step === "preview" && (
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setStep("choose")} disabled={busy !== null}>
+              {t("shellSetup.back")}
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={(event) => {
+                busyFocusRef.current = { target: resolveBusyTrigger(event.currentTarget), fallback: () => titleRef.current };
+                void apply();
+              }}
+              disabled={busy !== null || !readiness.ready || plans.length !== selected.length}
+            >
+              {busy === "apply" ? t("shellSetup.applying") : t("shellSetup.apply")}
+            </button>
+          </>
+        )}
+        {step === "result" && (
+          <button type="button" className="btn-primary" onClick={onClose} disabled={busy !== null}>
+            {t("shellSetup.finish")}
+          </button>
+        )}
+      </ModalFooter>
+    </Modal>
   );
 }
 
