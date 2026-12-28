@@ -6,9 +6,29 @@ import { Icon } from "./Icon";
 /** Compact ⓘ help button with a click/hover popover for explanations. */
 export function InfoTip({ label, children, text, testId }: { label: string; children?: ReactNode; text?: string; testId?: string }) {
   const [open, setOpen] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const popoverId = useId();
+
+  // Escape closes only the help popover, wherever focus currently is. The
+  // listener is registered on mount (child effects run before the parent
+  // Modal's effect) and in the capture phase, so it wins over the modal's
+  // bubble-phase Escape handler even if a tooltip was rendered later.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!openRef.current) return;
+      if (event.defaultPrevented || isImeComposing(event)) return;
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      buttonRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -22,23 +42,7 @@ export function InfoTip({ label, children, text, testId }: { label: string; chil
   }, [open]);
 
   return (
-    <span
-      className="info-tip"
-      ref={rootRef}
-      data-testid={testId}
-      onKeyDown={(event) => {
-        // Handle Escape inside the React tree (before the document-level modal
-        // listener) so closing a help popover never closes or discards the
-        // surrounding dialog.
-        if (event.key !== "Escape" || isImeComposing(event)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (open) {
-          setOpen(false);
-          buttonRef.current?.focus();
-        }
-      }}
-    >
+    <span className="info-tip" ref={rootRef} data-testid={testId}>
       <button
         ref={buttonRef}
         type="button"

@@ -28,11 +28,12 @@ export function TagFacet({ counts, selected, onChange, disabled = false }: { cou
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isImeComposing(event)) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
+      if (event.key !== "Escape") return;
+      // A modal dialog owns Escape while it is open; never close (or pull
+      // focus to) the background tag popover and swallow the dialog's Escape.
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      setOpen(false);
+      triggerRef.current?.focus();
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);

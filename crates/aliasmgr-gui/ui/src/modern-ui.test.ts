@@ -246,13 +246,16 @@ test("Alert, Badge, EmptyState, InfoTip and PageHeader primitives expose their A
   for (const fragment of [
     "aria-expanded={open}", 'aria-controls={open ? popoverId : undefined}', 'role="dialog"',
     'document.addEventListener("pointerdown"', 'event.key !== "Escape"',
-    "onKeyDown={(event) => {", "event.preventDefault();", "event.stopPropagation();",
-    "buttonRef.current?.focus();", "if (open) {",
+    "const openRef = useRef(open);", "openRef.current = open;",
+    'document.addEventListener("keydown", onKeyDown, true);',
+    'document.removeEventListener("keydown", onKeyDown, true);',
+    "if (!openRef.current) return;", "event.preventDefault();", "event.stopPropagation();",
+    "buttonRef.current?.focus();",
   ]) {
     assert.ok(info.includes(fragment), `InfoTip is missing ${fragment}`);
   }
-  assert.equal(info.includes('document.addEventListener("keydown"'), false,
-    "Escape is handled in the React tree before the modal's document listener");
+  assert.equal(info.includes("onKeyDown={(event) => {"), false,
+    "Escape is handled by the mounted capture listener, not only when focus stays inside the tip");
   const modal = await source("Modal");
   assert.ok(modal.includes("if (event.defaultPrevented) return;"),
     "the modal ignores Escape already handled by an inner popover");
@@ -595,7 +598,11 @@ test("Regression: dialog-adjacent navigation, errors, focus and Escape ownership
   assert.equal(/draft stays here/i.test(t("en", "wizard.noEnabledShellBody")), false,
     "copy must not claim the draft survives closing the dialog");
   assert.equal(/draft is kept/i.test(t("en", "preflight.draftKept")), false);
-  assert.equal(/草稿会保留|草稿已保留/.test(t("zh", "wizard.noEnabledShellBody") + t("zh", "preflight.draftKept")), false);
+  assert.match(t("en", "preflight.draftKept"), /create the alias again/);
+  assert.match(t("zh", "preflight.draftKept"), /重新创建别名/);
+  assert.equal(/save again/i.test(t("en", "preflight.draftKept")), false,
+    "the preflight copy must not imply the closed dialog's draft can be saved again");
+  assert.equal(/草稿会保留|草稿已保留|重新保存/.test(t("zh", "wizard.noEnabledShellBody") + t("zh", "preflight.draftKept")), false);
 
   // 2. Delete failures surface inside the AlertDialog (background is inert).
   assert.ok(app.includes("error={deleteError ? deleteError.render(language, t) : null}"));
@@ -616,11 +623,20 @@ test("Regression: dialog-adjacent navigation, errors, focus and Escape ownership
   assert.ok(modal.includes("'textarea:not([disabled]):not([tabindex=\"-1\"])'"));
   assert.ok(modal.includes("'button:not([disabled]):not([tabindex=\"-1\"])'"));
 
-  // 4. InfoTip handles Escape itself before the modal's document listener.
+  // 4. InfoTip closes on Escape from anywhere while open (mounted capture
+  // listener with openRef), and TagFacet never swallows a modal's Escape.
   const info = await source("InfoTip");
-  assert.ok(info.includes("onKeyDown={(event) => {") && info.includes("event.preventDefault();") && info.includes("event.stopPropagation();"));
+  assert.ok(info.includes("const openRef = useRef(open);"));
+  assert.ok(info.includes("if (!openRef.current) return;"));
+  assert.ok(info.includes('document.addEventListener("keydown", onKeyDown, true);'));
+  assert.ok(info.includes("event.preventDefault();") && info.includes("event.stopPropagation();"));
+  assert.ok(info.includes("buttonRef.current?.focus();"));
   assert.ok(modal.includes("if (event.defaultPrevented) return;"));
   assert.ok(tagFacet.includes("if (event.defaultPrevented || isImeComposing(event)) return;"));
+  assert.ok(tagFacet.includes("document.querySelector('[role=\"dialog\"][aria-modal=\"true\"]')"),
+    "the tag popover ignores Escape while a modal dialog is open");
+  assert.equal(tagFacet.includes("event.preventDefault()"), false,
+    "the tag Escape listener must not swallow the modal's first Escape");
   assert.ok(app.includes("if (event.defaultPrevented || isImeComposing(event)) return;"));
 
   // 5. Closing first-run onboarding via X/Escape/overlay persists the skip.
