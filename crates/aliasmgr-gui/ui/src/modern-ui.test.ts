@@ -251,11 +251,23 @@ test("Alert, Badge, EmptyState, InfoTip and PageHeader primitives expose their A
     'document.removeEventListener("keydown", onKeyDown, true);',
     "if (!openRef.current) return;", "event.preventDefault();", "event.stopPropagation();",
     "buttonRef.current?.focus();",
+    'root.closest("[inert], [hidden]")',
+    "'[role=\"dialog\"][aria-modal=\"true\"], [role=\"alertdialog\"][aria-modal=\"true\"]'",
+    "if (activeModal && !activeModal.contains(root)) return;",
   ]) {
     assert.ok(info.includes(fragment), `InfoTip is missing ${fragment}`);
   }
   assert.equal(info.includes("onKeyDown={(event) => {"), false,
     "Escape is handled by the mounted capture listener, not only when focus stays inside the tip");
+  const infoHandlerStart = info.indexOf("const onKeyDown = (event: KeyboardEvent) => {");
+  const infoHandlerEnd = info.indexOf("document.addEventListener(\"keydown\", onKeyDown, true);", infoHandlerStart);
+  const infoHandler = info.slice(infoHandlerStart, infoHandlerEnd);
+  assert.ok(
+    infoHandler.indexOf('root.closest("[inert], [hidden]")') < infoHandler.indexOf("event.preventDefault();")
+      && infoHandler.indexOf("!activeModal.contains(root)") < infoHandler.indexOf("event.preventDefault();")
+      && infoHandler.indexOf("!activeModal.contains(root)") < infoHandler.indexOf("event.stopPropagation();"),
+    "the active-layer checks run before the capture listener claims or stops Escape",
+  );
   const modal = await source("Modal");
   assert.ok(modal.includes("if (event.defaultPrevented) return;"),
     "the modal ignores Escape already handled by an inner popover");
@@ -631,6 +643,10 @@ test("Regression: dialog-adjacent navigation, errors, focus and Escape ownership
   assert.ok(info.includes('document.addEventListener("keydown", onKeyDown, true);'));
   assert.ok(info.includes("event.preventDefault();") && info.includes("event.stopPropagation();"));
   assert.ok(info.includes("buttonRef.current?.focus();"));
+  assert.ok(info.includes('root.closest("[inert], [hidden]")'),
+    "hidden/background tooltips ignore Escape in the capture listener");
+  assert.ok(info.includes("!activeModal.contains(root)"),
+    "a tooltip outside an open modal never claims the modal's Escape");
   assert.ok(modal.includes("if (event.defaultPrevented) return;"));
   assert.ok(tagFacet.includes("if (event.defaultPrevented || isImeComposing(event)) return;"));
   assert.ok(tagFacet.includes("document.querySelector('[role=\"dialog\"][aria-modal=\"true\"]')"),

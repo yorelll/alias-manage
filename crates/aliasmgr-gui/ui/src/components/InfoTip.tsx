@@ -21,6 +21,15 @@ export function InfoTip({ label, children, text, testId }: { label: string; chil
       if (!openRef.current) return;
       if (event.defaultPrevented || isImeComposing(event)) return;
       if (event.key !== "Escape") return;
+      // Only a visible, active-layer tooltip may claim Escape. Hidden sections,
+      // background branches made inert by a modal, and tooltips outside an open
+      // modal must let the modal/other Escape handler receive the event.
+      const root = rootRef.current;
+      if (!root || root.closest("[inert], [hidden]")) return;
+      const activeModal = document.querySelector(
+        '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]',
+      );
+      if (activeModal && !activeModal.contains(root)) return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
