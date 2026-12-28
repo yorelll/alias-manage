@@ -17,7 +17,7 @@ test("Task 20 panel command names are represented", () => {
 
 test("Task 20 keeps destructive GUI actions explicit", () => {
   assert.match(uninstallPanel, /uninstall\.confirmPurge/);
-  assert.match(uninstallPanel, /uninstall\.purgeConfirmCheck/);
+  assert.match(uninstallPanel, /uninstall\.purgeCheck/);
   assert.match(importPanel, /import\.importButton/);
   assert.match(importPanel, /import\.importingShort/);
 });

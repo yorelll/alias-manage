@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { toggleTag } from "../lib";
+import { isImeComposing, toggleTag } from "../lib";
 import { useI18n } from "../language";
 import { Icon } from "./Icon";
 
@@ -27,7 +27,9 @@ export function TagFacet({ counts, selected, onChange, disabled = false }: { cou
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposing(event)) return;
       if (event.key === "Escape") {
+        event.preventDefault();
         setOpen(false);
         triggerRef.current?.focus();
       }
@@ -83,7 +85,6 @@ export function TagFacet({ counts, selected, onChange, disabled = false }: { cou
                   <input
                     type="checkbox"
                     checked={active}
-                    aria-pressed={active}
                     disabled={disabled}
                     onChange={() => onChange(toggleTag(selected, tag))}
                   />
@@ -100,7 +101,14 @@ export function TagFacet({ counts, selected, onChange, disabled = false }: { cou
               onClick={() => onChange([])}
               disabled={disabled || selected.length === 0}
             >{t("aliases.tagsFilterClear")}</button>
-            <button type="button" className="btn-primary btn-sm" onClick={() => setOpen(false)}>
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              onClick={() => {
+                setOpen(false);
+                triggerRef.current?.focus();
+              }}
+            >
               {t("aliases.tagsFilterDone")}
             </button>
           </div>

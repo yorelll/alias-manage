@@ -29,6 +29,7 @@ import {
   copyToClipboard,
   createAliasPayload,
   aliasFiltersActive,
+  isImeComposing,
   claimAliasBusy,
   clearAliasFilters,
   focusIsLost,
@@ -99,6 +100,9 @@ function SidebarStatus({ status, error }: { status: StartupStatus | null; error:
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      // A modal's Escape/IME handling wins; never close the status popover (or
+      // steal Escape from a dialog that is already handling it).
+      if (event.defaultPrevented || isImeComposing(event)) return;
       if (event.key === "Escape") setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -257,6 +261,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [wizard, setWizard] = useState<WizardState | null>(null);
   const [pendingDelete, setPendingDelete] = useState<AliasDto | null>(null);
+  const [deleteError, setDeleteError] = useState<LocalizedMessage | null>(null);
   const [deletedAliasId, setDeletedAliasId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadSucceeded, setLoadSucceeded] = useState(false);
@@ -380,7 +385,10 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
     setErrorFocusToken((value) => value + 1);
   };
 
-  const cancelDelete = () => setPendingDelete(null);
+  const cancelDelete = () => {
+    setPendingDelete(null);
+    setDeleteError(null);
+  };
 
   const showAutoSync = (autoSync: AutoSync, operation: AutoSyncOperation = "save") => {
     const notice = autoSyncNotice(autoSync, language, operation);
@@ -410,6 +418,9 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
       setError(null);
       refresh();
     } catch (reason) {
+      // Keep the AlertDialog open and show the failure inside it: the page
+      // alert is inert/aria-hidden while the modal is open.
+      setDeleteError(localized((lang) => aliasSaveErrorMessage(reason, lang)));
       showRowError(localized((lang) => aliasSaveErrorMessage(reason, lang)));
     } finally {
       releaseRowBusy(alias.id);
@@ -418,6 +429,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
 
   const requestDelete = (alias: AliasDto) => {
     if (busyAliasesRef.current[alias.id]) return;
+    setDeleteError(null);
     setPendingDelete(alias);
   };
 
@@ -644,7 +656,10 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           tags={Object.keys(tagCounts)}
           onCancel={() => setWizard(null)}
           onSave={saveAlias}
-          onOpenShellSetup={onOpenShellSetup}
+          // Close the modal before leaving for Settings: its Modal makes every
+          // sibling (including the page we are about to show) inert, so it
+          // must unmount before navigation.
+          onOpenShellSetup={onOpenShellSetup ? () => { setWizard(null); onOpenShellSetup(); } : undefined}
           shellStatuses={shellStatuses}
           allowRelativePaths={allowRelativePaths}
         />
@@ -657,6 +672,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           busyLabel={t("table.deleting")}
           cancelLabel={t("common.cancel")}
           busy={busyAliases[pendingDelete.id] === "delete"}
+          error={deleteError ? deleteError.render(language, t) : null}
           onConfirm={() => void executeDelete(pendingDelete)}
           onCancel={cancelDelete}
           testId="delete-alias-dialog"

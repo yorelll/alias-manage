@@ -702,7 +702,9 @@ label.check-row { flex-direction: row; }
 .modal-close { flex: 0 0 auto; }
 .modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--space-5) var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); }
 .modal-footer { flex: 0 0 auto; position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-6); border-top: 1px solid var(--border-subtle); background: var(--surface-raised); }
-.confirm-dialog-body { flex-direction: row; align-items: flex-start; gap: var(--space-3); }
+.confirm-dialog-body { flex-direction: column; align-items: stretch; gap: var(--space-3); }
+.confirm-dialog-row { display: flex; align-items: flex-start; gap: var(--space-3); }
+.confirm-dialog-error { margin: 0; }
 .confirm-dialog-icon { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex: 0 0 auto; border-radius: var(--radius-pill); color: var(--warning); background: var(--warning-bg); }
 .confirm-dialog-icon.is-danger { color: var(--danger); background: var(--danger-soft); }
 .details-sheet .detail-grid { grid-template-columns: minmax(96px, max-content) minmax(0, 1fr); }

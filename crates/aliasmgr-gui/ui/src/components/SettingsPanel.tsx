@@ -104,6 +104,8 @@ export function SettingsPanel({
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const reloadButtonRef = useRef<HTMLButtonElement | null>(null);
   const returnFocusRef = useRef<"cancel" | "reload" | null>(null);
+  /** Which bar action just cleaned the draft; drives focus after the bar unmounts. */
+  const barFocusIntentRef = useRef<"save" | "cancel" | "reload" | null>(null);
   const saveFocusRef = useRef<BusyFocusRequest | null>(null);
   const saveButtonRef = useRef<HTMLButtonElement | null>(null);
   const exampleCommand = configDirExampleCommand(platform);
@@ -194,6 +196,33 @@ export function SettingsPanel({
     onDirtyChange?.(draftDirty || busy);
   }, [draftDirty, busy]);
 
+  const focusAfterBarUnmount = (intent: "save" | "cancel" | "reload") => {
+    const activeElement = document.activeElement;
+    if (!focusIsLost(activeElement, document.body)) return;
+    if (intent === "reload" && reloadButtonRef.current?.isConnected) {
+      reloadButtonRef.current.focus();
+      return;
+    }
+    if (intent === "cancel" && cancelButtonRef.current?.isConnected) {
+      cancelButtonRef.current.focus();
+      return;
+    }
+    // The sticky save bar and its buttons unmounted with the clean transition:
+    // land on the page title so the next Tab continues from Settings instead
+    // of restarting at the skip link from <body>.
+    document.getElementById("settings-title")?.focus();
+  };
+
+  // When Save / Discard / Reload clean the draft the sticky bar disappears and
+  // takes its focused button with it; move focus to a stable target.
+  useEffect(() => {
+    if (busy || draftDirty) return;
+    const intent = barFocusIntentRef.current;
+    if (!intent) return;
+    barFocusIntentRef.current = null;
+    focusAfterBarUnmount(intent);
+  }, [draftDirty, busy]);
+
   const loadedLanguage = loaded?.language ?? null;
   useEffect(() => {
     if (loadedLanguage) onBaselineLanguageChange?.(loadedLanguage);
@@ -262,6 +291,7 @@ export function SettingsPanel({
     if (target === "reload") {
       // Land on the reload trigger as soon as the confirmation closes so a slow
       // config reload never leaves focus on <body> in between.
+      barFocusIntentRef.current = "reload";
       returnFocusRef.current = "reload";
       setPendingDiscard(null);
       void load().then(() => {
@@ -273,6 +303,7 @@ export function SettingsPanel({
       return;
     }
     if (target === "cancel") {
+      barFocusIntentRef.current = "cancel";
       returnFocusRef.current = "cancel";
       cancel();
     }
@@ -314,6 +345,7 @@ export function SettingsPanel({
     setError(null);
     try {
       const stored = normalizeSettings(await tauriInvoke("config_save", { settings: draft }));
+      barFocusIntentRef.current = "save";
       setLoaded({ ...stored });
       setDraft({ ...stored });
       setLanguage(stored.language);

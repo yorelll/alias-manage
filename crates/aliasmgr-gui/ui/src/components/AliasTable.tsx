@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import type { AliasDto, AliasRowAction } from "../lib";
 import {
   environmentDisplayValue,
+  nextDeleteFocusTarget,
   pathModeLabel,
   pathOriginLabel,
   restrictionModeLabel,
@@ -132,6 +133,7 @@ export function AliasTable({
   const previousAliasIds = useRef<string[]>(aliases.map((alias) => alias.id));
   const handledDeleteId = useRef<string | null>(null);
   const toggleFocusRef = useRef<{ id: string; element: HTMLButtonElement } | null>(null);
+  const rowActionButtons = useRef(new Map<string, HTMLButtonElement>());
   const detailsAlias = detailsId ? aliases.find((alias) => alias.id === detailsId) ?? null : null;
 
   // Disabling the switch while its request runs drops focus to the body; once
@@ -159,7 +161,8 @@ export function AliasTable({
   }, [aliases, detailsId]);
 
   // A successful delete unmounts the row and the dialog opener: move focus to
-  // the caller's fallback (the page heading) when focus was lost.
+  // the next row's action button (or the previous one), falling back to the
+  // caller's heading target when no sibling row remains.
   useEffect(() => {
     const previousIds = previousAliasIds.current;
     previousAliasIds.current = aliases.map((alias) => alias.id);
@@ -170,7 +173,10 @@ export function AliasTable({
     const active = document.activeElement;
     const focusWasLost = !active || active === document.body || !active.isConnected;
     if (!focusWasLost) return;
-    onDeleteFocusFallback?.();
+    const targetId = nextDeleteFocusTarget(previousIds, deletedAliasId);
+    const target = targetId ? rowActionButtons.current.get(targetId) : null;
+    if (target?.isConnected) target.focus();
+    else onDeleteFocusFallback?.();
   }, [aliases, deletedAliasId, onDeleteFocusFallback]);
 
   return (
@@ -266,6 +272,10 @@ export function AliasTable({
                   <td className="alias-actions">
                     {onEdit && (
                       <button
+                        ref={(node) => {
+                          if (node) rowActionButtons.current.set(alias.id, node);
+                          else rowActionButtons.current.delete(alias.id);
+                        }}
                         type="button"
                         className="icon-button row-action-edit"
                         onClick={() => onEdit(alias)}

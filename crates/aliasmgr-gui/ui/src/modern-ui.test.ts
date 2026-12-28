@@ -166,6 +166,18 @@ test("Modal: shared primitive supplies dialog semantics, focus trap, inert backg
     assert.ok(modal.includes(fragment), `Modal is missing ${fragment}`);
   }
   assert.equal(/eval\(|new Function|dangerouslySetInnerHTML/.test(modal), false);
+  // Focus trap selector: summary toggles are tabbable; explicit tabindex=-1
+  // controls (hidden file inputs, programmatic headings) are excluded.
+  assert.ok(modal.includes("export const MODAL_FOCUSABLE_SELECTOR = ["), "the focusable selector is exported for tests");
+  assert.ok(modal.includes("'summary:not([tabindex=\"-1\"])'"), "summary toggles stay in the modal Tab order");
+  for (const control of ["button", "a[href]", "input", "select", "textarea"]) {
+    assert.ok(modal.includes(`'${control}:not([disabled]):not([tabindex="-1"])'`)
+      || modal.includes(`'${control}:not([tabindex="-1"])'`),
+      `${control} controls must exclude explicit tabindex=-1`);
+  }
+  assert.ok(modal.includes("dialog.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE_SELECTOR)"),
+    "the trap uses the exported selector");
+  assert.equal(modal.includes("input:not([disabled])\""), false, "unfiltered input selector would include hidden file inputs");
 });
 
 test("Switch: role=switch, aria-checked, busy/disabled gating and aria-label", async () => {
@@ -186,12 +198,16 @@ test("Menu: WAI-ARIA menu button pattern with keyboard navigation and outside cl
     'aria-haspopup="menu"', "aria-expanded={open}", 'role="menu"', 'role="menuitem"',
     "aria-label={label}", "aria-busy={busy || undefined}", "aria-describedby={describedBy}",
     'event.key === "ArrowDown"', 'event.key === "ArrowUp"', 'event.key === "Home"', 'event.key === "End"',
-    'event.key === "Escape"', "close(true)", 'event.key === "Tab"', "close(false)",
-    'document.addEventListener("pointerdown", onPointerDown)', "menu-item-danger", "tabIndex={-1}",
+    'event.key === "Escape"', "close(true)", 'event.key === "Tab"',
+    "if (open && event.key === \"Escape\")", "if (firstEnabled >= 0) itemRefs.current[firstEnabled]?.focus();",
+    "else menuRef.current?.focus();", "ref={menuRef}", "tabIndex={-1}",
+    'document.addEventListener("pointerdown", onPointerDown)', "menu-item-danger",
     "item.onSelect()",
   ]) {
     assert.ok(menu.includes(fragment), `Menu is missing ${fragment}`);
   }
+  assert.equal(menu.includes("close(false)"), false,
+    "Tab must restore focus to the trigger before leaving the menu, never drop it to <body>");
   assert.equal(menu.includes("eval("), false);
 });
 
@@ -227,9 +243,19 @@ test("Alert, Badge, EmptyState, InfoTip and PageHeader primitives expose their A
     assert.ok(empty.includes(fragment), `EmptyState is missing ${fragment}`);
   }
   const info = await source("InfoTip");
-  for (const fragment of ["aria-expanded={open}", 'aria-controls={open ? popoverId : undefined}', 'role="dialog"', "document.addEventListener(\"pointerdown\"", 'event.key === "Escape"']) {
+  for (const fragment of [
+    "aria-expanded={open}", 'aria-controls={open ? popoverId : undefined}', 'role="dialog"',
+    'document.addEventListener("pointerdown"', 'event.key !== "Escape"',
+    "onKeyDown={(event) => {", "event.preventDefault();", "event.stopPropagation();",
+    "buttonRef.current?.focus();", "if (open) {",
+  ]) {
     assert.ok(info.includes(fragment), `InfoTip is missing ${fragment}`);
   }
+  assert.equal(info.includes('document.addEventListener("keydown"'), false,
+    "Escape is handled in the React tree before the modal's document listener");
+  const modal = await source("Modal");
+  assert.ok(modal.includes("if (event.defaultPrevented) return;"),
+    "the modal ignores Escape already handled by an inner popover");
   const header = await source("PageHeader");
   for (const fragment of ["<header className=\"page-header\">", "page-heading", "page-title", "page-subtitle", "page-actions"]) {
     assert.ok(header.includes(fragment), `PageHeader is missing ${fragment}`);
@@ -321,11 +347,19 @@ test("Aliases dialog flow: create/edit share one centered Dialog; delete uses Al
     "setAliasEnabledArgs(alias.id, !alias.enabled)",
     'title={t("table.deleteTitle", { name: pendingDelete.name })}',
     'description={t("table.deleteBody")}', 'confirmLabel={t("table.deleteConfirm")}',
+    "const [deleteError, setDeleteError] = useState<LocalizedMessage | null>(null);",
+    "setDeleteError(localized((lang) => aliasSaveErrorMessage(reason, lang)));",
+    "error={deleteError ? deleteError.render(language, t) : null}",
+    "onOpenShellSetup={onOpenShellSetup ? () => { setWizard(null); onOpenShellSetup(); } : undefined}",
     "<ConfirmDialog", 'testId="delete-alias-dialog"',
   ]) {
     assert.ok(app.includes(fragment), `App dialog contract is missing ${fragment}`);
   }
-  for (const fragment of ['role="alertdialog"', "initialFocusRef={cancelRef}", "onRequestClose={onCancel}", "onConfirm", "onCancel"]) {
+  for (const fragment of [
+    'role="alertdialog"', "initialFocusRef={cancelRef}", "onRequestClose={onCancel}", "onConfirm", "onCancel",
+    "error?: ReactNode", 'data-testid="confirm-dialog-error"', "if (error) errorRef.current?.focus({ preventScroll: true });",
+    "{error && (", "confirm-dialog-row",
+  ]) {
     assert.ok(confirm.includes(fragment), `ConfirmDialog is missing ${fragment}`);
   }
   const css = await styles();
@@ -471,7 +505,7 @@ test("Sync, Doctor, Setup, Import, Export and Uninstall follow the modern IA", a
     "uninstall.dangerHint", "uninstall.open", "<Modal", "uninstall.dialogTitle", "uninstall.dialogIntro",
     'className="field-group uninstall-mode"', "uninstall.retainTitle", "uninstall.retainSummary",
     "uninstall.purgeTitle", "uninstall.purgeSummary", "uninstall.whatChanges", "technical-details",
-    "uninstall.technicalDetails", "uninstall.purgeConfirmCheck", "uninstall.blockers",
+    "uninstall.technicalDetails", "uninstall.purgeCheck", "uninstall.blockers",
     "uninstall.warnings", "uninstall.targetsNeverDeleted", "uninstall.doneTitle",
     "uninstallOutcomeText(purge, language)", "stage !== \"reviewed\"", "uninstall_confirm",
   ]) {
@@ -544,13 +578,116 @@ test("Responsive layout: compact top bar and table at 900px, single-column repor
   assert.equal(css.includes("@media (max-width: 980px)"), false);
 });
 
+test("Regression: dialog-adjacent navigation, errors, focus and Escape ownership are fixed", async () => {
+  const app = await readFile(ui("App.tsx"), "utf8");
+  const wizard = await source("AliasWizard");
+  const setup = await source("ShellSetupWizard");
+  const settings = await source("SettingsPanel");
+  const table = await source("AliasTable");
+  const tagFacet = await source("TagFacet");
+  const importer = await source("ImportPanel");
+  const css = await styles();
+
+  // 1. "Open shell setup" from the alias dialog closes the modal before
+  // navigating so the Settings page is not left inert behind it.
+  assert.ok(app.includes("onOpenShellSetup={onOpenShellSetup ? () => { setWizard(null); onOpenShellSetup(); } : undefined}"));
+  assert.ok(app.indexOf("setWizard(null); onOpenShellSetup();") > 0);
+  assert.equal(/draft stays here/i.test(t("en", "wizard.noEnabledShellBody")), false,
+    "copy must not claim the draft survives closing the dialog");
+  assert.equal(/draft is kept/i.test(t("en", "preflight.draftKept")), false);
+  assert.equal(/草稿会保留|草稿已保留/.test(t("zh", "wizard.noEnabledShellBody") + t("zh", "preflight.draftKept")), false);
+
+  // 2. Delete failures surface inside the AlertDialog (background is inert).
+  assert.ok(app.includes("error={deleteError ? deleteError.render(language, t) : null}"));
+  assert.ok(app.includes("const [deleteError, setDeleteError] = useState<LocalizedMessage | null>(null);"));
+  assert.ok(app.includes("setDeleteError(null);"));
+  const confirm = await source("ConfirmDialog");
+  assert.ok(confirm.includes('className="form-error confirm-dialog-error"'));
+  assert.ok(confirm.includes('role="alert"'));
+  assert.ok(confirm.indexOf('data-testid="confirm-dialog-error"') < confirm.indexOf("<ModalFooter>"),
+    "the error lives inside the dialog body above the footer");
+  assert.match(ruleBody(css, ".confirm-dialog-body {"), /flex-direction:\s*column;/);
+
+  // 3. Modal Tab order includes summary toggles and excludes tabindex=-1 controls.
+  const modal = await source("Modal");
+  assert.ok(modal.includes("'summary:not([tabindex=\"-1\"])'"));
+  assert.ok(modal.includes("'input:not([disabled]):not([tabindex=\"-1\"])'"));
+  assert.ok(modal.includes("'select:not([disabled]):not([tabindex=\"-1\"])'"));
+  assert.ok(modal.includes("'textarea:not([disabled]):not([tabindex=\"-1\"])'"));
+  assert.ok(modal.includes("'button:not([disabled]):not([tabindex=\"-1\"])'"));
+
+  // 4. InfoTip handles Escape itself before the modal's document listener.
+  const info = await source("InfoTip");
+  assert.ok(info.includes("onKeyDown={(event) => {") && info.includes("event.preventDefault();") && info.includes("event.stopPropagation();"));
+  assert.ok(modal.includes("if (event.defaultPrevented) return;"));
+  assert.ok(tagFacet.includes("if (event.defaultPrevented || isImeComposing(event)) return;"));
+  assert.ok(app.includes("if (event.defaultPrevented || isImeComposing(event)) return;"));
+
+  // 5. Closing first-run onboarding via X/Escape/overlay persists the skip.
+  assert.ok(setup.includes("const requestClose = () => {"));
+  assert.ok(setup.includes("if (busy !== null) return;"));
+  assert.ok(setup.includes("if (applied) {") && setup.includes("onClose();") && setup.includes("void skip();"));
+  assert.ok(setup.includes("onRequestClose={requestClose}"));
+  assert.ok(setup.includes("onClick={requestClose}"));
+  assert.ok(setup.includes('await tauriInvoke("shell_setup_skip");'));
+
+  // 6. Deleting a row restores focus to the adjacent row action, then heading.
+  for (const fragment of [
+    "rowActionButtons", "nextDeleteFocusTarget(previousIds, deletedAliasId)",
+    "const target = targetId ? rowActionButtons.current.get(targetId) : null;",
+    "if (target?.isConnected) target.focus();", "else onDeleteFocusFallback?.();",
+  ]) {
+    assert.ok(table.includes(fragment), `AliasTable delete focus is missing ${fragment}`);
+  }
+
+  // 7. Saving/discarding/reloading Settings restores focus after the bar unmounts.
+  for (const fragment of [
+    'const barFocusIntentRef = useRef<"save" | "cancel" | "reload" | null>(null);',
+    "const focusAfterBarUnmount = (intent: \"save\" | \"cancel\" | \"reload\") => {",
+    'document.getElementById("settings-title")?.focus();',
+    "barFocusIntentRef.current = \"save\";",
+    "barFocusIntentRef.current = \"cancel\";",
+    "barFocusIntentRef.current = \"reload\";",
+    "if (busy || draftDirty) return;",
+    "}, [draftDirty, busy]);",
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel focus restoration is missing ${fragment}`);
+  }
+  const focusHelperStart = settings.indexOf("const focusAfterBarUnmount");
+  assert.ok(focusHelperStart > 0
+    && settings.indexOf('document.getElementById("settings-title")?.focus();', focusHelperStart) > focusHelperStart,
+    "the fallback anchor is the Settings title heading");
+
+  // 8. Menu Tab restores focus; all-disabled menus focus the container.
+  const menu = await source("Menu");
+  assert.ok(menu.includes("else menuRef.current?.focus();"));
+  assert.ok(menu.includes("if (open && event.key === \"Escape\")"));
+  assert.equal(menu.includes("close(false)"), false);
+
+  // 9. Tags popover: Done returns focus to the trigger; no aria-pressed on checkboxes.
+  assert.ok(tagFacet.includes("setOpen(false);\n                triggerRef.current?.focus();"));
+  assert.equal(tagFacet.includes("aria-pressed"), false);
+
+  // 10. Import Cancel works while a file is being picked/previewed.
+  assert.ok(importer.includes("if (busy === \"confirm\") return;"));
+  assert.ok(importer.includes("reset();\n    onClose();"));
+  assert.ok(importer.includes('disabled={busy === "confirm"}'));
+});
+
 test("Docs and language list: user guide covers the redesigned GUI flows", async () => {
   assert.deepEqual(LANGUAGES.map((option) => option.value), ["zh", "en"]);
   const guide = await readFile(new URL("../../../../docs/user-guide.md", import.meta.url), "utf8");
   for (const term of [
     "New alias", "Import", "Export", "Settings", "Data & backup", "Danger zone",
     "Details", "Doctor", "Shell integration", "Aliases", "Sync",
+    "Review uninstall", "Review purge", "I understand this permanently deletes my aliases.",
   ]) {
     assert.ok(guide.includes(term), `user-guide.md should mention ${term}`);
   }
+  assert.equal(guide.includes("Review impact"), false,
+    "user-guide quotes the shipped uninstall button copy, not an unused string");
+  assert.equal(t("en", "uninstall.purgeCheck").includes("purge"), false,
+    "the purge acknowledgement is user language");
+  assert.equal(t("en", "uninstall.purgeCheck"), "I understand this permanently deletes my aliases.");
+  assert.equal(t("zh", "uninstall.purgeCheck"), "我了解这会永久删除我的别名。");
 });

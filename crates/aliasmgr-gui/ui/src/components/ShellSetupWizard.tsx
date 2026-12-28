@@ -226,6 +226,18 @@ export function ShellSetupWizard({
     }
   };
 
+  // X / Escape / overlay before the setup is applied persist the same skip as
+  // "Skip for now", so a first-run user is not shown the onboarding again on
+  // the next launch.
+  const requestClose = () => {
+    if (busy !== null) return;
+    if (applied) {
+      onClose();
+      return;
+    }
+    void skip();
+  };
+
   const stepIndex = step === "choose" ? 0 : step === "preview" ? 1 : 2;
   const stepLabels = [t("shellSetup.stepChoose"), t("shellSetup.stepPreview"), t("shellSetup.stepResult")];
 
@@ -236,7 +248,7 @@ export function ShellSetupWizard({
       size="md"
       busy={busy !== null}
       initialFocusRef={firstRun ? titleRef : undefined}
-      onRequestClose={() => { if (!applied && busy === null) onClose(); }}
+      onRequestClose={requestClose}
       testId="shell-setup-wizard"
       className="shell-setup-wizard"
     >
@@ -253,7 +265,7 @@ export function ShellSetupWizard({
           type="button"
           className="icon-button modal-close"
           aria-label={t("common.close")}
-          onClick={onClose}
+          onClick={requestClose}
           disabled={busy !== null}
         >
           <Icon name="x" size={16} />

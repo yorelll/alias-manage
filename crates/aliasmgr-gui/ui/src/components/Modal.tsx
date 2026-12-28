@@ -26,12 +26,20 @@ interface ModalProps {
   className?: string;
 }
 
-const FOCUSABLE_SELECTOR = [
-  "button:not([disabled])",
-  "[href]",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
+/**
+ * Elements that participate in the modal Tab order. Native tabbable controls
+ * that explicitly opt out with tabindex="-1" (hidden file inputs, programmatic
+ * heading targets) are excluded, and <summary> is included so disclosure
+ * toggles inside dialogs stay reachable instead of dropping the trap to the
+ * first or last control.
+ */
+export const MODAL_FOCUSABLE_SELECTOR = [
+  'button:not([disabled]):not([tabindex="-1"])',
+  'a[href]:not([tabindex="-1"])',
+  'input:not([disabled]):not([tabindex="-1"])',
+  'select:not([disabled]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([tabindex="-1"])',
+  'summary:not([tabindex="-1"])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
@@ -66,7 +74,7 @@ export function isolateBackground(backdrop: HTMLElement): () => void {
 }
 
 function visibleFocusable(dialog: HTMLElement): HTMLElement[] {
-  return Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+  return Array.from(dialog.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE_SELECTOR))
     .filter((element) => element.getClientRects().length > 0);
 }
 

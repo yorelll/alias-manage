@@ -88,7 +88,9 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
   };
 
   const close = () => {
-    if (busy !== null) return;
+    // Confirm is an in-flight write and cannot be cancelled; picking/previewing
+    // can: reset() bumps the request token so a late preview response is ignored.
+    if (busy === "confirm") return;
     reset();
     onClose();
   };

@@ -1092,13 +1092,16 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
   ]) {
     assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
   }
-  // The trigger is captured before each action starts.
+  // The footer trigger is captured before each action starts (the requestClose
+  // helper also calls skip() for X/Escape/overlay, so search from the footer).
   for (const call of ['void skip();', 'void preview();', 'void apply();']) {
-    const callIndex = wizard.indexOf(call);
+    const callIndex = wizard.lastIndexOf(call);
     assert.ok(callIndex > 0, `missing ${call}`);
     assert.ok(wizard.lastIndexOf("busyFocusRef.current = {", callIndex) > wizard.lastIndexOf("onClick=", callIndex),
       `${call} must record the clicked trigger before running`);
   }
+  assert.ok(wizard.includes("if (applied) {") && wizard.includes("void skip();"),
+    "closing before apply persists the same skip as Skip for now");
 
   const banner = await component("ShellStartupBanner");
   for (const fragment of [

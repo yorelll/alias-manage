@@ -933,7 +933,7 @@ test("UninstallPanel requires review then confirmation for both modes", async ()
     "uninstall.retainedBackups", "uninstall.retainedConfig", "uninstall.targetsNeverDeleted",
     "uninstall.blockedConfirm", "uninstallIssueText", "uninstallLoaderStateLabel", "uninstallRetainedDataFiles",
     "impact.canApply", "disabled={busy || !impact || !impact.canApply || (purge && !purgeAcknowledged)}",
-    "uninstall.purgeConfirmCheck", "uninstall-purge-acknowledge", "purgeAcknowledged",
+    "uninstall.purgeCheck", "uninstall-purge-acknowledge", "purgeAcknowledged",
   ]) {
     assert.ok(uninstall.includes(fragment), `uninstall panel is missing ${fragment}`);
   }
@@ -1824,18 +1824,19 @@ test("A1: one base button layer styles native controls everywhere", async () => 
   assert.match(css, /--accent:\s*#3269d6;/);
 });
 
-test("A1: tag filters expose a labelled group and pressed state", async () => {
+test("A1: tag filters expose a labelled group and checkbox state", async () => {
   const facet = await source("TagFacet");
   for (const fragment of [
     'role="group"',
     'aria-label={t("aliases.tagFilters")}',
-    "aria-pressed={active}",
-    'type="button"',
+    'type="checkbox"',
+    "checked={active}",
     "toggleTag(selected, tag)",
     "selected.includes(tag)",
   ]) {
     assert.ok(facet.includes(fragment), `TagFacet is missing ${fragment}`);
   }
+  assert.equal(facet.includes("aria-pressed"), false, "aria-pressed is invalid on checkbox inputs");
 });
 
 test("A1: startup banner and retry actions use the shared button variants", async () => {
@@ -2134,14 +2135,17 @@ test("delete focus target picks the next row, then the previous one, then none",
   assert.equal(nextDeleteFocusTarget(["a", "b"], "missing"), null);
 });
 
-test("successful delete moves focus to the page-heading fallback", async () => {
+test("successful delete moves focus to a sibling row, then the page-heading fallback", async () => {
   const table = await source("AliasTable");
   for (const fragment of [
     "deletedAliasId?: string | null",
     "onDeleteFocusFallback?: () => void",
     "previousAliasIds",
     "handledDeleteId",
-    "onDeleteFocusFallback?.();",
+    "rowActionButtons",
+    "nextDeleteFocusTarget(previousIds, deletedAliasId)",
+    "if (target?.isConnected) target.focus();",
+    "else onDeleteFocusFallback?.();",
   ]) {
     assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
   }
@@ -2149,6 +2153,10 @@ test("successful delete moves focus to the page-heading fallback", async () => {
     "focus is only redirected when the deleted row dropped it");
   assert.ok(table.indexOf("if (!focusWasLost) return;") > table.indexOf("handledDeleteId.current = deletedAliasId;"),
     "a live focus elsewhere must not be stolen");
+  assert.ok(table.indexOf("nextDeleteFocusTarget(previousIds, deletedAliasId)") < table.indexOf("if (target?.isConnected) target.focus();"),
+    "the next row is computed before focusing it");
+  assert.ok(table.indexOf("if (target?.isConnected) target.focus();") < table.indexOf("else onDeleteFocusFallback?.();"),
+    "the heading fallback only runs when no sibling row action exists");
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   for (const fragment of [
     "const [deletedAliasId, setDeletedAliasId]",
@@ -3257,7 +3265,7 @@ test("R3: uninstall review guidance only uses an alert when the plan is blocked"
   assert.ok(uninstall.includes('<p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>'));
   for (const fragment of [
     "<Modal", 'labelledBy="uninstall-dialog-title"', "uninstall.retainSummary", "uninstall.purgeSummary",
-    "uninstall.purgeConfirmCheck", 'name="uninstall-purge-acknowledge"', "className=\"technical-details\"",
+    "uninstall.purgeCheck", 'name="uninstall-purge-acknowledge"', "className=\"technical-details\"",
     "uninstall.doneTitle", "uninstallOutcomeText(purge, language)", "uninstall.dangerTitle", "uninstall.dangerHint",
   ]) {
     assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
@@ -4950,7 +4958,7 @@ test("m-01/m-11/N-03: uninstall modes stack vertically and purge needs an explic
     "if (purge && !purgeAcknowledged) return;",
     'className="field-group uninstall-mode"',
     'name="uninstall-purge-acknowledge"',
-    "uninstall.purgeConfirmCheck",
+    "uninstall.purgeCheck",
     "purge && !purgeAcknowledged",
     'className="btn-danger btn-danger-solid"',
   ]) {
@@ -4960,11 +4968,13 @@ test("m-01/m-11/N-03: uninstall modes stack vertically and purge needs an explic
   const checkIndex = uninstall.indexOf('name="uninstall-purge-acknowledge"');
   const confirmIndex = uninstall.indexOf('className="btn-danger btn-danger-solid"');
   assert.ok(checkIndex > 0 && checkIndex < confirmIndex, "the acknowledgement precedes Confirm purge");
-  assert.equal(t("en", "uninstall.purgeConfirmCheck").includes("aliases.db"), false);
+  assert.equal(t("en", "uninstall.purgeCheck").includes("aliases.db"), false);
+  assert.equal(t("en", "uninstall.purgeCheck").includes("purge"), false,
+    "the purge acknowledgement uses user language, not CLI jargon");
   assert.equal(aliasCountLabel(1, "en"), "Showing 1 alias");
   assert.equal(aliasCountLabel(3, "en"), "Showing 3 aliases");
   assert.equal(aliasCountLabel(3, "zh"), "当前显示 3 个别名");
-  assert.match(t("zh", "uninstall.purgeConfirmCheck"), /永久删除/);
+  assert.match(t("zh", "uninstall.purgeCheck"), /永久删除/);
   const css = await stylesText();
   assert.match(ruleBody(css, ".uninstall-mode .choice-card {"), /display:\s*flex;/);
   assert.match(ruleBody(css, ".uninstall-mode .choice-card.is-selected {"), /border-color:\s*var\(--accent-border\);/);
@@ -5055,10 +5065,12 @@ test("m-02/N-05/M-15/N-01: list count, limit notice placement, collapsible tags 
     "selected.includes(tag)",
     "toggleTag(selected, tag)",
     "disabled={disabled}",
-    "aria-pressed={active}",
+    "checked={active}",
+    "triggerRef.current?.focus()",
   ]) {
     assert.ok(facet.includes(fragment), `TagFacet is missing ${fragment}`);
   }
+  assert.equal(facet.includes("aria-pressed"), false);
   assert.equal(t("en", "tagFacet.showAll", { count: 32 }), "Show all 32");
   assert.equal(t("zh", "tagFacet.showFewer"), "收起");
 

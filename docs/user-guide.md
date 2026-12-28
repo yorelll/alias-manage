@@ -389,7 +389,7 @@ GUI（Tauri 2，预发布）采用现代桌面布局：左侧为 240px 中性浅
   - **Advanced**：Config folder 的环境变量说明与示例命令（`ALIASMGR_CONFIG_DIR`）+ Copy example；配置目录在应用启动时固定，修改后需重启。
   - **Danger zone**：卸载入口（见第 9 节），独立于普通设置。
   - 未保存更改时，内容列底部出现吸顶保存条：显示 Unsaved changes 与“Other changes apply after saving.”，提供 Cancel / Reload / Save settings；Cancel 或 Reload 前会先确认（Keep editing / Discard changes），Escape 可关闭确认并恢复焦点。保存成功显示 Toast。
-- **卸载（应用内）**：Danger zone 的单行入口打开 **Uninstall Review Dialog**：选择 Keep my aliases（保留别名）或 Delete everything（删除全部数据），可展开“What exactly changes?”查看用户语言的影响清单（Your aliases / Generated shell files / The Alias Manager block in your shell profiles / Operation history）；点击 **Review impact** 后显示影响预览（loader 行、阻塞/警告、保留备份与配置；实现文件名仅在展开的 Technical details 中列出）；Purge 必须勾选 “I understand this permanently deletes my aliases.” 才能确认；完成后对话框内显示结果与 Close。
+- **卸载（应用内）**：Danger zone 的单行入口打开 **Uninstall Review Dialog**：选择 Keep my aliases（保留别名）或 Delete everything（删除全部数据），可展开“What exactly changes?”查看用户语言的影响清单（Your aliases / Generated shell files / The Alias Manager block in your shell profiles / Operation history）；点击 **Review uninstall**（Delete everything 模式下为 **Review purge**；中文分别为“查看卸载影响 / 查看清除影响”）后显示影响预览（loader 行、阻塞/警告、保留备份与配置；实现文件名仅在展开的 Technical details 中列出）；Delete everything 必须勾选 “I understand this permanently deletes my aliases.”（中文：“我了解这会永久删除我的别名。”）才能点击确认按钮（**Confirm uninstall** / **Confirm purge**）；完成后对话框内显示结果与 Close。
 
 GUI 不支持 `--allow-missing-loader`；目标 Shell 未启用/loader 无效时保存被拦截并保留草稿。真实 GUI 窗口的视觉/交互/可访问性验收为人工项。
 
@@ -452,7 +452,7 @@ JSON/TOML 信封：
 ### 9.1 应用内卸载
 
 - **CLI**：`aliasmgr uninstall [--retain | --purge-aliases] [--yes]`（见 4.8）。
-- **GUI**：Settings → Danger zone → **Uninstall…** 打开 Review Dialog，先选择 Keep my aliases（Retain）或 Delete everything（Purge），再 Review impact 查看用户语言的影响清单（技术文件名收在 Technical details），Purge 需勾选确认后执行；结果在对话框内显示。
+- **GUI**：Settings → Danger zone → **Uninstall…** 打开 Review Dialog，先选择 Keep my aliases（Retain）或 Delete everything（Purge），再点击 **Review uninstall** / **Review purge** 查看用户语言的影响清单（技术文件名收在 Technical details），Delete everything 需勾选 “I understand this permanently deletes my aliases.” 后执行确认；结果在对话框内显示。
 - **TUI**：`U`，Retain 默认，Purge 需第二次显式确认。
 
 语义：

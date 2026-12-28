@@ -48,6 +48,7 @@ export function Menu({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const close = (restoreFocus: boolean) => {
@@ -58,7 +59,10 @@ export function Menu({
   useEffect(() => {
     if (!open) return;
     const firstEnabled = items.findIndex((item) => !item.disabled);
-    (itemRefs.current[firstEnabled >= 0 ? firstEnabled : 0])?.focus();
+    // With every item disabled there is no focusable menuitem: put focus on the
+    // menu container so Escape/Tab and arrow keys still work there.
+    if (firstEnabled >= 0) itemRefs.current[firstEnabled]?.focus();
+    else menuRef.current?.focus();
     const onPointerDown = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -75,7 +79,12 @@ export function Menu({
 
   const onTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (isImeComposing(event)) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    if (open && event.key === "Escape") {
+      event.preventDefault();
+      close(true);
+      return;
+    }
+    if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       setOpen(true);
     }
@@ -88,7 +97,9 @@ export function Menu({
       event.preventDefault();
       close(true);
     } else if (event.key === "Tab") {
-      close(false);
+      // Put focus back on the trigger before the browser advances Tab, so the
+      // next stop is the control after the trigger instead of the page body.
+      close(true);
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
       focusItem(current + 1);
@@ -124,9 +135,11 @@ export function Menu({
       </button>
       {open && (
         <div
+          ref={menuRef}
           className={`menu-popover menu-align-${align}`}
           role="menu"
           aria-label={label}
+          tabIndex={-1}
           onKeyDown={onMenuKeyDown}
         >
           {items.map((item, index) => (

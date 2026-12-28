@@ -312,7 +312,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
                           onChange={(event) => setPurgeAcknowledged(event.target.checked)}
                           disabled={busy}
                         />
-                        <span>{t("uninstall.purgeConfirmCheck")}</span>
+                        <span>{t("uninstall.purgeCheck")}</span>
                       </label>
                     )}
                   </>
