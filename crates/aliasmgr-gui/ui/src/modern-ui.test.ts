@@ -15,12 +15,18 @@ import {
 
 const ui = (path: string) => new URL(`./${path}`, import.meta.url);
 
+/** Read source/CSS/guide text with LF line endings so contracts are stable on Windows checkouts (autocrlf). */
+async function readNormalized(url: URL): Promise<string> {
+  const text = await readFile(url, "utf8");
+  return text.split(String.fromCharCode(13) + String.fromCharCode(10)).join(String.fromCharCode(10));
+}
+
 async function source(name: string): Promise<string> {
-  return readFile(ui(`components/${name}.tsx`), "utf8");
+  return readNormalized(ui(`components/${name}.tsx`));
 }
 
 async function styles(): Promise<string> {
-  return readFile(ui("styles.css"), "utf8");
+  return readNormalized(ui("styles.css"));
 }
 
 function ruleBody(css: string, selector: string): string {
@@ -136,13 +142,13 @@ test("Icon: the inline icon set covers every literal icon used by the UI", async
     "components/UninstallPanel.tsx",
   ];
   for (const file of files) {
-    const text = await readFile(ui(file), "utf8");
+    const text = await readNormalized(ui(file));
     for (const match of text.matchAll(/<Icon\s+name="([a-z-]+)"/g)) {
       assert.ok(names.has(match[1]), `${file} uses unknown icon ${match[1]}`);
     }
   }
   // No package dependency was added for icons or UI primitives.
-  const pkg = JSON.parse(await readFile(ui("../package.json"), "utf8"));
+  const pkg = JSON.parse(await readNormalized(ui("../package.json")));
   assert.deepEqual(Object.keys(pkg.dependencies).sort(), ["@tauri-apps/api", "react", "react-dom"]);
 });
 
@@ -223,7 +229,7 @@ test("Toast: app-wide notifications use live roles, auto-dismiss success and kee
   ]) {
     assert.ok(toast.includes(fragment), `Toast is missing ${fragment}`);
   }
-  const app = await readFile(ui("App.tsx"), "utf8");
+  const app = await readNormalized(ui("App.tsx"));
   assert.ok(app.includes("<ToastProvider>") && app.includes("</ToastProvider>"));
   assert.ok(app.includes("const toast = useToast();"));
   assert.ok(app.includes('toast.push({') && app.includes("tone: \"success\""));
@@ -278,7 +284,7 @@ test("Alert, Badge, EmptyState, InfoTip and PageHeader primitives expose their A
 });
 
 test("App shell: grouped sidebar with Doctor badge, status popover and no status drawer", async () => {
-  const app = await readFile(ui("App.tsx"), "utf8");
+  const app = await readNormalized(ui("App.tsx"));
   for (const fragment of [
     "const NAV_GROUPS", "nav.groupWorkspace", "nav.groupSystem",
     "doctorAlerts", "refreshDoctorAlerts", 't("nav.doctorAlertAria"', "nav-badge",
@@ -303,7 +309,7 @@ test("App shell: grouped sidebar with Doctor badge, status popover and no status
 });
 
 test("Aliases page: single-row toolbar with tags popover, status filter and conditional reset", async () => {
-  const app = await readFile(ui("App.tsx"), "utf8");
+  const app = await readNormalized(ui("App.tsx"));
   const aliases = app.slice(app.indexOf("export function AliasesPage"), app.indexOf("export function PlaceholderPage"));
   for (const fragment of [
     'className="alias-toolbar"', 'className="alias-toolbar-filters"', "<SearchBar", "<TagFacet",
@@ -322,7 +328,7 @@ test("Aliases page: single-row toolbar with tags popover, status filter and cond
 });
 
 test("Aliases dialog flow: create/edit share one centered Dialog; delete uses AlertDialog", async () => {
-  const app = await readFile(ui("App.tsx"), "utf8");
+  const app = await readNormalized(ui("App.tsx"));
   const aliases = app.slice(app.indexOf("export function AliasesPage"), app.indexOf("export function PlaceholderPage"));
   const wizard = await source("AliasWizard");
   const table = await source("AliasTable");
@@ -418,7 +424,7 @@ test("Aliases table: five columns, switch status, tag overflow, sticky header an
 
 test("Settings IA: two-level navigation, General with Language first, Data dialogs, Advanced, Danger zone", async () => {
   const settings = await source("SettingsPanel");
-  const app = await readFile(ui("App.tsx"), "utf8");
+  const app = await readNormalized(ui("App.tsx"));
   assert.equal(settings.includes("page-section-nav"), false);
   for (const fragment of [
     "SETTINGS_NAV", 'id: "general"', 'id: "shell"', 'id: "data"', 'id: "advanced"', 'id: "danger"',
@@ -594,7 +600,7 @@ test("Responsive layout: compact top bar and table at 900px, single-column repor
 });
 
 test("Regression: dialog-adjacent navigation, errors, focus and Escape ownership are fixed", async () => {
-  const app = await readFile(ui("App.tsx"), "utf8");
+  const app = await readNormalized(ui("App.tsx"));
   const wizard = await source("AliasWizard");
   const setup = await source("ShellSetupWizard");
   const settings = await source("SettingsPanel");
@@ -708,7 +714,7 @@ test("Regression: dialog-adjacent navigation, errors, focus and Escape ownership
 
 test("Docs and language list: user guide covers the redesigned GUI flows", async () => {
   assert.deepEqual(LANGUAGES.map((option) => option.value), ["zh", "en"]);
-  const guide = await readFile(new URL("../../../../docs/user-guide.md", import.meta.url), "utf8");
+  const guide = await readNormalized(new URL("../../../../docs/user-guide.md", import.meta.url));
   for (const term of [
     "New alias", "Import", "Export", "Settings", "Data & backup", "Danger zone",
     "Details", "Doctor", "Shell integration", "Aliases", "Sync",
