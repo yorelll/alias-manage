@@ -768,13 +768,16 @@ test("settings shell panel reuses status, per-shell toggles and clear-override s
     "shellSetup.executable",
     "shellSetup.profile",
     "shellSetup.loaderTarget",
-    "shellSetup.disable",
-    "shellSetup.enable",
+    "shellSetup.toggleAria",
+    "shellSetup.moreActionsAria",
+    "shellSetup.update",
     "focusToken",
     "normalizeShellStatuses",
   ]) {
     assert.ok(panel.includes(fragment), `settings panel is missing ${fragment}`);
   }
+  assert.equal(panel.includes("{t(\"shellSetup.enable\")}"), false, "enable/disable moved into the switch");
+  assert.equal(panel.includes("{t(\"shellSetup.disable\")}"), false);
   assert.equal(panel.includes("appStatusesUsed"), false, "status adoption must not be one-shot");
   assert.equal(panel.includes("[field]: CLEAR_OVERRIDE"), false, "the sentinel must not drive the visible field");
   assert.match(panel, /value=\{override\.executable \?\? ""\}/);
@@ -824,10 +827,12 @@ test("settings shell panel reuses status, per-shell toggles and clear-override s
 test("loader impact dialog requires explicit confirmation and shows blockers, backup and data boundary", async () => {
   const dialog = await component("ShellLoaderDialog");
   for (const fragment of [
-    'role="dialog"',
-    'aria-modal="true"',
-    "aria-labelledby",
-    "data-testid=\"shell-loader-dialog\"",
+    'labelledBy="shell-loader-dialog-title"',
+    "busy={busy}",
+    "initialFocusRef={cancelRef}",
+    "onRequestClose={onCancel}",
+    "opener={opener}",
+    'testId="shell-loader-dialog"',
     "loaderActionLabel",
     "loaderBlockStateLabel",
     "loaderBlockChangeLabel",
@@ -857,6 +862,13 @@ test("loader impact dialog requires explicit confirmation and shows blockers, ba
   }
   assert.equal(/eval\(|new Function|child_process|dangerouslySetInnerHTML/.test(dialog), false);
   assert.equal(dialog.includes("original_definition"), false);
+  const modal = await component("Modal");
+  for (const fragment of [
+    'role={role}', 'aria-modal="true"', "aria-labelledby={labelledBy}", "aria-describedby={describedBy}",
+    "if (busyRef.current) return;", "isolateBackground", "resolveFocusTrapIndex", 'event.key === "Escape"',
+  ]) {
+    assert.ok(modal.includes(fragment), `Modal is missing ${fragment}`);
+  }
 });
 
 test("wizard labels shell options and blocks saves through the shared preflight", async () => {
@@ -978,42 +990,51 @@ test("shell setup surfaces never read raw profile text or execute commands", asy
   }
 });
 
-test("B2: loader dialog manages initial focus, Tab trap, Escape and background inertness", async () => {
+test("B2: loader dialog uses the shared modal for focus, Tab trap, Escape and background inertness", async () => {
   const dialog = await component("ShellLoaderDialog");
   for (const fragment of [
+    'from "./Modal"', "<Modal", 'labelledBy="shell-loader-dialog-title"', "busy={busy}",
+    "initialFocusRef={cancelRef}", "onRequestClose={onCancel}", "opener={opener}",
+    'testId="shell-loader-dialog"', "const cancelRef = useRef<HTMLButtonElement | null>(null);",
+    "ref={cancelRef}", "onClick={onConfirm}", "opener?: HTMLElement | null",
+    'role="alert"', 'data-testid="shell-loader-blocked"', 'data-testid="shell-loader-shared"',
+  ]) {
+    assert.ok(dialog.includes(fragment), `ShellLoaderDialog is missing ${fragment}`);
+  }
+  const modal = await component("Modal");
+  for (const fragment of [
     "document.activeElement",
-    "cancelRef.current?.focus()",
-    "opener?.isConnected",
-    "opener.focus()",
+    "const focusable = visibleFocusable(dialog);",
     "resolveFocusTrapIndex",
-    'event.key === "Escape"',
-    "busyRef.current",
-    "onCancelRef.current()",
+    "opener?.isConnected && opener !== document.body && !opener.hasAttribute(\"disabled\")",
+    "opener.focus()",
+    'if (event.key === "Escape") {',
+    "if (busyRef.current) return;",
+    "onRequestCloseRef.current?.();",
     'document.addEventListener("keydown", onKeyDown)',
     'document.removeEventListener("keydown", onKeyDown)',
     'setAttribute("inert", "")',
     'setAttribute("aria-hidden", "true")',
-    "restoreBackground()",
-    "if (opener?.isConnected && opener !== document.body && !opener.hasAttribute(\"disabled\")) opener.focus()",
-    "opener?: HTMLElement | null",
-    "dialogRef.current?.focus()",
+    "restoreBackground();",
+    "if (busy) dialogRef.current?.focus();",
     "aria-busy={busy || undefined}",
     "tabIndex={-1}",
-    'role="dialog"',
+    "role={role}",
     'aria-modal="true"',
-    "aria-labelledby",
-    'data-testid="shell-loader-dialog"',
+    "aria-labelledby={labelledBy}",
+    "aria-describedby={describedBy}",
+    "onMouseDown={onBackdropMouseDown}",
   ]) {
-    assert.ok(dialog.includes(fragment), `ShellLoaderDialog is missing ${fragment}`);
+    assert.ok(modal.includes(fragment), `Modal is missing ${fragment}`);
   }
   // Escape is ignored while busy and background isolation is cleaned up.
-  const escapeIndex = dialog.indexOf('if (event.key === "Escape")');
-  const busyGuard = dialog.indexOf("if (busyRef.current) return;", escapeIndex);
-  const cancelCall = dialog.indexOf("onCancelRef.current();", escapeIndex);
+  const escapeIndex = modal.indexOf('if (event.key === "Escape") {');
+  const busyGuard = modal.indexOf("if (busyRef.current) return;", escapeIndex);
+  const cancelCall = modal.indexOf("onRequestCloseRef.current?.();", escapeIndex);
   assert.ok(busyGuard > escapeIndex && cancelCall > busyGuard, "Escape must be gated by busy before cancelling");
-  assert.ok(dialog.indexOf("removeEventListener") < dialog.indexOf("restoreBackground();"),
+  assert.ok(modal.indexOf("removeEventListener") < modal.indexOf("restoreBackground();"),
     "keydown listener and background inertness must both be restored on cleanup");
-  assert.ok(dialog.indexOf("restoreBackground();") < dialog.indexOf("opener.focus()"),
+  assert.ok(modal.indexOf("restoreBackground();") < modal.indexOf("opener.focus()"),
     "background must be restored before focus returns to the trigger");
   const panel = await component("ShellSettingsPanel");
   for (const fragment of [
@@ -1043,9 +1064,11 @@ test("C7: shell loader actions keep their disabled reason visible and described"
     assert.ok(panel.includes(fragment), `shell settings panel is missing ${fragment}`);
   }
   const described = panel.match(/aria-describedby=\{loaderReason \? loaderReasonId : undefined\}/g) || [];
-  assert.equal(described.length, 3, "Update setup and both loader actions reference the visible reason");
-  assert.ok(panel.indexOf("id={loaderReasonId}") < panel.indexOf("aria-describedby={loaderReason ? loaderReasonId"),
-    "the reason element precedes the buttons that describe it");
+  assert.equal(described.length, 1, "the enable switch references the visible reason");
+  assert.ok(panel.includes("describedBy={loaderReason ? loaderReasonId : undefined}"),
+    "the actions menu carries the same visible reason");
+  assert.ok(panel.indexOf("id={loaderReasonId}") > panel.indexOf("data-shell={status.shell}"),
+    "the visible reason lives inside the shell row that references it");
   assert.equal(panel.includes('{status.wsl && <p className="hint warning">'), false,
     "the WSL reason is folded into the single described reason line");
 });
@@ -1167,9 +1190,16 @@ test("B2: startup banner and setup wizard actions name their shell context", asy
   for (const fragment of [
     'aria-label={loading ? t("shellSetup.scanning") : t("shellSetup.rescanWizardAria")}',
     ': t("shellSetup.rescan")}',
-    ': t("shellSetup.preview")}',
+    ': t("shellSetup.next")}',
     ': t("shellSetup.apply")}',
     ': t("shellSetup.skip")}',
+    '{t("shellSetup.back")}',
+    '{t("shellSetup.finish")}',
+    't("shellSetup.stepChoose")',
+    't("shellSetup.stepPreview")',
+    't("shellSetup.stepResult")',
+    "initialFocusRef={firstRun ? titleRef : undefined}",
+    'labelledBy="shell-setup-title"',
   ]) {
     assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
   }
@@ -1268,7 +1298,7 @@ test("M-12: setup error codes distinguish missing executable/profile and keep wo
       "data-testid={`shell-editor-error-${status.shell}`}",
       "title={override.executable || status.executable || \"\"}",
       "title={override.profile || status.loader_target || plan?.defaultProfile || \"\"}",
-      "disabled={busy !== null || status.wsl || !status.loader_target}",
+      "disabled: status.wsl || !status.loader_target",
     ]) {
       assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
     }

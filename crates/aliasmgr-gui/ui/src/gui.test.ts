@@ -658,17 +658,19 @@ test("settings language draft applies immediately, cancel restores, and save per
 test("uninstall risk summaries distinguish retain and purge while protecting targets", () => {
   const retain = uninstallRiskSummary(false, "en");
   const purge = uninstallRiskSummary(true, "en");
-  assert.ok(retain.kept.some((item) => /Alias database/.test(item)));
-  assert.ok(retain.removed.some((item) => /loader block/.test(item)));
-  assert.ok(purge.removed.some((item) => /Alias database/.test(item)));
-  assert.ok(purge.removed.some((item) => /Generated shell definition files/.test(item)));
+  assert.ok(retain.kept.some((item) => /Your aliases/.test(item)));
+  assert.ok(retain.removed.some((item) => /Alias Manager block/.test(item)));
+  assert.ok(purge.removed.some((item) => /Your aliases/.test(item)));
+  assert.ok(purge.removed.some((item) => /Generated shell files/.test(item)));
+  assert.ok(![...retain.kept, ...retain.removed, ...purge.kept, ...purge.removed].some((item) => /aliases\.db|operation\.journal|\.lock/.test(item)),
+    "risk lists use user language, never implementation file names");
   assert.ok(retain.protected.join(" ").includes("never deleted"));
   assert.ok(purge.protected.join(" ").includes("never deleted"));
   assert.notDeepEqual(retain, purge);
   const retainZh = uninstallRiskSummary(false, "zh");
   const purgeZh = uninstallRiskSummary(true, "zh");
-  assert.ok(retainZh.kept.some((item) => /别名数据库/.test(item)));
-  assert.ok(retainZh.removed.some((item) => /加载器区块/.test(item)));
+  assert.ok(retainZh.kept.some((item) => /你的别名/.test(item)));
+  assert.ok(retainZh.removed.some((item) => /加载器片段/.test(item)));
   assert.ok(purgeZh.protected.join(" ").includes("绝不会被删除"));
   assert.ok(retainZh.kept.every((item) => /[一-鿿]/.test(item)));
 });
@@ -759,26 +761,27 @@ test("uninstall preview normalization reports loader blocks, purge deletions, re
 test("uninstall outcome copy is localized and matches the retain/purge contract", () => {
   const retainEn = uninstallOutcomeText(false, "en");
   const purgeEn = uninstallOutcomeText(true, "en");
-  assert.match(retainEn, /removed its marked loader block/);
-  assert.match(retainEn, /keeping the alias database/);
-  assert.match(retainEn, /aliases\.db\.open\.lock/);
-  assert.match(retainEn, /generated definition files, journal, config\.toml, backups/);
-  assert.match(purgeEn, /removed its marked loader block/);
-  assert.match(purgeEn, /generated definition files, database \(aliases\.db\), its open lock file \(aliases\.db\.open\.lock\), and operation journal/);
-  assert.match(purgeEn, /Config\.toml, backups, and referenced target files were not touched/);
+  assert.match(retainEn, /Removed shell integration/);
+  assert.match(retainEn, /Aliases, generated files, settings, backups/);
+  assert.match(purgeEn, /Removed shell integration/);
+  assert.match(purgeEn, /aliases and operation history/);
+  assert.match(purgeEn, /Settings, backups and referenced target files were kept/);
+  for (const text of [retainEn, purgeEn]) {
+    assert.doesNotMatch(text, /aliases\.db|operation\.journal|\.lock|config\.toml/,
+      "uninstall result copy must not leak implementation file names (N-02)");
+  }
   assert.doesNotMatch(retainEn, /shim/i);
   assert.doesNotMatch(purgeEn, /shim|owned backup/i);
   assert.doesNotMatch(retainEn, /[一-鿿]/);
   assert.doesNotMatch(purgeEn, /[一-鿿]/);
   const retainZh = uninstallOutcomeText(false, "zh");
   const purgeZh = uninstallOutcomeText(true, "zh");
-  assert.match(retainZh, /标记加载器区块/);
-  assert.match(purgeZh, /标记加载器区块/);
-  assert.match(purgeZh, /数据库/);
-  assert.match(purgeZh, /aliases\.db\.open\.lock/);
-  assert.match(retainZh, /aliases\.db\.open\.lock/);
-  assert.match(retainZh, /config\.toml、备份/);
-  assert.match(purgeZh, /config\.toml、备份和被引用的目标文件未受影响/);
+  assert.match(retainZh, /已移除 Shell 集成/);
+  assert.match(purgeZh, /已移除 Shell 集成/);
+  assert.match(purgeZh, /别名/);
+  assert.match(purgeZh, /设置、备份和被引用的目标文件均已保留/);
+  assert.doesNotMatch(retainZh, /aliases\.db|operation\.journal|\.lock/);
+  assert.doesNotMatch(purgeZh, /aliases\.db|operation\.journal|\.lock/);
   assert.doesNotMatch(retainZh, /应用垫片/);
   assert.doesNotMatch(purgeZh, /应用垫片/);
   assert.doesNotMatch(purgeZh, /Referenced target files/);
@@ -799,33 +802,61 @@ test("AliasWizard exposes complete create/edit fields, preview, and draft-preser
     "wizard.fixedArgumentAria", "wizard.addArgument", "wizard.envKeyAria", "wizard.addVariable",
     "working_directory", "TagInput", "wizard.showAdvanced", "preview_alias", "previewAliasArgs",
     "normalizePreviewSnippets", "latestPreviewResponse", "previewToken", "invalidatePreview",
-    "nameRef", "isConnected", "common.cancel", "common.save", "wizard.unableToSave", "role=\"alert\"",
-    "disabled={saving}",
+    "nameRef", "common.cancel", "wizard.saveAlias", "wizard.saveChanges", "wizard.unableToSave",
+    "role=\"alert\"", "disabled={saving}",
+    // The form now lives in a centered modal dialog with shared focus handling.
+    'from "./Modal"', "<Modal", 'labelledBy="alias-wizard-title"', "busy={saving}",
+    "initialFocusRef={nameRef}", "onRequestClose={handleRequestClose}", "ModalHeader", "ModalFooter",
+    'className="form-section"', "form-section-collapsible", "wizard.sectionBasics",
+    "wizard.sectionBehavior", "wizard.sectionAdvanced", "wizard.sectionPreview",
   ]) {
     assert.ok(wizard.includes(fragment), `wizard is missing ${fragment}`);
   }
   assert.equal(wizard.includes("raw_shell_command"), false);
-  assert.match(wizard, /nameRef\.current\?\.focus\(\)/);
-  assert.match(wizard, /opener\?\.isConnected/);
+  const modal = await source("Modal");
+  for (const fragment of [
+    'role={role}', 'aria-modal="true"', "aria-labelledby={labelledBy}", "aria-describedby={describedBy}",
+    'document.addEventListener("keydown", onKeyDown)', "resolveFocusTrapIndex", "isImeComposing(event)",
+    'event.key === "Escape"', "if (busyRef.current) return;", "isolateBackground", "restoreBackground();",
+    "opener?.isConnected", "opener.focus()", "focusable[targetIndex]?.focus()", "tabIndex={-1}",
+  ]) {
+    assert.ok(modal.includes(fragment), `Modal is missing ${fragment}`);
+  }
   assert.equal(/dangerouslySetInnerHTML|eval\(|new Function/.test(wizard), false);
 });
 
-test("AliasTable renders every required column, tooltip, expansion, and action", async () => {
+test("AliasTable renders the five-column layout, details sheet, switch and action menu", async () => {
   const table = await source("AliasTable");
-  for (const header of ["table.name", "table.target", "table.description", "table.tags", "table.status", "table.actions"]) {
+  for (const header of ["table.name", "table.description", "table.tags", "table.status", "table.actions"]) {
     assert.ok(table.includes(`t("${header}")`), `table is missing ${header}`);
   }
-  // Target type and shells are secondary metadata: they live in the expandable
-  // details row instead of widening the main table past the default window.
+  // Target is a secondary line under the name instead of its own column.
   assert.equal(table.includes('t("table.targetType")'), false, "target type must not be a main-table column");
   assert.equal(table.includes('t("table.shells")'), false, "shells must not be a main-table column");
+  assert.equal(table.includes("col-details"), false, "the overlapping Details column is removed");
+  assert.equal(table.includes("btn-details"), false, "details open from the row/name, not a text button");
   for (const fragment of [
     "title={alias.description}", "table-scroll", "alias.shells.map", "alias.enabled",
-    "table.confirmDelete", "pathModeLabel", "working_directory", "environment", "fixed_args",
-    'role="region"', 'aria-label={t("table.scrollRegion")}', "tabIndex={0}", "colSpan={7}",
+    "t(\"table.target\")", "pathModeLabel", "working_directory", "environment", "fixed_args",
+    'role="region"', 'aria-label={t("table.scrollRegion")}', "tabIndex={0}",
     't("detail.targetType")', 't("detail.shells")',
+    'from "./Modal"', "AliasDetailsSheet", 'variant="sheet"', 'className="alias-name-button"',
+    'alias-name-chevron', "TAG_PREVIEW_LIMIT", "tag-chip-more", "environmentDisplayValue",
+    'from "./Switch"', "<Switch", 'from "./Menu"', "<Menu", "row-action-edit",
+    't("table.enabledSwitchAria"', 't("table.rowMenuAria"', 't("table.tagsOverflowAria"',
   ]) {
     assert.ok(table.includes(fragment), `table is missing ${fragment}`);
+  }
+  const confirm = await source("ConfirmDialog");
+  for (const fragment of ['role="alertdialog"', "initialFocusRef={cancelRef}", "onRequestClose={onCancel}", "btn-danger btn-danger-solid", "busy || undefined"]) {
+    assert.ok(confirm.includes(fragment), `ConfirmDialog is missing ${fragment}`);
+  }
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  for (const fragment of ['t("table.deleteTitle"', 't("table.deleteBody"', 't("table.deleteConfirm"', "ConfirmDialog", "<ConfirmDialog"]) {
+    assert.ok(app.includes(fragment), `App delete confirmation is missing ${fragment}`);
+  }
+  for (const removed of ["colSpan={7}", "pendingDeleteId", "confirmDeleteDisabled", "table.deleteArming", "DeleteArming"]) {
+    assert.equal(table.includes(removed), false, `table still renders the removed inline delete flow: ${removed}`);
   }
 });
 
@@ -846,24 +877,31 @@ test("DoctorPanel scans overrides and copies desensitized metadata only", async 
   assert.equal(/eval\(|new Function|child_process/.test(doctor), false);
 });
 
-test("ImportPanel uses a real file picker and content commands without persistence before confirm", async () => {
+test("ImportDialog uses a real file picker and content commands without persistence before confirm", async () => {
   const importer = await source("ImportPanel");
   for (const fragment of [
     'type="file"', 'id="import-file-input"', 'accept=".json,.toml"', "selected.text()", "import_preview_content",
     "import_confirm_content", "importContentArgs", "importReportView", "onImported",
-    "import.confirm", "import.previewOnly", "common.cancel", "import.imported", "import.skipped", "import.warnings", "import.unsupported",
+    "import.importButton", "import.previewOnly", "common.cancel", "import.imported", "import.skipped", "import.warnings", "import.unsupported",
     'disabled={busy === "confirm"}', 'aria-busy={busy === "confirm"}',
+    // Three-step dialog: choose file -> review report -> result.
+    'from "./Modal"', "<Modal", 'labelledBy="import-dialog-title"', "ModalHeader", "ModalFooter",
+    'testId="import-dialog"', 'className="step-indicator"', "import.stepChoose", "import.stepReview", "import.stepDone",
+    "import.dialogTitle", "import.dialogSubtitle", "import.readyToImport", "import.doneTitle",
+    "import.importedCount", "import.skippedCount", "import.warningsCount", "import.unsupportedCount",
+    "Badge",
   ]) {
     assert.ok(importer.includes(fragment), `import panel is missing ${fragment}`);
   }
   assert.ok(importer.indexOf("import_preview_content") < importer.indexOf("import_confirm_content"));
-  const resetStart = importer.indexOf("onClick={reset}");
-  const resetButton = importer.slice(importer.lastIndexOf("<button", resetStart), importer.indexOf("</button>", resetStart));
-  assert.ok(resetButton.includes('{t("common.cancel")}'), "Cancel keeps its label while importing");
-  assert.equal(resetButton.includes("import.importingShort"), false, "importing copy must not replace Cancel");
-  const confirmStart = importer.indexOf("onClick={confirm}");
+  const cancelStart = importer.indexOf("onClick={close}");
+  const cancelButton = importer.slice(importer.lastIndexOf("<button", cancelStart), importer.indexOf("</button>", cancelStart));
+  assert.ok(cancelButton.includes('{t("common.cancel")}'), "Cancel keeps its label while importing");
+  assert.equal(cancelButton.includes("import.importingShort"), false, "importing copy must not replace Cancel");
+  assert.ok(cancelButton.includes('disabled={busy === "confirm"}'), "Cancel is only disabled while the import runs");
+  const confirmStart = importer.indexOf("onClick={() => void confirm()}");
   const confirmButton = importer.slice(importer.lastIndexOf("<button", confirmStart), importer.indexOf("</button>", confirmStart));
-  assert.ok(confirmButton.includes('busy === "confirm" ? t("import.importingShort") : t("import.confirm")'));
+  assert.ok(confirmButton.includes('t("import.importingShort")') && confirmButton.includes('t("import.importButton"'));
   assert.ok(confirmButton.includes('aria-busy={busy === "confirm"}'));
 });
 
@@ -908,21 +946,30 @@ test("GeneratedFilePanel offers shell selection, preview, reload command, and co
   }
 });
 
-test("Sync page hosts ImportPanel and GeneratedFilePanel; navigation order is unchanged", async () => {
+test("Sync page focuses on generated files; Import/Export moved to dialogs and nav is grouped", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.match(app, /page !== "sync"[^]*<GeneratedFilePanel \/><ImportPanel onImported=\{invalidateAliasData\} \/>/,
-    "Sync is the page's primary panel; Import is secondary below it");
-  assert.match(app, /NAV_ITEMS\.map/);
+  assert.match(app, /page !== "sync"[^]*<PageHeader title=\{i18n\.t\("sync\.title"\)\} subtitle=\{i18n\.t\("sync\.subtitle"\)\} \/>[^]*<GeneratedFilePanel \/>/,
+    "Sync focuses on generated files and reload commands");
+  const syncStart = app.indexOf('page !== "sync"');
+  const syncEnd = app.indexOf('page !== "doctor"', syncStart);
+  const syncBody = app.slice(syncStart, syncEnd);
+  assert.equal(syncBody.includes("ImportPanel"), false, "Import no longer lives inside the Sync page");
+  assert.match(app, /importOpen && <ImportPanel onClose=\{\(\) => setImportOpen\(false\)\} onImported=\{invalidateAliasData\} \/>/,
+    "the Aliases/Settings Import action opens the shared modal dialog");
+  assert.match(app, /exportOpen && <ExportDialog onClose=\{\(\) => setExportOpen\(false\)\} \/>/,
+    "Export opens from Data & backup as a dialog");
+  assert.match(app, /NAV_GROUPS\.map/);
+  assert.match(app, /nav\.groupWorkspace/);
+  assert.match(app, /nav\.groupSystem/);
   assert.match(app, /hidden=\{page !== "aliases"\}/);
   assert.match(app, /refreshToken=\{dataVersion\}/);
   assert.match(app, /onUninstalled=\{invalidateAliasData\}/);
   assert.match(app, /statusShellText\(status, language\)/);
-  assert.match(app, /t\("aliases.clearFilters"\)/);
-  assert.match(app, /onOpenImport/);
+  assert.match(app, /t\("aliases\.clearFilters"\)/);
+  assert.match(app, /onOpenImport=\{openImportDialog\}/);
   assert.match(app, /nextDataVersion/);
-  assert.match(app, /import-file-input/);
-  assert.match(app, /import-file-choose/);
-  assert.match(app, /fileInput\.focus\(\)/);
+  assert.match(app, /doctorAlerts/);
+  assert.equal(app.includes("StatusDrawer"), false, "the bottom status drawer is removed in favour of the sidebar popover");
 });
 
 test("external CLI writes become visible on page switches and focus without clobbering drafts", async () => {
@@ -1238,7 +1285,7 @@ test("accessibility styles provide focus-visible, horizontal table scroll, and r
   assert.ok(css.includes("overflow-x: auto"));
   assert.ok(css.includes("min-width: 760px"));
   assert.ok(css.includes("table-layout: fixed"));
-  assert.ok(css.includes("@media (max-width: 980px)"));
+  assert.ok(css.includes("@media (max-width: 900px)"));
   assert.equal(css.includes("min-width: 940px"), false, "the 940px floor must not reintroduce default-window overflow");
   assert.equal(css.includes("@media (max-width: 760px)"), false, "the 760px breakpoint is below the 860px minimum window");
   assert.equal(css.includes("@media (max-width: 940px)"), false, "the compact breakpoint must cover the 660px table plus sidebar");
@@ -1766,10 +1813,14 @@ test("A1: one base button layer styles native controls everywhere", async () => 
   assert.equal(css.includes(".panel button, .alias-wizard button, .alias-table button"), false,
     "container-scoped button styling must not leave controls outside panels unstyled");
   assert.equal(css.includes(".panel button:hover"), false);
-  assert.match(ruleBody(css, ".btn-add-alias {"), /cursor:\s*pointer;/);
-  assert.match(ruleBody(css, ".btn-primary {"), /cursor:\s*pointer;/);
-  assert.match(ruleBody(css, ".btn-secondary {"), /cursor:\s*pointer;/);
-  assert.match(ruleBody(css, ".tag-facet button.selected {"), /background:\s*var\(--accent\);/);
+  // Shared variant layer: primary, secondary, ghost and danger all opt into a pointer cursor.
+  assert.match(css, /\.btn-primary, \.btn-add-alias \{[^}]*cursor:\s*pointer;/);
+  assert.match(css, /\.btn-secondary \{[^}]*cursor:\s*pointer;/);
+  assert.match(css, /\.btn-ghost \{[^}]*cursor:\s*pointer;/);
+  assert.match(css, /\.btn-danger \{[^}]*cursor:\s*pointer;/);
+  // Active filter state is drawn with the single accent token.
+  assert.match(ruleBody(css, ".tag-filter-trigger.is-active {"), /border-color:\s*var\(--accent-border\);/);
+  assert.match(ruleBody(css, ".tag-filter-trigger.is-active {"), /background:\s*var\(--accent-soft\);/);
   assert.match(css, /--accent:\s*#3269d6;/);
 });
 
@@ -1790,12 +1841,12 @@ test("A1: tag filters expose a labelled group and pressed state", async () => {
 test("A1: startup banner and retry actions use the shared button variants", async () => {
   const banner = await source("ShellStartupBanner");
   assert.ok(banner.includes('className="btn-primary" onClick={onOpenSetup}'));
-  assert.match(banner, /className="btn-secondary"\s+onClick=\{\(event\) => \{[\s\S]*?lastTriggerRef\.current = resolveBusyTrigger\(event\.currentTarget\);[\s\S]*?onIgnore\(shell\);[\s\S]*?\}\}/);
-  assert.match(banner, /className="btn-secondary"\s+onClick=\{\(event\) => void disable\(shell, event\.currentTarget\)\}/);
-  assert.match(banner, /className="btn-secondary"\s+onClick=\{\(event\) => void ignoreDetected\(event\.currentTarget\)\}/);
-  assert.match(banner, /className="btn-secondary"\s+onClick=\{acknowledge\}/);
+  assert.match(banner, /className="btn-secondary btn-sm"\s+onClick=\{\(event\) => \{[\s\S]*?lastTriggerRef\.current = resolveBusyTrigger\(event\.currentTarget\);[\s\S]*?onIgnore\(shell\);[\s\S]*?\}\}/);
+  assert.match(banner, /className="btn-ghost btn-sm"\s+onClick=\{\(event\) => void disable\(shell, event\.currentTarget\)\}/);
+  assert.match(banner, /className="btn-secondary btn-sm"\s+onClick=\{\(event\) => void ignoreDetected\(event\.currentTarget\)\}/);
+  assert.match(banner, /className="btn-secondary btn-sm"\s+onClick=\{acknowledge\}/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.match(app, /ref=\{startupRetryButtonRef\}[\s\S]*?className="btn-secondary"[\s\S]*?aria-label=\{i18n\.t\("shellSetup\.retryAria"\)\}[\s\S]*?onClick=\{\(\) => void retryShellState\(\)\}/);
+  assert.match(app, /ref=\{startupRetryButtonRef\}[\s\S]*?className="btn-secondary btn-sm"[\s\S]*?aria-label=\{i18n\.t\("shellSetup\.retryAria"\)\}[\s\S]*?onClick=\{\(\) => void retryShellState\(\)\}/);
 });
 
 test("A2: every previously ghost class now has a CSS rule", async () => {
@@ -1814,7 +1865,7 @@ test("A2: every previously ghost class now has a CSS rule", async () => {
     ".uninstall-impact",
     ".restriction-paths",
     ".shell-settings",
-    ".btn-details",
+    ".alias-name-button",
     ".copy-feedback",
     ".discard-confirm",
   ]) {
@@ -1825,28 +1876,25 @@ test("A2: every previously ghost class now has a CSS rule", async () => {
   assert.match(css, /--radius-pill:\s*999px;/);
   const warning = ruleBody(css, ".hint.warning {");
   assert.match(warning, /color:\s*var\(--warning\);/);
-  assert.match(css, /--warning:\s*#7a4a00;/);
+  assert.match(css, /--warning:\s*#b45309;/);
   assert.notEqual(warning.match(/color:\s*var\((--[a-z-]+)\)/)?.[1], "--text-muted",
     "warning copy must not share the muted hint token");
 });
 
-test("A3: table buttons, status and tags stay on one line without widening the table", async () => {
+test("A3: five-column aliases table keeps rows compact and fixed-layout", async () => {
   const css = await stylesText();
-  const header = ruleBody(css, ".alias-table th {");
+  const header = ruleBody(css, ".alias-table thead th {");
   assert.equal(/white-space:\s*nowrap/.test(header), false,
-    "headers may wrap so long uppercase labels do not widen the table");
+    "headers may wrap so long labels do not widen the table");
+  assert.match(header, /position:\s*sticky;/);
   assert.equal(css.includes(".cell-target-type"), false,
     "the removed target-type column must not leave dead cell rules behind");
+  assert.equal(css.includes(".col-details"), false, "the overlapping Details column is removed");
   const actions = ruleBody(css, ".alias-actions {");
-  assert.match(actions, /flex-wrap:\s*wrap;/);
-  assert.equal(/width:\s*146px/.test(actions), false,
-    "the actions column no longer forces Delete onto a second line");
+  assert.match(actions, /flex-wrap:\s*nowrap;/);
   assert.match(ruleBody(css, ".status-text {"), /white-space:\s*nowrap;/);
   assert.match(ruleBody(css, ".tag-chip, .tag-chip-list button {"), /white-space:\s*nowrap;/);
   assert.match(css, /\.alias-table button, \.alias-actions button, \.btn-details \{ white-space: nowrap; \}/);
-  assert.match(css, /\.alias-actions button \{ min-width: 0; padding: var\(--space-1\) var\(--space-1-5\); min-height: 28px; font-size: var\(--font-sm\); \}/,
-    "compact action buttons keep Disable, Edit and Delete on one line",
-  );
   assert.match(css, /--font-md:\s*14px;/);
   assert.match(css, /--space-1:\s*4px;/);
   assert.match(css, /--space-1-5:\s*6px;/);
@@ -1854,50 +1902,37 @@ test("A3: table buttons, status and tags stay on one line without widening the t
     "fixed layout gives every column a stable width in every language");
   assert.ok(css.includes(".alias-table { min-width: 760px; }"), "the table keeps a readable floor at the minimum window");
   assert.match(css, /\.alias-table \.col-description \{ width: auto; \}/);
-  // F-04: verify the column width budget rather than only checking a CSS string.
+  // Width budget: Name 28%, Tags 18%, Description flexible; Status 92px, Actions 88px.
   const widthPx = (selector: string, pattern: RegExp): number => {
     const body = ruleBody(css, selector);
     const match = body.match(pattern);
     assert.ok(match, `missing width in ${selector}`);
     return Number(match[1]);
   };
-  const detailsWidth = widthPx(".alias-table .col-details {", /width:\s*(\d+)px;/);
   const statusWidth = widthPx(".alias-table .col-status {", /width:\s*(\d+)px;/);
   const actionsWidth = widthPx(".alias-table .col-actions {", /width:\s*(\d+)px;/);
   const namePct = widthPx(".alias-table .col-name {", /width:\s*(\d+)%/);
-  const targetPct = widthPx(".alias-table .col-target {", /width:\s*(\d+)%/);
   const tagsPct = widthPx(".alias-table .col-tags {", /width:\s*(\d+)%/);
   const spaceMatch = css.match(/--space-2:\s*(\d+)px;/);
   assert.ok(spaceMatch, "space-2 token must exist");
   const cellPadding = Number(spaceMatch[1]);
   assert.ok(ruleBody(css, ".alias-table th, .alias-table td {").includes("padding: var(--space-2) var(--space-2);"));
-  assert.equal(actionsWidth, 200);
-  // Inner width available to the action buttons (cell padding on both sides).
-  const actionsInner = actionsWidth - 2 * cellPadding;
-  // Conservative 7px/char for 13px labels plus 2*padding(4px) + 2px border; worst case is
-  // "Confirm delete" + "Cancel" in the pending state, and Disable+Edit+Delete normally.
-  const buttonWidth = (label: string): number => label.length * 7 + 2 * 4 + 2;
-  const normalRow = ["Disable", "Edit", "Delete"].reduce((sum, label) => sum + buttonWidth(label), 0) + 2 * 6;
-  const pendingRow = buttonWidth("Confirm delete") + buttonWidth("Cancel") + 6;
-  assert.ok(normalRow <= actionsInner, `normal actions row ${normalRow}px must fit ${actionsInner}px`);
-  assert.ok(pendingRow <= actionsInner, `pending actions row ${pendingRow}px must fit ${actionsInner}px`);
-  // Width budget at the default 1100x720 window (220 sidebar, 2*32 page padding)
-  // and the 860x560 minimum window (compact nav, 2*16 page padding).
-  const fixed = detailsWidth + statusWidth + actionsWidth;
-  const flexible = (namePct + targetPct + tagsPct) / 100;
+  // Name carries the alias name plus the command sub-line, so it is the widest fixed column.
+  assert.ok(namePct > tagsPct);
+  assert.ok(tagsPct > 0 && namePct + tagsPct < 60);
+  assert.ok(statusWidth >= 80 && actionsWidth >= 72, "status switch and action buttons fit comfortably");
+  const fixed = statusWidth + actionsWidth;
+  const flexible = (namePct + tagsPct) / 100;
   const descriptionAt = (content: number): number => content - fixed - content * flexible;
-  assert.ok(descriptionAt(1100 - 220 - 64) >= 180, `default window description ${descriptionAt(1100 - 220 - 64)}px`);
-  assert.ok(descriptionAt(860 - 32) >= 180, `minimum window description ${descriptionAt(860 - 32)}px`);
-  assert.ok(descriptionAt(1120) >= 300, `wide window description ${descriptionAt(1120)}px`);
+  assert.ok(descriptionAt(760) >= 180, `minimum table description ${descriptionAt(760)}px`);
+  assert.ok(descriptionAt(1100 - 240 - 64) >= 180, "default window keeps the description readable");
+  assert.ok(descriptionAt(1400) >= 300, "wide window gives descriptions room to breathe");
+  assert.ok(cellPadding > 0);
   assert.match(css, /\.alias-table \.cell-name, \.alias-table \.cell-target \{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/,
     "long names and targets truncate with a tooltip instead of wrapping letter by letter");
   assert.match(css, /\.alias-table \.cell-description \{ overflow-wrap: anywhere; \}/);
-  assert.match(css, /\.cell-clamp \{[\s\S]*?-webkit-line-clamp: 3;/,
-    "long descriptions are clamped to three lines");
-  assert.equal(css.includes(".cell-target, .cell-description { overflow-wrap: anywhere; }"), false,
-    "the lower-specificity long-text rule would be overridden by .alias-table td");
-  assert.equal(css.includes(".alias-table td { overflow-wrap: anywhere; }"), false,
-    "anywhere wrapping must be limited to long-text cells");
+  assert.match(css, /\.cell-clamp \{[\s\S]*?-webkit-line-clamp: 2;/,
+    "long descriptions are clamped to two lines");
   const table = await source("AliasTable");
   for (const fragment of ['className="tag-chip-list"', 'className="tag-chip"', 'className="cell-clamp"', "<colgroup>", "col-description", "title={alias.name}", "title={alias.executable}", "title={alias.description}"]) {
     assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
@@ -1913,7 +1948,8 @@ test("A3: table buttons, status and tags stay on one line without widening the t
 test("A4: focus rings, sidebar state and disabled controls meet contrast", async () => {
   const css = await stylesText();
   assert.match(css, /--focus-ring-on-dark:\s*#8ab4ff;/);
-  assert.match(css, /\.sidebar :focus-visible \{ outline-color: var\(--focus-ring-on-dark\); \}/);
+  // The light sidebar uses the global accent focus ring; active state keeps a left accent bar.
+  assert.match(css, /:where\(button, input, select, textarea, summary, a, \[tabindex\]\):focus-visible \{/);
   const active = ruleBody(css, ".sidebar-nav-item.active {");
   assert.match(active, /inset 3px 0 0/);
   assert.match(active, /background:\s*var\(--surface-sidebar-active\);/);
@@ -1922,10 +1958,11 @@ test("A4: focus rings, sidebar state and disabled controls meet contrast", async
   assert.ok(sidebarActive && sidebarHover, "sidebar state tokens must be defined");
   assert.notEqual(sidebarActive, sidebarHover,
     "active navigation state must differ from hover");
+  assert.match(css, /--surface-sidebar:\s*#fafafa;/, "the sidebar is a neutral light surface, not dark navy");
   assert.match(css, /--disabled-bg:\s*#e9edf4;/);
   assert.match(css, /--disabled-fg:\s*#5f6b7f;/);
   assert.match(css, /button:disabled,[\s\S]*?opacity:\s*1;/);
-  assert.equal(css.includes("opacity: .55"), false, "disabled buttons must not fade below contrast");
+  assert.equal(css.includes("opacity: .55"), false, "disabled controls must not fade below contrast");
   assert.equal(css.includes("opacity: .5"), false, "table action disabled state must not use opacity");
 });
 
@@ -1941,7 +1978,7 @@ test("A5: interaction feedback is short, pointer-gated and reduced-motion aware"
   assert.match(css, /--surface-row-hover:\s*#f6f9ff;/);
   assert.match(css, /\.btn-danger:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)/);
   assert.match(css, /:where\(button:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)\)/);
-  assert.match(css, /\.tag-chip-list button:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\) \{ background: var\(--accent-soft-hover\);/);
+  assert.match(css, /\.tag-option:hover \{ background: var\(--surface-muted\); \}/);
   assert.match(css, /--accent-soft-hover:\s*#e3eaf5;/);
   assert.equal(css.includes(".tag-chip-list button { cursor: pointer; }"), false);
   assert.equal(css.includes("transition: all"), false);
@@ -1951,10 +1988,10 @@ test("A5: interaction feedback is short, pointer-gated and reduced-motion aware"
 
 test("A4/A8 cleanup: one title rule, danger buttons share the control height, no duplicate disabled rule", async () => {
   const css = await stylesText();
-  assert.match(css, /h1, \.page-title \{ font-size: var\(--font-2xl\); font-weight: 700; \}/);
-  assert.match(css, /--font-2xl:\s*28px;/);
+  assert.match(css, /h1, \.page-title \{ font-size: var\(--font-page\); font-weight: 600; \}/);
+  assert.match(css, /--font-page:\s*22px;/);
   assert.equal(/font-size/.test(ruleBody(css, ".page-title {")), false);
-  assert.match(css, /\.btn-add-alias, \.btn-primary, \.btn-secondary, \.btn-danger \{[^}]*min-height: 34px;/);
+  assert.match(css, /\.btn-add-alias, \.btn-primary, \.btn-secondary, \.btn-ghost, \.btn-danger \{[^}]*min-height: var\(--control-h-md\);/);
   assert.equal(css.includes(".btn-add-alias:disabled { cursor: not-allowed; }"), false);
 });
 
@@ -1968,21 +2005,23 @@ test("A7: Doctor findings draw their own disclosure chevron and flip it open", a
 test("A8: pages share one title scale, start position and header spacing", async () => {
   const css = await stylesText();
   assert.match(css, /h1, h2, h3, h4 \{ margin: 0; line-height: 1\.25; \}/);
-  assert.match(css, /h1, \.page-title \{ font-size: var\(--font-2xl\); font-weight: 700; \}/);
-  assert.match(css, /\.page-header \{[^}]*padding-top: var\(--space-5\);/);
+  assert.match(css, /h1, \.page-title \{ font-size: var\(--font-page\); font-weight: 600; \}/);
+  assert.match(css, /\.page-header \{[^}]*padding-top: var\(--space-1\);/);
   assert.match(css, /\.page-area > div > \.panel:first-child \{ margin-top: 0; \}/);
   assert.match(css, /\.shell-startup-banners \{ display: grid; gap: var\(--space-2-5\); padding: var\(--space-4\) var\(--space-8\) 0; \}/);
   const doctor = await source("DoctorPanel");
   const settings = await source("SettingsPanel");
   const shellWizard = await source("ShellSetupWizard");
-  assert.match(doctor, /<h1 className="page-title" tabIndex=\{-1\}>/);
+  const pageHeader = await source("PageHeader");
+  assert.ok(doctor.includes("<PageHeader") && doctor.includes('title={t("doctor.title")}') && doctor.includes("subtitle={t(\"doctor.subtitle\")}"));
+  assert.ok(pageHeader.includes('<h1 id={titleId} className="page-title" tabIndex={-1} ref={titleRef}>{title}</h1>'));
   assert.ok(settings.includes('aria-labelledby="settings-title"'));
   assert.equal(settings.includes("<h1"), false, "the Settings panel must not render a duplicate page h1");
-  assert.match(shellWizard, /<div id="shell-setup-title" className="page-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
+  assert.match(shellWizard, /<h2 id="shell-setup-title" className="modal-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   assert.match(app, /<main\s+id="main-content"\s+className=\{hasStartupNotices \? "page-area has-startup-notices" : "page-area"\}\s+ref=\{pageAreaRef\}\s+tabIndex=\{-1\}\s*>/);
-  assert.match(app, /<h1 className="page-title" tabIndex=\{-1\}>\{i18n\.t\("sync\.title"\)\}<\/h1>/);
-  assert.ok(app.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>{i18n.t("settings.title")}</h1>'));
+  assert.match(app, /<PageHeader title=\{i18n\.t\("sync\.title"\)\} subtitle=\{i18n\.t\("sync\.subtitle"\)\} \/>/);
+  assert.ok(app.includes('<PageHeader title={i18n.t("settings.title")} titleId="settings-title" />'));
   assert.ok(app.includes('data-testid="shell-setup-banner"'));
 });
 
@@ -2004,48 +2043,72 @@ test("A9: each page has a focusable heading and navigation moves focus to it", a
   assert.ok(aliases.includes("visually-hidden"));
 });
 
-test("A6: delete confirmation focuses Confirm, explains arming, and cancels on Escape", async () => {
+test("A6: delete confirmation moves from inline arming to an AlertDialog", async () => {
   const table = await source("AliasTable");
   for (const fragment of [
-    "pendingConfirmRef.current?.focus()",
-    "aria-disabled={confirmDeleteDisabled}",
-    "aria-describedby={confirmDeleteDisabled ? `delete-arming-${alias.id}` : undefined}",
-    'className="visually-hidden" role="status"',
-    't("table.deleteArming")',
-    't("table.deleteArmingStatus")',
-    "returnFocusId.current = alias.id",
-    "deleteButtons.current.get(id)",
-    "target?.isConnected",
-    "if (!confirmDeleteDisabled) onDelete(alias)",
-    't("table.confirmDelete")',
-    "!pending && onToggle",
-    "!pending && onEdit",
+    "onDelete?: (alias: AliasDto) => void",
+    't("table.showDetails", { name: alias.name })',
+    't("table.enabledSwitchAria"',
+    "<Menu",
+    'id: "delete"',
+    "danger: true",
+    "onDelete(alias)",
   ]) {
     assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
+  }
+  for (const removed of ["deleteArming", "confirmDeleteDisabled", "pendingDeleteId", "confirmDeleteDisabled", "onKeyDown={pending"]) {
+    assert.equal(table.includes(removed), false, `AliasTable still renders the removed inline delete flow: ${removed}`);
   }
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.ok(app.includes("const DELETE_ARM_DELAY_MS = 450;"));
-  assert.ok(app.includes("setDeleteArmed(true)"));
-  assert.ok(app.includes("confirmDeleteDisabled={!deleteArmed}"));
+  for (const fragment of [
+    "const [pendingDelete, setPendingDelete] = useState<AliasDto | null>(null);",
+    "const requestDelete = (alias: AliasDto) => {",
+    "setPendingDelete(alias);",
+    "const executeDelete = async (alias: AliasDto) => {",
+    'tauriInvoke("delete_alias", { id: alias.id })',
+    "onDelete={requestDelete}",
+    "<ConfirmDialog",
+    'title={t("table.deleteTitle", { name: pendingDelete.name })}',
+    'description={t("table.deleteBody")}',
+    'confirmLabel={t("table.deleteConfirm")}',
+    "onConfirm={() => void executeDelete(pendingDelete)}",
+    "onCancel={cancelDelete}",
+    'testId="delete-alias-dialog"',
+  ]) {
+    assert.ok(app.includes(fragment), `App delete confirmation is missing ${fragment}`);
+  }
+  assert.equal(app.includes("DELETE_ARM_DELAY_MS"), false, "no 450ms arming delay remains");
+  assert.equal(app.includes("deleteArmed"), false, "no inline arming state remains");
+  const confirm = await source("ConfirmDialog");
+  for (const fragment of [
+    'role="alertdialog"', 'initialFocusRef={cancelRef}', "onRequestClose={onCancel}", "onCancel",
+    'className={danger ? "btn-danger btn-danger-solid" : "btn-primary"}', "onClick={onConfirm}",
+    "aria-busy={busy || undefined}", "disabled={busy}", "labelledBy={titleId}", "describedBy={descId}",
+  ]) {
+    assert.ok(confirm.includes(fragment), `ConfirmDialog is missing ${fragment}`);
+  }
 });
 
-test("delete Escape is scoped to the pending action cell and hidden rows are ignored", async () => {
+test("Modal owns Escape/overlay dismissal and delete no longer installs its own listeners", async () => {
   const table = await source("AliasTable");
-  for (const fragment of [
-    "shouldCancelDeleteConfirm({",
-    "inPendingActions: true",
-    "current.closest(\"[hidden]\")",
-    "current.getClientRects().length === 0",
-    "onKeyDown={pending ? (event) => {",
-  ]) {
-    assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
-  }
   assert.equal(table.includes('document.addEventListener("keydown"'), false,
-    "a document-level Escape listener would cancel deletes from unrelated controls or hidden pages");
-  // Table-level Escape is handled on the pending action cell itself, not globally.
-  const helperIndex = table.indexOf("shouldCancelDeleteConfirm({");
-  const cellIndex = table.indexOf('className="alias-actions"');
-  assert.ok(cellIndex >= 0 && helperIndex > cellIndex, "the Escape handler must live on the pending actions cell");
+    "a table-level document listener would cancel dialogs from unrelated controls or hidden pages");
+  assert.equal(table.includes("shouldCancelDeleteConfirm"), false);
+  const modal = await source("Modal");
+  for (const fragment of [
+    'document.addEventListener("keydown", onKeyDown)',
+    'document.removeEventListener("keydown", onKeyDown)',
+    "if (event.defaultPrevented) return;",
+    "if (isImeComposing(event)) return;",
+    'if (event.key === "Escape") {',
+    "if (busyRef.current) return;",
+    "onRequestCloseRef.current?.();",
+    "const onBackdropMouseDown = (event: MouseEvent<HTMLDivElement>) => {",
+    "if (event.target === backdropRef.current) onRequestCloseRef.current?.();",
+    "onMouseDown={onBackdropMouseDown}",
+  ]) {
+    assert.ok(modal.includes(fragment), `Modal is missing ${fragment}`);
+  }
 });
 
 test("Escape cancels a pending delete only from the visible pending action cell", () => {
@@ -2071,20 +2134,19 @@ test("delete focus target picks the next row, then the previous one, then none",
   assert.equal(nextDeleteFocusTarget(["a", "b"], "missing"), null);
 });
 
-test("successful delete moves focus to a sibling row or the page-heading fallback", async () => {
+test("successful delete moves focus to the page-heading fallback", async () => {
   const table = await source("AliasTable");
   for (const fragment of [
     "deletedAliasId?: string | null",
     "onDeleteFocusFallback?: () => void",
     "previousAliasIds",
     "handledDeleteId",
-    "nextDeleteFocusTarget(previousIds, deletedAliasId)",
-    "const focusWasLost = !active || active === document.body || !active.isConnected;",
-    "if (target?.isConnected) target.focus();",
-    "else onDeleteFocusFallback?.();",
+    "onDeleteFocusFallback?.();",
   ]) {
     assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
   }
+  assert.ok(table.includes("const focusWasLost = !active || active === document.body || !active.isConnected;"),
+    "focus is only redirected when the deleted row dropped it");
   assert.ok(table.indexOf("if (!focusWasLost) return;") > table.indexOf("handledDeleteId.current = deletedAliasId;"),
     "a live focus elsewhere must not be stolen");
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
@@ -2094,7 +2156,7 @@ test("successful delete moves focus to a sibling row or the page-heading fallbac
     "deletedAliasId={deletedAliasId}",
     "onDeleteFocusFallback={focusAliasesTitle}",
     "const focusAliasesTitle = useCallback(() => { titleRef.current?.focus(); }, []);",
-    'ref={titleRef} tabIndex={-1}',
+    "titleRef={titleRef}",
     "if (!deletedAliasId || aliases.length > 0) return;",
     "setDeletedAliasId(null);",
     "if (focusWasLost) titleRef.current?.focus();",
@@ -2131,7 +2193,8 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
     "onClick={dismissDiscard}",
     "ref={cancelButtonRef} onClick={requestCancel}",
     "ref={reloadButtonRef} onClick={requestReload}",
-    "const focusWasLost = !active || active === document.body || !active.isConnected;",
+    "const activeElement = document.activeElement;",
+    "const focusWasLost = !activeElement || activeElement === document.body || !activeElement.isConnected;",
     "if (focusWasLost) reloadButtonRef.current?.focus();",
     "returnFocusRef.current = \"cancel\";",
     "returnFocusRef.current = \"reload\";",
@@ -2141,7 +2204,7 @@ test("navigation, doctor rescan and settings discard keep focus predictable", as
   assert.match(settings, /ref=\{discardConfirmRef\} className="btn-danger" onClick=\{confirmDiscard\}/);
   assert.equal(settings.includes("discardConfirmRef.current?.focus();"), false,
     "opening the destructive confirmation must not focus the destructive action");
-  assert.match(settings, /ref=\{keepEditingRef\} onClick=\{dismissDiscard\} disabled=\{busy\}>\s*\{t\("settings\.discardConfirmKeep"\)\}/);
+  assert.match(settings, /ref=\{keepEditingRef\} className="btn-secondary" onClick=\{dismissDiscard\} disabled=\{busy\}>\s*\{t\("settings\.discardConfirmKeep"\)\}/);
   const dismissStart = settings.indexOf("onClick={dismissDiscard}");
   const dismissButton = settings.slice(settings.lastIndexOf("<button", dismissStart), settings.indexOf("</button>", dismissStart));
   assert.ok(dismissButton.includes('t("settings.discardConfirmKeep")'),
@@ -2162,8 +2225,9 @@ test("A9: alias page errors use the shared error style and the tag input commits
 test("A9: alias wizard handles Escape, narrows preview announcements, and labels remove controls", async () => {
   const wizard = await source("AliasWizard");
   for (const fragment of [
-    'event.key === "Escape"',
-    "!saving",
+    "const handleRequestClose = () => {",
+    "if (saving) return;",
+    "onRequestClose={handleRequestClose}",
     "onCancel()",
     "wizard.previewReady",
     'data-testid="wizard-preview-status"',
@@ -2177,6 +2241,10 @@ test("A9: alias wizard handles Escape, narrows preview announcements, and labels
     "wizard.removeEnvAria",
   ]) {
     assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
+  }
+  const modal = await source("Modal");
+  for (const fragment of ['event.key === "Escape"', "busyRef.current", "onRequestCloseRef.current?.()", "onMouseDown={onBackdropMouseDown}"]) {
+    assert.ok(modal.includes(fragment), `Modal is missing ${fragment}`);
   }
   assert.equal(wizard.includes('aria-live="polite"'), false,
     "the preview code must not be one large live region");
@@ -2371,20 +2439,20 @@ test("B5: rows disable actions, show busy copy and focus the shared error", asyn
     "aria-busy={searching || undefined}",
     "const rowBusy = busyAliases[alias.id]",
     'const toggling = rowBusy === "toggle"',
-    'const deleting = rowBusy === "delete"',
     "aria-busy={rowBusy ? true : undefined}",
-    'className="status-text is-busy"',
+    "busy={toggling}",
+    "busy={toggling || rowBusy === \"delete\"}",
     't(toggling ? "table.updating" : "table.deleting")',
     "disabled={Boolean(rowBusy)}",
-    "aria-busy={toggling || undefined}",
-    "disabled={deleting}",
-    "aria-busy={deleting || undefined}",
-    't("table.deleting")',
   ]) {
     assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
   }
-  assert.equal((table.match(/disabled=\{Boolean\(rowBusy\)\}/g) || []).length, 3,
-    "toggle, edit and delete controls are all gated while a row action runs");
+  const menu = await source("Menu");
+  for (const fragment of ["aria-busy={busy || undefined}", "aria-haspopup=\"menu\"", "role=\"menu\"", "role=\"menuitem\""]) {
+    assert.ok(menu.includes(fragment), `Menu is missing ${fragment}`);
+  }
+  assert.ok((table.match(/disabled=\{Boolean\(rowBusy\)\}/g) || []).length >= 3,
+    "switch, edit and menu controls are all gated while a row action runs");
 
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   for (const fragment of [
@@ -2449,14 +2517,14 @@ test("B7: in-progress copy stays on the primary action", async () => {
   assert.equal(wizard.includes('{saving ? t("common.saving") : t("common.cancel")}'), false,
     "Cancel must keep its label while saving");
   assert.match(wizard, /onClick=\{requestCancel\} disabled=\{saving\}>\s*\{t\("common\.cancel"\)\}\s*<\/button>/);
-  assert.ok(wizard.includes('{saving ? t("common.saving") : t("common.save")}'));
+  assert.ok(wizard.includes("{saving ? t(\"common.saving\") : (initial ? t(\"wizard.saveChanges\") : t(\"wizard.saveAlias\"))}"));
   assert.ok(wizard.includes("onClick={save} disabled={saving} aria-busy={saving}"));
 
   const importer = await source("ImportPanel");
-  assert.match(importer, /onClick=\{reset\} disabled=\{busy === "confirm"\}>\s*\{t\("common\.cancel"\)\}\s*<\/button>/);
+  assert.match(importer, /onClick=\{close\} disabled=\{busy === "confirm"\}>\s*\{t\("common\.cancel"\)\}\s*<\/button>/);
   assert.equal(importer.includes('{busy === "confirm" ? t("import.importingShort") : t("common.cancel")}'), false,
     "Cancel must keep its label while importing");
-  assert.match(importer, /onClick=\{confirm\}[^>]*aria-busy=\{busy === "confirm"\}[^>]*>\s*\{busy === "confirm" \? t\("import\.importingShort"\) : t\("import\.confirm"\)\}/);
+  assert.match(importer, /onClick=\{\(\) => void confirm\(\)\}[^>]*aria-busy=\{busy === "confirm"\}[^>]*>\s*\{busy === "confirm"\s*\?\s*t\("import\.importingShort"\)\s*:\s*t\("import\.importButton", \{ count: counts\?\.imported \?\? 0 \}\)\}/);
 });
 
 test("B3 follow-up: failed saves focus the error or blocking preflight summary", async () => {
@@ -2521,7 +2589,7 @@ test("B5 follow-up: toggle focus returns only when the row is idle and focus was
     assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
   }
   assert.ok(
-    table.indexOf("toggleFocusRef.current = { id: alias.id, element: button }") < table.indexOf("onToggle(alias);"),
+    table.indexOf("toggleFocusRef.current = { id: alias.id, element: button }") < table.indexOf("onToggle(alias)"),
     "the focused toggle must be captured before the request starts",
   );
 });
@@ -2534,7 +2602,7 @@ test("lib helpers keep their documentation attached to the right declarations", 
   assert.match(lib, /\/\*\* Per-row action tracked[^]*?\*\/\nexport type AliasRowAction/);
 });
 
-test("C1/C2: desktop shell pins navigation and status, scrolls content, and caps wide layouts", async () => {
+test("C1/C2: desktop shell uses a 240px sidebar, sidebar status popover, and wide content cap", async () => {
   const css = await stylesText();
   const layout = ruleBody(css, ".app-layout {");
   assert.match(layout, /height:\s*100vh;/);
@@ -2542,7 +2610,7 @@ test("C1/C2: desktop shell pins navigation and status, scrolls content, and caps
   const main = ruleBody(css, ".main-content {");
   assert.match(main, /overflow:\s*hidden;/);
   assert.match(main, /min-height:\s*0;/);
-  assert.equal(main.includes("overflow-y: auto"), false, "the dialog-safe drawer must not sit inside the scrollport");
+  assert.equal(main.includes("overflow-y: auto"), false, "the scroll area stays inside main-scroll");
   const scroller = ruleBody(css, ".main-scroll {");
   assert.match(scroller, /flex:\s*1;/);
   assert.match(scroller, /min-height:\s*0;/);
@@ -2550,26 +2618,25 @@ test("C1/C2: desktop shell pins navigation and status, scrolls content, and caps
   assert.match(scroller, /overflow-y:\s*auto;/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   assert.match(app, /<div className="main-content">\s*<div className="main-scroll">/);
-  assert.ok(app.indexOf("<StatusDrawer") > app.indexOf("</main>"),
-    "the status drawer sits outside the scrollable main-scroll region");
+  assert.equal(app.includes("<StatusDrawer"), false, "the bottom status drawer is removed");
+  assert.ok(app.includes("<SidebarStatus status={status} error={statusError} />"),
+    "version/shell/config live in the sidebar footer popover");
+  assert.ok(app.includes('data-testid="sidebar-status"') && app.includes('data-testid="status-popover"'));
   const sidebar = ruleBody(css, ".sidebar {");
   assert.match(sidebar, /display:\s*flex;/);
   assert.match(sidebar, /flex-direction:\s*column;/);
   assert.match(sidebar, /overflow-y:\s*auto;/);
-  const drawer = ruleBody(css, ".status-drawer {");
-  assert.match(drawer, /flex:\s*0 0 auto;/);
-  assert.equal(drawer.includes("position: sticky"), false, "the drawer reserves flow space instead of covering content");
-  assert.match(ruleBody(css, ".status-drawer-body {"), /margin:\s*0;/);
+  assert.match(sidebar, /width:\s*240px;/);
   assert.match(css, /html, body, #root \{[^}]*height:\s*100%;/);
-  assert.match(css, /--content-max:\s*1120px;/);
+  assert.match(css, /--content-max:\s*1400px;/);
   const content = ruleBody(css, ".page-area > div {");
   assert.match(content, /max-width:\s*var\(--content-max\);/);
   assert.match(content, /margin-inline:\s*auto;/);
   // Banners share the centered content width instead of spanning maximized windows.
   assert.match(css, /\.shell-startup-banners \{ width: 100%; max-width: calc\(var\(--content-max\) \+ 2 \* var\(--space-8\)\); margin-inline: auto; flex: 0 0 auto; \}/);
-  // Tables keep their own horizontal scroll and compact windows stack at 980px.
+  // Tables keep their own horizontal scroll and compact windows stack at 900px.
   assert.match(css, /\.table-scroll \{ width: 100%; overflow-x: auto;/);
-  const compact = css.slice(css.indexOf("@media (max-width: 980px)"));
+  const compact = css.slice(css.indexOf("@media (max-width: 900px)"));
   assert.match(compact, /\.app-layout \{ flex-direction: column; \}/);
 });
 test("C3: hint copy uses a legible size and a higher-contrast muted token", async () => {
@@ -2611,33 +2678,31 @@ test("C6: glyph symbols used as icons are replaced by inline SVG icons", async (
   }
   assert.ok(app.includes('<Icon name="terminal"'));
   assert.ok(app.includes('<Icon name="plus"'));
-  assert.ok(app.includes('<Icon name={expanded ? "chevron-up" : "chevron-down"}'));
+  assert.ok(app.includes('<Icon name={open ? "chevron-down" : "chevron-up"}'));
   assert.ok(tagInput.includes('<Icon name="x"'));
   const css = await stylesText();
   assert.match(ruleBody(css, ".icon {"), /display:\s*inline-block;/);
 });
 
-test("C8: status drawer avoids nested interactive controls and uses description-list semantics", async () => {
+test("C8: sidebar status popover uses description-list semantics and no nested buttons", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  const start = app.indexOf("export function StatusDrawer");
-  const end = app.indexOf("type WizardState", start);
-  assert.ok(start >= 0 && end > start, "StatusDrawer source must be present");
-  const drawer = app.slice(start, end);
-  assert.equal(drawer.includes('<button className="status-drawer-toggle"'), false,
-    "a role=button header must not contain a nested button");
-  assert.ok(drawer.includes('<span className="status-drawer-toggle" aria-hidden="true">'));
+  const start = app.indexOf("function SidebarStatus");
+  const end = app.indexOf("function Sidebar(", start);
+  assert.ok(start >= 0 && end > start, "SidebarStatus source must be present");
+  const popover = app.slice(start, end);
+  assert.ok(popover.includes('data-testid="sidebar-status"'));
+  assert.ok(popover.includes('data-testid="status-popover"'));
   for (const fragment of [
-    'role="button"',
-    "aria-expanded={expanded}",
-    "aria-controls=\"status-drawer-body\"",
-    'tabIndex={0}',
-    '<dl id="status-drawer-body" className="status-drawer-body" data-testid="status-drawer-body">',
-    '<dt className="status-label">',
-    '<dd className="status-value">',
-    '<p className="status-unavailable" role="alert">',
+    'aria-haspopup="dialog"', "aria-expanded={open}", 'role="dialog"', "aria-label={t(\"status.openDetails\")}",
+    '<dl className="status-popover-grid">', '<dt className="status-label">', '<dd className="status-value">',
+    't("status.version")', 't("status.shell")', 't("status.configDir")',
+    't("status.copyConfigPath")', 't("status.openConfigFolder")', "open_config_dir",
+    'className="status-unavailable" role="alert"', "statusShellText(status, language)",
   ]) {
-    assert.ok(drawer.includes(fragment), `StatusDrawer is missing ${fragment}`);
+    assert.ok(popover.includes(fragment), `SidebarStatus is missing ${fragment}`);
   }
+  assert.equal(popover.includes('<button className="sidebar-status-button"><button'), false,
+    "the status trigger is not nested inside another interactive control");
   const doctor = await source("DoctorPanel");
   assert.ok(doctor.includes('<div className="severity-summary" role="group" aria-label={t("doctor.severityCounts")}>'));
   const uninstall = await source("UninstallPanel");
@@ -2649,7 +2714,7 @@ test("C8: status drawer avoids nested interactive controls and uses description-
 
 test("C9: wizard preview heading and action have distinct names; readonly cursor is neutral", async () => {
   const wizard = await source("AliasWizard");
-  assert.ok(wizard.includes('<h3>{t("wizard.preview")}</h3>'));
+  assert.ok(wizard.includes('<h4>{t("wizard.preview")}</h4>'));
   assert.ok(wizard.includes('t("wizard.renderPreview")'));
   assert.equal(wizard.includes('{previewing ? t("wizard.rendering") : t("wizard.preview")}'), false,
     "the preview action must not share its label with the preview heading");
@@ -2857,52 +2922,55 @@ test("import picker cancel and error transitions keep file and preview consisten
     "accepted files replace the previous selection/report together");
 });
 
-test("C11: Settings page exposes sticky in-page section links without remounting panels", async () => {
+test("C11: Settings uses a two-level navigation with Language first and no sticky pill nav", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  for (const fragment of [
-    "const SETTINGS_SECTIONS = [",
-    "revealSettingsSection",
-    'const heading = document.getElementById(id) ?? document.getElementById("settings-title");',
-    "revealInMainScroll(heading, stickySectionOffset(heading))",
-    "focus({ preventScroll: true })",
-    'className="page-section-nav"',
-    'aria-label={i18n.t("settings.navAria")}',
-    "event.preventDefault()",
-    '{ id: "settings-title", labelKey: "settings.navGeneral" }',
-    '{ id: "shell-settings-title", labelKey: "settings.navShell" }',
-    '{ id: "uninstall-title", labelKey: "settings.navUninstall" }',
-  ]) {
-    assert.ok(app.includes(fragment), `App is missing ${fragment}`);
-  }
-  assert.ok(
-    app.indexOf('document.getElementById(id) ?? document.getElementById("settings-title")')
-      < app.indexOf("revealInMainScroll(heading, stickySectionOffset(heading))"),
-    "a missing section heading falls back to the Settings heading before scrolling",
-  );
-  assert.equal(app.includes("heading.scrollIntoView"), false,
-    "section anchors scroll only the main scroller, never the document shell");
-  const settingsH1 = app.indexOf('<h1 id="settings-title" className="page-title" tabIndex={-1}>');
-  const navStart = app.indexOf('className="page-section-nav"');
-  const settingsStart = app.indexOf("<SettingsPanel", navStart);
-  const uninstallStart = app.indexOf("<UninstallPanel", settingsStart);
-  assert.ok(settingsH1 > 0 && navStart > settingsH1 && settingsStart > navStart && uninstallStart > settingsStart,
-    "the page title precedes the sticky section nav and the panels keep their mount order");
-  assert.equal((app.match(/id="settings-title"/g) || []).length, 1, "settings-title must stay unique");
+  assert.equal(app.includes("SETTINGS_SECTIONS"), false, "the old in-page anchor list is gone");
+  assert.equal(app.includes("page-section-nav"), false, "the sticky pill anchor nav is removed (M-13)");
+  assert.ok(app.includes("<PageHeader title={i18n.t(\"settings.title\")} titleId=\"settings-title\" />"));
+  assert.equal((app.match(/id="settings-title"/g) || []).length, 0, "the title id lives in PageHeader");
+  assert.ok(app.includes('onUninstalled={invalidateAliasData}'));
+
   const settings = await source("SettingsPanel");
-  assert.equal(settings.includes('id="settings-title"'), false, "SettingsPanel must not duplicate the page h1");
+  for (const fragment of [
+    "const SETTINGS_NAV", "const [section, setSection] = useState<SettingsSection>(\"general\");",
+    'className="settings-layout"', 'className="settings-nav"', 'aria-label={t("settings.navAria")}',
+    "settings.navGeneral", "settings.navShell", "settings.navData", "settings.navAdvanced", "settings.navDanger",
+    "aria-current={section === item.id ? \"page\" : undefined}",
+    'data-settings-section="general"', 'data-settings-section="shell"', 'data-settings-section="data"',
+    'data-settings-section="advanced"', 'data-settings-section="danger"',
+    'id="settings-general-title"', 'id="settings-data-title"', 'id="settings-advanced-title"',
+    "t(\"settings.languageImmediate\")", 'name="language"',
+    "ShellSettingsPanel", "UninstallPanel", "onUninstalled",
+    "settings.dataImportAction", "settings.dataExportAction", "onOpenImport", "onOpenExport",
+    "settings.configFolder", "settings.copyPath", "settings.howToChangeConfig",
+    'className="settings-save-bar"', "settings.stickyBarAria", "settings.unsaved",
+    "settings.otherChangesHint", "requestCancel", "requestReload", "settings.save",
+    "focusShellsToken > 0", 'setSection("shell")',
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
+  }
+  // Language is the first control in General, before default shell and switches.
+  const general = settings.slice(settings.indexOf('data-settings-section="general"'), settings.indexOf('data-settings-section="shell"'));
+  assert.ok(general.indexOf('name="language"') < general.indexOf('name="default-shell"'));
+  assert.ok(general.indexOf('name="default-shell"') < general.indexOf('name="allow-relative-paths"'));
+  assert.ok(general.indexOf('name="language"') < general.indexOf('name="backup-keep"'));
+  assert.equal(settings.includes("<h1"), false, "SettingsPanel must not duplicate the page h1");
   const shellPanel = await source("ShellSettingsPanel");
   assert.ok(shellPanel.includes('<h2 id="shell-settings-title"'));
   assert.ok(shellPanel.includes("tabIndex={-1}"));
   const uninstall = await source("UninstallPanel");
   assert.ok(uninstall.includes('<h2 id="uninstall-title" tabIndex={-1}>'));
   const css = await stylesText();
-  const nav = ruleBody(css, ".page-section-nav {");
-  assert.match(nav, /position:\s*sticky;/);
-  assert.match(nav, /margin-top:\s*var\(--space-3\);/);
-  assert.match(nav, /background:\s*var\(--surface-raised\);/);
-  assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: var\(--section-nav-offset, 64px\); \}/);
-  assert.match(ruleBody(css, ".page-section-nav a {"), /text-decoration:\s*none;/);
+  assert.equal(css.includes(".page-section-nav {"), false, "the sticky anchor pill style is removed");
+  const layout = ruleBody(css, ".settings-layout {");
+  assert.match(layout, /grid-template-columns:\s*220px minmax\(0, 760px\);/);
+  const bar = ruleBody(css, ".settings-save-bar {");
+  assert.match(bar, /position:\s*sticky;/);
+  assert.match(bar, /bottom:\s*0;/);
+  assert.match(bar, /background:\s*var\(--surface-raised\);/);
+  assert.match(ruleBody(css, ".settings-nav {"), /position:\s*sticky;/);
 });
+
 test("C10: Enter submits from plain wizard inputs only", () => {
   const input = (type = "text", inEditor = false) => ({ tagName: "INPUT", type, inEditor });
   assert.equal(wizardEnterSubmits({ key: "Enter", target: input() }), true);
@@ -2946,7 +3014,8 @@ test("C10: wizard fields live in a form whose Enter submit respects inner editor
     "if (saving || savingRef.current) return;",
     "savingRef.current = true;",
     "savingRef.current = false;",
-    'event.key === "Escape"',
+    "onRequestClose={handleRequestClose}",
+    "initialFocusRef={nameRef}",
   ]) {
     assert.ok(wizard.includes(fragment), `AliasWizard is missing ${fragment}`);
   }
@@ -2999,41 +3068,45 @@ test("IME composition is ignored by element-level Enter/Escape handlers", async 
   assert.ok(tagInput.includes("if (event.key === \"Enter\" || event.key === \",\")"));
   const wizard = await source("AliasWizard");
   assert.ok(wizard.includes("isImeComposing"));
-  assert.ok((wizard.match(/if \(isImeComposing\(event\)\) return;/g) || []).length >= 3,
-    "form Enter, section Escape and restriction-path Enter all ignore IME composition");
+  assert.ok((wizard.match(/if \(isImeComposing\(event\)\) return;/g) || []).length >= 2,
+    "form Enter and restriction-path Enter both ignore IME composition");
   assert.ok(wizard.includes("keyCode: event.keyCode"));
-  const dialog = await source("ShellLoaderDialog");
-  assert.ok(dialog.includes("if (isImeComposing(event)) return;"));
+  const modal = await source("Modal");
+  assert.ok(modal.includes("if (isImeComposing(event)) return;"),
+    "the shared modal ignores IME composition for Escape/Tab");
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes("isImeComposing(event)"));
   const table = await source("AliasTable");
-  assert.ok(table.includes("isComposing: isImeComposing(event)"));
-  assert.ok(table.includes("keyCode: event.keyCode"));
-  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.ok(app.includes("if (isImeComposing(event)) return;"));
+  assert.equal(table.includes("isImeComposing"), false, "inline delete arming and its Escape handler are gone");
 });
 test("heading focus targets suppress the block-wide ring but keep control rings", async () => {
   const css = await stylesText();
-  assert.match(css, /h1\[tabindex="-1"\]:focus-visible,\s*h2\[tabindex="-1"\]:focus-visible,\s*h3\[tabindex="-1"\]:focus-visible \{\s*outline: none;\s*\}/);
+  assert.match(css, /h1\[tabindex="-1"\]:focus-visible,\s*h2\[tabindex="-1"\]:focus-visible,\s*h3\[tabindex="-1"\]:focus-visible[^{]*\{\s*outline: none;\s*\}/);
   assert.match(css, /:where\(button, input, select, textarea, summary, a, \[tabindex\]\):focus-visible \{\s*outline: 3px solid var\(--focus-ring\);\s*outline-offset: 2px;\s*\}/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.ok(app.includes('<h1 id="settings-title" className="page-title" tabIndex={-1}>'));
-  assert.ok(app.includes('<h1 className="page-title" tabIndex={-1}>{i18n.t("sync.title")}</h1>'));
+  assert.ok(app.includes('<PageHeader title={i18n.t("settings.title")} titleId="settings-title" />'));
+  assert.ok(app.includes('<PageHeader title={i18n.t("sync.title")} subtitle={i18n.t("sync.subtitle")} />'));
+  const header = await source("PageHeader");
+  assert.ok(header.includes('<h1 id={titleId} className="page-title" tabIndex={-1} ref={titleRef}>{title}</h1>'));
 });
 
-test("wizard target-type hint moved out of the narrow type column into a full-width row", async () => {
+test("wizard target-type hint is concise and the full explanation moved into an info popover", async () => {
   const wizard = await source("AliasWizard");
   const typeStart = wizard.indexOf('<label className="field-label" htmlFor="alias-target-type">');
   const targetStart = wizard.indexOf('<div className="field field-full">', typeStart);
   assert.ok(typeStart > 0 && targetStart > typeStart);
   const typeBlock = wizard.slice(typeStart, targetStart);
-  assert.equal(typeBlock.includes('id="alias-target-type-hint"'), false,
-    "the long hint must not live inside the target-type grid column");
   assert.ok(typeBlock.includes('aria-describedby={fieldErrors.target_type ? "alias-target-type-error alias-target-type-hint" : "alias-target-type-hint"}'));
-  const hint = '<p className="hint field-full" id="alias-target-type-hint" title={targetTypeHint}>{targetTypeHint}</p>';
-  const hintIndex = wizard.indexOf(hint);
-  const targetClose = wizard.indexOf('<span className="hint" data-testid="argv-preview">');
-  assert.ok(hintIndex > targetStart && targetClose > targetStart && hintIndex > targetClose,
-    "the hint renders as its own full-width row after the target field");
+  assert.ok(typeBlock.includes('id="alias-target-type-hint"'));
+  assert.ok(typeBlock.includes('t("wizard.targetTypeShortHint")'), "the visible helper stays one short line");
+  assert.ok(typeBlock.includes("<InfoTip") && typeBlock.includes("text={targetTypeHint}"),
+    "the long target-type explanation lives in an info popover beside the field");
   assert.ok(wizard.includes('const targetTypeHint = targetTypeExplanation(language);'));
+  assert.equal(wizard.includes("targetTypeHint}</p>"), false, "the long paragraph is no longer printed inline");
+  // The argv debug preview moved into the collapsed Advanced section.
+  const advancedIndex = wizard.indexOf('id="alias-wizard-advanced"');
+  const argvIndex = wizard.indexOf('data-testid="argv-preview"');
+  assert.ok(advancedIndex > 0 && argvIndex > advancedIndex, "argv preview lives inside Advanced");
 });
 test("refresh and search announce distinct status copy", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
@@ -3168,22 +3241,29 @@ test("R2: field boundaries and drawer hover copy meet WCAG contrast", async () =
   }
   assert.match(ruleBody(css, "input, select, textarea {"), /border:\s*1px solid var\(--border-field\);/);
   assert.match(ruleBody(css, ".btn-secondary {"), /border:\s*1px solid var\(--border-field\);/);
+  assert.ok(contrast(token("text-muted"), token("surface-page")) >= 4.5,
+    "--text-muted must reach 4.5:1 on the page surface");
   assert.ok(contrast(token("text-hint"), token("surface-chip")) >= 4.5,
-    "status drawer hover copy must reach 4.5:1");
-  assert.match(css, /\.status-drawer-header:hover \.status-drawer-toggle \{ color: var\(--text-hint\); background: var\(--surface-chip\); \}/);
+    "hint copy on chips must reach 4.5:1");
+  assert.ok(contrast(token("border-control"), token("surface-raised")) >= 3,
+    "default control borders must reach 3:1");
+  assert.match(css, /\.btn-secondary:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\) \{ color:\s*var\(--accent-strong\);/,
+    "hover text uses the darker accent for 4.5:1 contrast");
 });
 
 test("R3: uninstall review guidance only uses an alert when the plan is blocked", async () => {
   const uninstall = await source("UninstallPanel");
   assert.ok(uninstall.includes("{impact && !impact.canApply ? ("));
   assert.ok(uninstall.includes('<p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>'));
-  assert.match(uninstall, /\{t\(purge \? "uninstall\.confirmPurgeHint" : "uninstall\.confirmUninstallHint"\)\}/);
-  const normalHint = uninstall.indexOf('{t(purge ? "uninstall.confirmPurgeHint" : "uninstall.confirmUninstallHint")}');
-  const hintOpen = uninstall.lastIndexOf('<p className="hint">', normalHint);
-  assert.ok(hintOpen > 0, "normal uninstall guidance must render as a non-error hint");
-  assert.ok(uninstall.indexOf("</p>", normalHint) > normalHint);
-  assert.equal(/<p className="form-error" role="alert">\s*\{impact && !impact\.canApply/.test(uninstall), false,
-    "the shared guidance paragraph must not be alert-styled when apply is allowed");
+  for (const fragment of [
+    "<Modal", 'labelledBy="uninstall-dialog-title"', "uninstall.retainSummary", "uninstall.purgeSummary",
+    "uninstall.purgeConfirmCheck", 'name="uninstall-purge-acknowledge"', "className=\"technical-details\"",
+    "uninstall.doneTitle", "uninstallOutcomeText(purge, language)", "uninstall.dangerTitle", "uninstall.dangerHint",
+  ]) {
+    assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
+  }
+  assert.equal(uninstall.includes("uninstall.confirmPurgeHint"), false, "the old inline confirmation hint is gone");
+  assert.equal(uninstall.includes("uninstall.confirmUninstallHint"), false);
 });
 
 test("R5: settings load failure is announced and offers a focused retry", async () => {
@@ -3214,19 +3294,19 @@ test("R5: settings load failure is announced and offers a focused retry", async 
     "retry guards against re-entry before issuing the request");
 });
 
-test("R6: alias names are row headers without changing the visual cell style", async () => {
+test("R6: alias names stay row headers while the name cell opens the details sheet", async () => {
   const table = await source("AliasTable");
-  assert.ok(table.includes('<th scope="row" className="cell-name" title={alias.name}>{alias.name}</th>'));
+  assert.ok(table.includes('<th scope="row" className="cell-name">'));
+  assert.ok(table.includes('className="alias-name-button"'));
+  assert.ok(table.includes('title={alias.name}'));
   assert.equal(table.includes('<td className="cell-name">{alias.name}</td>'), false,
     "the alias name cell must be a row header");
-  assert.equal((table.match(/scope="col"/g) || []).length, 7, "column headers keep their scope");
+  assert.equal((table.match(/scope="col"/g) || []).length, 5, "five column headers keep their scope");
   const css = await stylesText();
-  const override = ruleBody(css, ".alias-table tbody th.cell-name {");
-  assert.match(override, /font-size:\s*inherit;/);
-  assert.match(override, /color:\s*var\(--text\);/);
-  assert.match(override, /text-transform:\s*none;/);
-  assert.match(override, /letter-spacing:\s*normal;/);
-  assert.match(ruleBody(css, ".alias-table th {"), /text-transform:\s*uppercase;/);
+  const cellName = ruleBody(css, ".alias-table .cell-name {");
+  assert.match(cellName, /font-weight:\s*600;/);
+  assert.match(cellName, /color:\s*var\(--text\);/);
+  assert.match(ruleBody(css, ".alias-table thead th {"), /text-transform:\s*none;/);
 });
 
 test("R7: Escape dismisses the settings discard confirmation and returns focus", async () => {
@@ -3277,8 +3357,10 @@ test("R9: async previews, results and rescans announce completion", async () => 
     "sync results keep their list structure");
   assert.equal(generated.includes('className="sync-results" aria-live="polite"'), false,
     "the result list is not a live region wrapping its buttons and alerts");
-  assert.ok(generated.includes('{syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage.render(language, t)}</p>}'),
+  assert.ok(generated.includes('role="status"') && generated.includes("{syncMessage.render(language, t)}"),
     "the pure sync summary remains the status announcement");
+  assert.ok(generated.includes('className={syncRun?.failed ? "form-error" : "sync-status-line"} role="status"'),
+    "the sync summary is a single status line, not a wrapper around the results");
   assert.ok(generated.includes('<details className="sync-error-detail">'),
     "sync error details keep their plain disclosure structure");
   const generatedStart = generated.indexOf("useEffect(() => {");
@@ -3408,8 +3490,8 @@ test("R10: uninstall steps and the first-run wizard hand focus to the next conte
     "if (!active || active === document.body || !active.isConnected) {",
     "reviewButtonRef.current?.focus();",
     '<h3 ref={reviewHeadingRef} tabIndex={-1}>{t("uninstall.reviewTitle")}</h3>',
-    '<h3 ref={doneHeadingRef} tabIndex={-1}>{t("uninstall.cleanupComplete")}</h3>',
-    "ref={reviewButtonRef} onClick={review}",
+    '<h3 ref={doneHeadingRef} tabIndex={-1}>{t("uninstall.doneTitle")}</h3>',
+    "ref={reviewButtonRef} onClick={() => void review()}",
   ]) {
     assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
   }
@@ -3422,11 +3504,13 @@ test("R10: uninstall steps and the first-run wizard hand focus to the next conte
 
   const wizard = await source("ShellSetupWizard");
   for (const fragment of [
-    "const titleRef = useRef<HTMLDivElement | null>(null);",
+    "const titleRef = useRef<HTMLHeadingElement | null>(null);",
     "if (!firstRun) return;",
     "const active = document.activeElement;",
     "if (!active || active === document.body) titleRef.current?.focus();",
-    "<div id=\"shell-setup-title\" className=\"page-title\" ref={titleRef} tabIndex={-1}>",
+    '<h2 id="shell-setup-title" className="modal-title" ref={titleRef} tabIndex={-1}>',
+    "initialFocusRef={firstRun ? titleRef : undefined}",
+    "<Modal",
   ]) {
     assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
   }
@@ -3611,7 +3695,8 @@ test("B1: Import, Doctor and Uninstall busy actions keep a sensible focus landin
     "fallback: () => summaryRef.current ?? errorRef.current ?? confirmButtonRef.current,",
     "target: resolveBusyTrigger(confirmButtonRef.current),",
     "fallback: () => summaryRef.current ?? errorRef.current,",
-    "ref={errorRef} className=\"form-error\" role=\"alert\" tabIndex={-1}",
+    '<Alert tone="danger" title={t("import.invalidTitle")}',
+    "ref={errorRef} tabIndex={-1}",
     "ref={summaryRef} role=\"status\" className=\"import-summary\" tabIndex={-1}",
     "ref={confirmButtonRef}",
     "disabled={busy === \"confirm\"}",
@@ -3642,7 +3727,7 @@ test("B1: Import, Doctor and Uninstall busy actions keep a sensible focus landin
     "overridesFocusRef.current = {",
     "actionFocusRef.current = {",
     "fallback: () => actionErrorRef.current ?? actionNoticeRef.current ?? headingElement(),",
-    "ref={actionNoticeRef} role=\"status\" tabIndex={-1}",
+    "ref={actionNoticeRef} className=\"sync-status-line\" role=\"status\" tabIndex={-1}",
     "ref={actionErrorRef} className=\"form-error\" role=\"alert\" tabIndex={-1}",
     "disabled={loading}",
     "disabled={overridesLoading || loading}",
@@ -3685,11 +3770,12 @@ test("B1: Import, Doctor and Uninstall busy actions keep a sensible focus landin
 test("B2: shell settings, generated copy and doctor actions name their target", async () => {
   const panel = await source("ShellSettingsPanel");
   for (const fragment of [
-    'aria-label={t("shellSetup.enableAria", { shell: shellLabel(status.shell, language) })}',
-    'aria-label={t("shellSetup.disableAria", { shell: shellLabel(status.shell, language) })}',
-    'aria-label={t("shellSetup.updateAria", { shell: shellLabel(status.shell, language) })}',
-    'aria-label={t("shellSetup.removeLoaderAria", { shell: shellLabel(status.shell, language) })}',
-    'status.loader_status === "installed" ? "shellSetup.repairLoaderAria" : "shellSetup.installLoaderAria"',
+    "<Switch", 'label={t("shellSetup.toggleAria", { shell: shellLabel(status.shell, language) })}',
+    "<Menu", 'label={t("shellSetup.moreActionsAria", { shell: shellLabel(status.shell, language) })}',
+    'label: t("shellSetup.update")',
+    'label: status.loader_status === "installed"',
+    '? t("shellSetup.repairLoader")', ': t("shellSetup.installLoader")',
+    'label: t("shellSetup.removeLoader")',
     'aria-label={t("shellSetup.cancelEditorAria", { shell: shellLabel(status.shell, language) })}',
     'busy === `preview-${status.shell}` ? "shellSetup.previewEditorBusyAria" : "shellSetup.previewEditorAria"',
     'busy === `apply-${status.shell}` ? "shellSetup.applyEditorBusyAria" : "shellSetup.applyEditorAria"',
@@ -3697,16 +3783,14 @@ test("B2: shell settings, generated copy and doctor actions name their target", 
     'aria-label={t("shellSetup.clearExecutableAria", { shell: shellLabel(status.shell, language) })}',
     'aria-label={t("shellSetup.clearProfileAria", { shell: shellLabel(status.shell, language) })}',
     'aria-label={loading ? t("shellSetup.scanning") : t("shellSetup.rescanShellAria")}',
-    '{t("shellSetup.enable")}',
-    '{t("shellSetup.disable")}',
-    '{t("shellSetup.update")}',
-    '? t("shellSetup.repairLoader")',
-    ': t("shellSetup.installLoader")}',
-    '{t("shellSetup.removeLoader")}',
+    'shellSetup.loaderOk', 'shellSetup.loaderMissingBadge', 'shellSetup.loaderInvalidBadge', 'shellSetup.notDetectedBadge',
     '{t("common.cancel")}',
   ]) {
     assert.ok(panel.includes(fragment), `ShellSettingsPanel is missing ${fragment}`);
   }
+  assert.equal(panel.includes("{t(\"shellSetup.enable\")}"), false,
+    "the enable/disable text button is replaced by a switch");
+  assert.equal(panel.includes("{t(\"shellSetup.disable\")}"), false);
 
   const generated = await source("GeneratedFilePanel");
   for (const fragment of [
@@ -3849,7 +3933,8 @@ test("C1: localized errors and notices re-render on language switch instead of b
     "const [error, setError] = useState<LocalizedMessage | null>(null);",
     "const [syncMessage, setSyncMessage] = useState<LocalizedMessage | null>(null);",
     "const [syncError, setSyncError] = useState<LocalizedMessage | null>(null);",
-    'translate("generated.syncComplete", { revision })',
+    'translate("generated.syncComplete", {',
+    "shells: shellCountLabel(result.results.length, _lang),",
     "{syncMessage.render(language, t)}",
     "{syncError.render(language, t)}",
     "{error.render(language, t)}",
@@ -3904,10 +3989,10 @@ test("C1: localized errors and notices re-render on language switch instead of b
   assert.ok(wizard.includes('latest.t("shellSetup.wizardResultReady"'));
   const settingsPanel = await source("SettingsPanel");
   assert.ok(settingsPanel.includes("const latest = useLatestI18n();"));
-  assert.ok(settingsPanel.includes('setSaved(translate(stored.language, "settings.saved"'));
+  assert.ok(settingsPanel.includes('translateFn("settings.saved", { directory: stored.config_directory })'));
 });
 
-test("C2: sticky Settings nav uses scoped scroll margins and scroller-only reveals", async () => {
+test("C2: Settings no longer pins an anchor nav; shell focus reveal stays scroller-only", async () => {
   // revealInMainScroll adjusts only the scroller's scrollTop, preserving the inset.
   const scroller = { scrollTop: 100, getBoundingClientRect: () => ({ top: 10 }) } as unknown as HTMLElement;
   const target = { closest: () => scroller, getBoundingClientRect: () => ({ top: 50 }) } as unknown as HTMLElement;
@@ -3934,34 +4019,24 @@ test("C2: sticky Settings nav uses scoped scroll margins and scroller-only revea
     "the dead focusin correction helper must be removed");
 
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  for (const fragment of [
-    "revealInMainScroll",
-    "revealInMainScroll(heading, stickySectionOffset(heading))",
-    "revealInMainScroll(main)",
-    "sectionNavRef",
-    "ResizeObserver",
-    'scroller.style.setProperty("--section-nav-offset"',
-  ]) {
+  for (const fragment of ["revealInMainScroll(main)"]) {
     assert.ok(app.includes(fragment), `App is missing ${fragment}`);
   }
   assert.equal(app.includes("stickyNavScrollDelta"), false);
   assert.equal(app.includes("onFocusIn"), false);
-  assert.equal(app.includes('addEventListener("focusin"'), false,
-    "no dead focusin correction remains once CSS scroll-margin handles focus");
+  assert.equal(app.includes('addEventListener("focusin"'), false);
+  assert.equal(app.includes("page-section-nav"), false, "the sticky anchor pill nav is removed (M-13)");
+  assert.equal(app.includes("sectionNavRef"), false, "no sticky nav measurement remains in App");
 
   const css = await stylesText();
+  assert.equal(css.includes(".page-section-nav"), false, "the sticky anchor pill style is removed");
   const mainScroll = ruleBody(css, ".main-scroll {");
   assert.match(mainScroll, /position:\s*relative;/);
-  assert.match(mainScroll, /--section-nav-offset:\s*64px;/);
   assert.equal(mainScroll.includes("scroll-padding-top"), false,
-    "scroll-padding-top must not stack with Settings scroll-margin-top");
-  assert.match(css, /#settings-title, #shell-settings-title, #uninstall-title \{ scroll-margin-top: var\(--section-nav-offset, 64px\); \}/);
-  const settingsMargin = css.match(/\[data-page="settings"\] :where\(button, input, select, textarea, summary, a, \[tabindex\]\) \{ scroll-margin-top: var\(--section-nav-offset, 64px\); \}/);
-  assert.ok(settingsMargin, "Settings focusable controls keep their measured scroll margin");
-  assert.match(css, /\.page-section-nav a \{ scroll-margin-top: 0; \}/,
-    "sticky nav links must not scroll the page when Tab reaches them");
-  const libText = await readFile(new URL("./lib.ts", import.meta.url), "utf8");
-  assert.ok(libText.includes("export function stickySectionOffset(element: HTMLElement | null): number"));
+    "scroll-padding-top must not stack with the sticky Settings navigation");
+  const settingsNav = ruleBody(css, ".settings-nav {");
+  assert.match(settingsNav, /position:\s*sticky;/);
+  assert.match(settingsNav, /top:\s*var\(--space-4\);/);
 
   const shellPanel = await source("ShellSettingsPanel");
   assert.ok(shellPanel.includes("revealInMainScroll(headingRef.current, stickySectionOffset(headingRef.current))"));
@@ -3971,9 +4046,11 @@ test("C2: sticky Settings nav uses scoped scroll margins and scroller-only revea
 
 test("C3: heading hierarchy stays contiguous and first-run/banner containers are regions", async () => {
   const wizard = await source("ShellSetupWizard");
-  assert.ok(wizard.includes('<div id="shell-setup-title" className="page-title" ref={titleRef} tabIndex={-1}>'));
+  assert.ok(wizard.includes('<h2 id="shell-setup-title" className="modal-title" ref={titleRef} tabIndex={-1}>'));
   assert.equal(wizard.includes("<h1"), false, "the first-run wizard must not add a second page h1");
-  assert.equal(/<h2/.test(wizard) || /<h3/.test(wizard), false, "startup wizard labels are non-heading inside the main flow");
+  assert.equal((wizard.match(/<h2/g) || []).length, 1, "the onboarding modal has a single h2 title; steps use h3");
+  assert.ok(wizard.includes('<h3 id="shell-preview-title"') && wizard.includes('<h3 id="shell-result-title"'),
+    "onboarding step headings are h3 under the modal h2");
   const uninstall = await source("UninstallPanel");
   assert.ok(uninstall.includes('<h3>{t("uninstall.kept")}</h3>'));
   assert.ok(uninstall.includes('<h3>{t("uninstall.removed")}</h3>'));
@@ -3984,12 +4061,13 @@ test("C3: heading hierarchy stays contiguous and first-run/banner containers are
   assert.equal(/<h4/.test(riskBlock), false, "Kept/Removed must not skip from h2 to h4");
   const banner = await source("ShellStartupBanner");
   assert.ok(banner.includes('<p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>'));
-  assert.equal(/<h[1-6]/.test(banner), false, "startup banner rows must not precede the page h1 with headings");
-  assert.ok(wizard.includes('className="panel shell-setup-wizard"'));
-  assert.ok(wizard.includes('aria-labelledby="shell-setup-title"'),
-    "the inner named section is the single wizard region");
+  assert.equal(/<h[1-6]/.test(banner), false, "startup banner rows must not precede the page h1 with headings");
+  assert.ok(wizard.includes('className="shell-setup-wizard"'), "the onboarding modal carries the wizard class");
+  assert.ok(wizard.includes('labelledBy="shell-setup-title"'),
+    "the modal is named by its single title heading");
+  assert.ok(wizard.includes('testId="shell-setup-wizard"'));
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
-  assert.ok(app.includes('<div className="shell-startup-banners" data-testid="shell-setup-banner">'));
+  assert.ok(app.includes('data-testid="shell-setup-banner"'));
   assert.equal(app.includes("shellSetup.wizardRegion"), false,
     "the outer wrapper must not create a nested duplicate wizard region");
   assert.match(banner, /className="shell-startup-banners"\s+data-testid="shell-startup-banner"\s+role="region"\s+aria-label=\{t\("shellSetup\.bannerRegion"\)\}/);
@@ -4000,8 +4078,8 @@ test("C3: heading hierarchy stays contiguous and first-run/banner containers are
   assert.match(css, /\.shell-result-shell \{ margin: var\(--space-2\) 0 var\(--space-1\); font-size: var\(--font-md\); font-weight: 700; \}/);
   assert.match(css, /\.shell-preview \.section-title, \.shell-result \.section-title \{ margin: 0 0 var\(--space-2\); font-size: var\(--font-xl\); font-weight: 700; line-height: 1\.25; \}/);
   assert.equal(css.includes(".shell-result-item h4"), false, "the dead h4 outcome rule must be removed");
-  assert.match(css, /h1, \.page-title \{ font-size: var\(--font-2xl\); font-weight: 700; \}/,
-    "the wizard title keeps the page-title visual scale");
+  assert.match(css, /h1, \.page-title \{ font-size: var\(--font-page\); font-weight: 600; \}/,
+    "the page title uses the 22px/600 scale");
   assert.match(css, /\.page-title\[tabindex="-1"\]:focus-visible \{ outline: none; \}/);
   assert.match(css, /:where\(button, input, select, textarea, summary, a, \[tabindex\]\):focus-visible/);
 });
@@ -4009,10 +4087,10 @@ test("C3: heading hierarchy stays contiguous and first-run/banner containers are
 test("C4: status and alert roles wrap only text, never buttons or nested live regions", async () => {
   const banner = await source("ShellStartupBanner");
   assert.match(banner, /className=\{`shell-banner \$\{outcomeFailed \? "shell-banner-warning" : "shell-banner-info"\}`\}\s+data-testid="shell-setup-outcomes"\s+>/);
-  assert.ok(banner.includes('<div role={outcomeFailed ? "alert" : "status"}>'));
-  assert.equal((banner.match(/className="shell-banner shell-banner-info">\s+<div role="status">/g) ?? []).length, 2,
+  assert.ok(banner.includes('<div className="shell-banner-body" role={outcomeFailed ? "alert" : "status"}>'));
+  assert.equal((banner.match(/className="shell-banner-body" role="status">/g) ?? []).length, 2,
     "not-configured and detected banners place the status role on the text block");
-  assert.match(banner, /className="shell-banner shell-banner-warning" key=\{`invalid-\$\{shell\}`\}>\s+<div role="alert">/);
+  assert.match(banner, /className="shell-banner shell-banner-warning" key=\{`invalid-\$\{shell\}`\}>\s+<div className="shell-banner-body" role="alert">/);
   assert.equal(/className="shell-banner shell-banner-info" role="status"/.test(banner), false,
     "banner status roles must not sit on the row that contains buttons");
   assert.equal(/className="shell-banner shell-banner-warning" role="alert"/.test(banner), false,
@@ -4024,27 +4102,31 @@ test("C4: status and alert roles wrap only text, never buttons or nested live re
   assert.equal(generated.includes('aria-live="polite"'), false,
     "the results list must not be a live region");
   assert.ok(generated.includes('<div className="sync-results">'));
-  assert.ok(generated.includes('{syncMessage && <p className={syncRun?.failed ? "form-error" : "hint"} role="status">{syncMessage.render(language, t)}</p>}'));
+  assert.ok(generated.includes('className={syncRun?.failed ? "form-error" : "sync-status-line"} role="status"'));
   assert.ok(generated.includes('<details className="sync-error-detail">'));
   const resultsStart = generated.indexOf('<div className="sync-results">');
-  const resultsEnd = generated.indexOf("{preview && (", resultsStart);
+  const resultsEnd = generated.indexOf('<div className="sync-cards">', resultsStart);
   const results = generated.slice(resultsStart, resultsEnd);
   assert.equal(results.includes("aria-live"), false, "no nested live attribute survives on the result list");
 
   const uninstall = await source("UninstallPanel");
   assert.ok(uninstall.includes('<p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>'));
-  assert.match(uninstall, /<p className="hint">\s+\{t\(purge \? "uninstall\.confirmPurgeHint" : "uninstall\.confirmUninstallHint"\)\}\s+<\/p>/);
+  assert.ok(uninstall.includes("choice-card") && uninstall.includes('t("uninstall.retainSummary")')
+    && uninstall.includes('t("uninstall.purgeSummary")'));
+  assert.equal(uninstall.includes("uninstall.confirmPurgeHint"), false,
+    "the old always-visible hint is replaced by the dialog copy");
 });
 
-test("C5: the flush status drawer header draws its focus ring inside the viewport", async () => {
+test("C5: the sidebar status trigger uses the shared focus ring and the bottom drawer is gone", async () => {
   const css = await stylesText();
-  assert.match(css, /\.status-drawer-header:focus-visible \{ outline-offset: -3px; \}/);
-  assert.match(ruleBody(css, ".status-drawer-header {"), /display:\s*flex;/);
-  assert.match(ruleBody(css, ".status-drawer-header {"), /padding:\s*var\(--space-2-5\) var\(--space-5\);/);
-  assert.equal(ruleBody(css, ".status-drawer-header {").includes("outline"), false,
-    "the inset rule lives on :focus-visible rather than changing the base header");
   assert.match(css, /:where\(button, input, select, textarea, summary, a, \[tabindex\]\):focus-visible \{\s*outline: 3px solid var\(--focus-ring\);\s*outline-offset: 2px;\s*\}/,
-    "the shared focus ring remains 3px for all other controls");
+    "the shared focus ring remains 3px for all controls");
+  assert.equal(css.includes(".status-drawer"), false, "the removed bottom drawer leaves no dead styles");
+  assert.match(ruleBody(css, ".sidebar-status-button {"), /min-height:\s*var\(--control-h-sm\);/);
+  assert.match(ruleBody(css, ".sidebar-status-button {"), /border-radius:\s*var\(--radius-sm\);/);
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.ok(app.includes('className="sidebar-status-button"'));
+  assert.equal(app.includes('className="status-drawer"'), false);
 });
 
 test("C6: identifier and form fields opt out of spellcheck/autofill and carry names", async () => {
@@ -4158,7 +4240,7 @@ test("C7: the search box keeps a persistent visible label and wraps inside the t
 test("C8: the restriction editor group is named and its fields carry hint/error links", async () => {
   const wizard = await source("AliasWizard");
   for (const fragment of [
-    '<span id="alias-restriction-label">{t("wizard.restriction")}</span>',
+    '<span id="alias-restriction-label" className="field-label">{t("wizard.restriction")}</span>',
     'aria-labelledby="alias-restriction-label"',
     'aria-describedby={`alias-restriction-hint${fieldErrors.restriction ? " alias-restriction-error" : ""}`}',
     '<p className="hint" id="alias-restriction-hint">{t("wizard.restrictionHint")}</p>',
@@ -4197,8 +4279,11 @@ test("C9: the light palette declares color-scheme: light", async () => {
 test("C10: a keyboard skip link precedes the sidebar and targets the main region", async () => {
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   const skip = app.indexOf('className="skip-link"');
-  const nav = app.indexOf('<nav className="sidebar"');
-  assert.ok(skip > 0 && nav > skip, "the skip link must precede the sidebar navigation");
+  const sidebarUse = app.indexOf("onNavigate={navigate}");
+  assert.ok(skip > 0 && sidebarUse > skip, "the skip link must precede the sidebar navigation");
+  const sidebarSource = app.slice(app.indexOf("function Sidebar("), app.indexOf("export function AliasesPage"));
+  assert.ok(sidebarSource.includes('<nav className="sidebar" aria-label={t("nav.aria")}>'),
+    "the sidebar component renders the labelled navigation landmark");
   for (const fragment of [
     'href="#main-content"',
     "event.preventDefault();",
@@ -4242,10 +4327,10 @@ test("C10: a keyboard skip link precedes the sidebar and targets the main region
     const b = luminance(two);
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   };
-  assert.ok(contrast(token("focus-ring-on-dark"), token("surface-sidebar")) >= 3,
-    "the skip link focus ring must reach 3:1 against the dark sidebar it overlays");
+  assert.ok(contrast(token("focus-ring-on-dark"), token("accent-strong")) >= 3,
+    "the skip link focus ring must reach 3:1 against its accent background");
   assert.match(css, /--focus-ring-on-dark:\s*#8ab4ff;/);
-  assert.match(css, /--surface-sidebar:\s*#162033;/);
+  assert.match(css, /--surface-sidebar:\s*#fafafa;/);
 });
 
 test("C2 follow-up: ShellSettingsPanel focusToken reacts only to token changes", async () => {
@@ -4330,9 +4415,9 @@ test("review final: retry buttons use distinct accessible names and restore focu
     "const retryButtonRef = useRef<HTMLButtonElement | null>(null);",
     "const loadErrorRef = useRef<HTMLParagraphElement | null>(null);",
     "const retryLoad = async () => {",
-    "const active = document.activeElement;",
-    "if (focusIsLost(active, document.body)) document.getElementById(\"settings-title\")?.focus();",
-    "if (focusIsLost(active, document.body) || active === retryButtonRef.current) {",
+    "const activeElement = document.activeElement;",
+    "if (focusIsLost(activeElement, document.body)) document.getElementById(\"settings-title\")?.focus();",
+    "if (focusIsLost(activeElement, document.body) || activeElement === retryButtonRef.current) {",
     "(retryButtonRef.current ?? loadErrorRef.current)?.focus();",
   ]) {
     assert.ok(settings.includes(fragment), `Settings retry is missing ${fragment}`);
@@ -4364,11 +4449,10 @@ test("review final: startup notices render inside main before page headings", as
     "the old main-opening tag before the notices must be removed");
   const css = await stylesText();
   assert.match(css, /\.page-area\.has-startup-notices \{ padding-top: 0; \}/);
-  assert.match(css, /\.page-area\.has-startup-notices > div\[data-page\] \{ padding-top: var\(--space-8\); \}/);
+  assert.match(css, /\.page-area\.has-startup-notices > div\[data-page\] \{ padding-top: var\(--space-6\); \}/);
   assert.match(css, /\.page-area > \.shell-startup-banners \{ padding: var\(--space-4\) 0 0; width: 100%; max-width: var\(--content-max\); margin-inline: auto; flex: 0 0 auto; \}/);
   const wizard = await source("ShellSetupWizard");
-  assert.equal(/<h[1-6]\b/.test(wizard), false,
-    "startup wizard uses a non-heading title so the page h1 comes first in DOM order");
+  assert.ok(wizard.includes("<Modal"), "the first-run wizard is a modal dialog rather than an in-page heading block");
   const banner = await source("ShellStartupBanner");
   assert.equal(/<h[1-6]\b/.test(banner), false,
     "startup banner uses non-heading shell labels so the page h1 comes first in DOM order");
@@ -4853,9 +4937,10 @@ test("m-08: Update setup is disabled when a shell has no profile target", async 
   const panel = await source("ShellSettingsPanel");
   assert.match(
     panel,
-    /disabled=\{busy !== null \|\| status\.wsl \|\| !status\.loader_target\}[\s\S]{0,240}t\("shellSetup\.updateAria"/,
+    /id: "update",\s*label: t\("shellSetup\.update"\),[\s\S]{0,200}disabled: status\.wsl \|\| !status\.loader_target/,
     "Update setup must not open a meaningless editor for PS 5.1 without a profile target",
   );
+  assert.match(panel, /id: "loader",[\s\S]{0,260}disabled: status\.wsl \|\| !status\.loader_target/);
 });
 
 test("m-01/m-11/N-03: uninstall modes stack vertically and purge needs an explicit acknowledgement", async () => {
@@ -4881,10 +4966,10 @@ test("m-01/m-11/N-03: uninstall modes stack vertically and purge needs an explic
   assert.equal(aliasCountLabel(3, "zh"), "当前显示 3 个别名");
   assert.match(t("zh", "uninstall.purgeConfirmCheck"), /永久删除/);
   const css = await stylesText();
-  assert.match(ruleBody(css, ".uninstall-mode label.check-row {"), /display:\s*flex;/);
-  assert.match(ruleBody(css, ".uninstall-mode label.check-row + label.check-row {"), /margin-top:\s*10px;/);
+  assert.match(ruleBody(css, ".uninstall-mode .choice-card {"), /display:\s*flex;/);
+  assert.match(ruleBody(css, ".uninstall-mode .choice-card.is-selected {"), /border-color:\s*var\(--accent-border\);/);
+  assert.match(ruleBody(css, ".uninstall-mode .choice-card.is-danger.is-selected {"), /border-color:\s*var\(--danger-border\);/);
   assert.match(css, /\.btn-danger-solid,\s*\.btn-danger\.btn-danger-solid \{[^}]*background:\s*var\(--danger\);/);
-  assert.match(ruleBody(css, ".danger-zone .form-actions {"), /gap:\s*var\(--space-4\);/);
 });
 
 test("N-02: risk summary cards use user language instead of implementation file names", () => {
@@ -4946,7 +5031,7 @@ test("m-02/N-05/M-15/N-01: list count, limit notice placement, collapsible tags 
   const aliasesEnd = app.indexOf("export function PlaceholderPage", aliasesStart);
   const aliases = app.slice(aliasesStart, aliasesEnd);
   assert.ok(aliases.includes('data-testid="alias-count"'));
-  assert.ok(aliases.includes("aliasCountLabel(aliases.length, language)"));
+  assert.ok(aliases.includes("aliasCountLabel(displayAliases.length, language)"));
   assert.ok(aliases.includes('data-testid="result-limit-notice"'));
   assert.ok(aliases.indexOf('data-testid="result-limit-notice"') < aliases.indexOf("<AliasTable"),
     "the 200-result limit notice sits above the table, not after 200 rows");
@@ -4957,20 +5042,28 @@ test("m-02/N-05/M-15/N-01: list count, limit notice placement, collapsible tags 
 
   const facet = await source("TagFacet");
   for (const fragment of [
-    "const VISIBLE_TAG_LIMIT = 8;",
-    "const [showAll, setShowAll] = useState(false);",
-    "tagFacet.showAll",
-    "tagFacet.showFewer",
+    "const [open, setOpen] = useState(false);",
+    "const [filter, setFilter] = useState(\"\");",
+    "aliases.tagsFilterAria",
+    "aria-haspopup=\"dialog\"",
+    "aria-expanded={open}",
+    'role="dialog"',
+    "aliases.tagsFilterSearch",
+    "aliases.tagsFilterClear",
+    "aliases.tagsFilterDone",
+    "aliases.tagsFilterEmpty",
     "selected.includes(tag)",
-    'aria-expanded={showAll}',
+    "toggleTag(selected, tag)",
     "disabled={disabled}",
+    "aria-pressed={active}",
   ]) {
     assert.ok(facet.includes(fragment), `TagFacet is missing ${fragment}`);
   }
   assert.equal(t("en", "tagFacet.showAll", { count: 32 }), "Show all 32");
   assert.equal(t("zh", "tagFacet.showFewer"), "收起");
 
-  assert.ok(app.indexOf("<GeneratedFilePanel /><ImportPanel") > app.indexOf('page !== "sync"'));
+  assert.ok(app.includes("<GeneratedFilePanel />"));
+  assert.equal(app.includes("<GeneratedFilePanel /><ImportPanel"), false);
 });
 
 test("m-10: corrupt-database state disables filters and offers Retry / Open config folder / Doctor", async () => {
@@ -4995,7 +5088,8 @@ test("m-10: corrupt-database state disables filters and offers Retry / Open conf
     'id="aliases-load-error-title"',
     "onOpenDoctor",
     "disabled={loadFailed}",
-    "disabled={loadFailed || !aliasFiltersActive(query, fuzzy, selectedTags)}",
+    "{filtersOn && (",
+    "aliasFiltersActive(query, fuzzy, selectedTags) || statusFilter !== \"all\"",
   ]) {
     assert.ok(aliases.includes(fragment), `AliasesPage is missing ${fragment}`);
   }
@@ -5039,18 +5133,15 @@ test("C-10/C-11/m-06/N-04: search placeholder, reload terminology, language hint
   assert.equal(i18nSource.includes("重载"), false, "no mixed 重载/重新加载 terminology remains");
 
   const css = await stylesText();
-  const toggle = ruleBody(css, ".status-drawer-toggle {");
-  assert.match(toggle, /border:\s*1px solid var\(--border-control\);/);
-  assert.match(toggle, /background:\s*var\(--surface-control\);/);
-  assert.match(toggle, /border-radius:\s*var\(--radius-pill\);/);
+  assert.match(ruleBody(css, ".filter-count {"), /border-radius:\s*var\(--radius-pill\);/);
+  assert.match(ruleBody(css, ".switch {"), /border-radius:\s*var\(--radius-pill\);/);
+  assert.match(ruleBody(css, ".filter-count {"), /background:\s*var\(--accent\);/);
 });
 
-test("m-13: the sticky Settings section nav is opaque and lifted from the page", async () => {
+test("m-13: the sticky Settings anchor pill nav is removed; feedback surfaces stay styled", async () => {
   const css = await stylesText();
-  const nav = ruleBody(css, ".page-section-nav {");
-  assert.match(nav, /background:\s*var\(--surface-raised\);/);
-  assert.match(nav, /box-shadow:\s*var\(--shadow-nav\);/);
-  assert.match(css, /--shadow-nav:\s*0 2px 8px rgba\(22, 32, 51, \.10\);/);
+  assert.equal(css.includes(".page-section-nav"), false, "the sticky pill nav that covered content is removed (M-13)");
+  assert.match(css, /--shadow-md:\s*0 6px 16px rgba\(15, 23, 42, \.10\);/);
   assert.match(css, /\.alias-count \{/);
   assert.match(css, /\.load-error-state \{/);
   assert.match(css, /\.inline-notice \{/);
@@ -5059,38 +5150,40 @@ test("m-13: the sticky Settings section nav is opaque and lifted from the page",
 });
 
 
-test("m-12: Sync page exports all aliases through a native save dialog with explicit secret-omission copy", async () => {
-  const generated = await source("GeneratedFilePanel");
+test("m-12: Export dialog exports all aliases through a native save dialog with explicit secret-omission copy", async () => {
+  const exporter = await source("ExportDialog");
   for (const fragment of [
     'tauriInvoke("export_aliases")',
-    "const [exporting, setExporting] = useState(false);",
-    "const [exportNotice, setExportNotice] = useState<LocalizedMessage | null>(null);",
-    "const [exportError, setExportError] = useState<LocalizedMessage | null>(null);",
-    "const exportFocusRef = useRef<BusyFocusRequest | null>(null);",
-    "useBusyFocus(exporting, exportFocusRef);",
-    "const exportAliases = async (trigger?: Element | null) => {",
-    "generated.exportTitle",
-    "generated.exportHint",
-    "generated.exporting",
-    "generated.export",
-    "generated.exportedOne",
-    "generated.exportedMany",
-    "generated.exportFailed",
-    'data-testid="export-notice"',
-    "disabled={busy !== null || exporting}",
-    "aria-busy={exporting || undefined}",
+    "const [busy, setBusy] = useState(false);",
+    "const [error, setError] = useState<LocalizedMessage | null>(null);",
+    "const exportAliases = async () => {",
+    'typeof source.path === "string"',
+    'typeof source.count === "number"',
+    "export.dialogTitle", "export.dialogSubtitle", "export.secretsNote", "export.secretsDetail",
+    "export.confirm", "export.exporting", "export.failed",
+    "export.doneToastOne", "export.doneToastMany",
+    "useToast", "toast.push(", "onClose",
+    'from "./Modal"', "<Modal", 'testId="export-dialog"', 'type="button"',
+    "disabled={busy}", "aria-busy={busy || undefined}",
   ]) {
-    assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
+    assert.ok(exporter.includes(fragment), `ExportDialog is missing ${fragment}`);
   }
-  const commandStart = generated.indexOf("const exportAliases = async");
-  const commandBody = generated.slice(commandStart, generated.indexOf("const copy = async", commandStart));
+  const commandStart = exporter.indexOf("const exportAliases = async");
+  const commandBody = exporter.slice(commandStart, exporter.indexOf("return (", commandStart));
   assert.ok(commandBody.indexOf('tauriInvoke("export_aliases")') > 0);
-  assert.ok(commandBody.includes("typeof source.path === \"string\""), "a cancelled dialog returns null and shows no notice");
-  assert.match(t("en", "generated.exportHint"), /Sensitive environment variables/);
-  assert.match(t("en", "generated.exportedMany", { count: 3, path: "/tmp/out.json" }), /Exported 3 aliases to \/tmp\/out\.json/);
-  assert.match(t("en", "generated.exportedOne", { path: "/tmp/out.json" }), /Exported 1 alias to/);
-  assert.match(t("zh", "generated.exportedMany", { count: 3, path: "/tmp/out.json" }), /敏感环境变量已省略/);
-  assert.notEqual(t("en", "generated.export"), t("zh", "generated.export"));
+  assert.ok(commandBody.includes("typeof source.path === \"string\""), "a cancelled dialog returns null and shows no toast");
+  const generated = await source("GeneratedFilePanel");
+  assert.equal(generated.includes("export_aliases"), false, "Export no longer lives inside the Sync page");
+  assert.equal(generated.includes("exportTitle"), false);
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.ok(app.includes("<ExportDialog onClose={() => setExportOpen(false)} />"));
+  assert.ok(app.includes("onOpenExport={() => setExportOpen(true)}"));
+  assert.match(t("en", "export.secretsNote"), /Secrets are not exported/);
+  assert.match(t("zh", "export.secretsNote"), /不会导出/);
+  assert.match(t("en", "export.doneToastMany", { count: 3, path: "/tmp/out.json" }), /Exported 3 aliases to \/tmp\/out\.json/);
+  assert.match(t("en", "export.doneToastOne", { path: "/tmp/out.json" }), /Exported 1 alias to/);
+  assert.match(t("zh", "export.doneToastMany", { count: 3, path: "/tmp/out.json" }), /已导出 3 个别名/);
+  assert.notEqual(t("en", "export.confirm"), t("zh", "export.confirm"));
 
   const main = await readFile(new URL("../../src-tauri/src/main.rs", import.meta.url), "utf8");
   assert.ok(main.includes("commands::export_aliases"), "export_aliases must be registered");

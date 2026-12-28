@@ -1,0 +1,556 @@
+// modern-ui.test.ts — contracts for the modernized GUI shell, modal dialog,
+// controls, dialogs and design tokens. All assertions are source or pure-data
+// checks (the UI suite runs in Node without a DOM runtime).
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import {
+  LANGUAGES,
+  t,
+  translationIssues,
+  translationKeys,
+  untranslatedKeys,
+} from "./i18n.ts";
+
+const ui = (path: string) => new URL(`./${path}`, import.meta.url);
+
+async function source(name: string): Promise<string> {
+  return readFile(ui(`components/${name}.tsx`), "utf8");
+}
+
+async function styles(): Promise<string> {
+  return readFile(ui("styles.css"), "utf8");
+}
+
+function ruleBody(css: string, selector: string): string {
+  const index = css.indexOf(selector);
+  assert.ok(index >= 0, `missing CSS rule ${selector}`);
+  const open = css.indexOf("{", index);
+  const close = css.indexOf("}", open);
+  assert.ok(open > index && close > open, `malformed CSS rule ${selector}`);
+  return css.slice(open + 1, close);
+}
+
+test("i18n: every new copy key exists, is translated, and keeps terminology consistent", () => {
+  assert.deepEqual(translationIssues(), []);
+  assert.deepEqual(untranslatedKeys(), []);
+  const required = [
+    "nav.groupWorkspace", "nav.groupSystem", "nav.doctorAlertAria",
+    "status.footerReady", "status.footerUnavailable", "status.openDetails",
+    "status.copyConfigPath", "status.openConfigFolder",
+    "aliases.subtitle", "aliases.newAlias", "aliases.importAliases",
+    "aliases.fuzzyHint", "aliases.tagsFilter", "aliases.statusFilter",
+    "aliases.emptyTitle", "aliases.emptyDescription", "aliases.skeletonAria",
+    "table.enabledSwitchAria", "table.rowMenuAria", "table.deleteTitle",
+    "table.deleteBody", "table.deleteConfirm", "table.detailsSheetTitle",
+    "wizard.subtitleCreate", "wizard.subtitleEdit", "wizard.sectionBasics",
+    "wizard.sectionBehavior", "wizard.sectionAdvanced", "wizard.sectionPreview",
+    "wizard.closeAria", "wizard.saveAlias", "wizard.saveChanges",
+    "wizard.targetTypeShortHint", "wizard.runsCommand", "wizard.previewOnlyNote",
+    "wizard.savingToast", "wizard.editSaveToast", "wizard.workingDirectoryShort",
+    "settings.sectionGeneral", "settings.sectionShell", "settings.sectionData",
+    "settings.sectionAdvanced", "settings.sectionDanger",
+    "settings.navData", "settings.navAdvanced", "settings.navDanger",
+    "settings.languageImmediate", "settings.languageChanged",
+    "settings.allowRelativePathsHint", "settings.autoSyncHint",
+    "settings.dataImportTitle", "settings.dataImportAction", "settings.dataExportTitle",
+    "settings.dataExportAction", "settings.configFolder", "settings.copyPath",
+    "settings.howToChangeConfig", "settings.savedToast", "settings.stickyBarAria",
+    "settings.otherChangesHint",
+    "shellSetup.loaderOk", "shellSetup.loaderMissingBadge", "shellSetup.loaderInvalidBadge",
+    "shellSetup.detectedBadge", "shellSetup.notDetectedBadge", "shellSetup.toggleAria",
+    "shellSetup.moreActionsAria", "shellSetup.stepChoose", "shellSetup.stepPreview",
+    "shellSetup.stepResult", "shellSetup.next", "shellSetup.back", "shellSetup.finish",
+    "shellSetup.resultDone", "shellSetup.resultDoneBody",
+    "sync.subtitle", "sync.statusTitle", "sync.howItWorks", "sync.howItWorksBody",
+    "sync.generatedCard", "sync.generatedCardHint", "sync.reloadCard",
+    "import.dialogTitle", "import.dialogSubtitle", "import.stepChoose", "import.stepReview",
+    "import.stepDone", "import.stepsAria", "import.dropHint", "import.chooseAnother",
+    "import.invalidTitle", "import.readyToImport", "import.doneTitle", "import.importButton",
+    "import.technicalDetails", "import.importedCount", "import.skippedCount",
+    "import.warningsCount", "import.unsupportedCount",
+    "export.dialogTitle", "export.dialogSubtitle", "export.secretsNote", "export.secretsDetail",
+    "export.confirm", "export.exporting", "export.doneToastOne", "export.doneToastMany",
+    "doctor.subtitle", "doctor.healthyTitle", "doctor.healthyDescription",
+    "doctor.howActionsWork", "doctor.actionsExplain", "doctor.filterAll",
+    "doctor.showDetails", "doctor.purposeShort",
+    "uninstall.dangerTitle", "uninstall.dangerHint", "uninstall.open", "uninstall.dialogTitle",
+    "uninstall.retainTitle", "uninstall.retainSummary", "uninstall.purgeTitle",
+    "uninstall.purgeSummary", "uninstall.whatChanges", "uninstall.technicalDetails",
+    "uninstall.proceed", "uninstall.doneTitle", "uninstall.purgeCheck",
+    "toast.region", "toast.dismiss",
+  ] as const;
+  for (const key of required) {
+    assert.ok((translationKeys() as string[]).includes(key), `missing i18n key ${key}`);
+    assert.ok(t("en", key).trim().length > 0, `en:${key} is empty`);
+    assert.ok(t("zh", key).trim().length > 0, `zh:${key} is empty`);
+    assert.notEqual(t("en", key), t("zh", key), `${key} must be translated`);
+  }
+  // Copy guards across the whole dictionary (already enforced for legacy keys).
+  for (const key of translationKeys()) {
+    assert.doesNotMatch(t("en", key), /\(s\)/, `en:${key} uses a mechanical plural`);
+    assert.equal(t("zh", key).includes("重载"), false, `zh:${key} uses 重载 instead of 重新加载`);
+  }
+  // The new implementation-facing copy must not leak file names or argv jargon.
+  assert.doesNotMatch(t("en", "uninstall.donePurge"), /aliases\.db|operation\.journal|\.lock|config\.toml/);
+  assert.doesNotMatch(t("zh", "uninstall.donePurge"), /aliases\.db|operation\.journal|\.lock|config\.toml/);
+  assert.doesNotMatch(t("en", "aliases.subtitle"), /argv|PATH|ExecutionPolicy/);
+  assert.doesNotMatch(t("en", "sync.subtitle"), /argv|PATH|ExecutionPolicy|database/);
+});
+
+test("Icon: the inline icon set covers every literal icon used by the UI", async () => {
+  const icon = await source("Icon");
+  assert.match(icon, /viewBox="0 0 16 16"/);
+  assert.match(icon, /strokeWidth="1\.5"/);
+  assert.match(icon, /aria-hidden="true"/);
+  const names = new Set(Array.from(icon.matchAll(/^  (?:"([a-z-]+)"|([a-z]+)): /gm)).map((match) => match[1] ?? match[2]));
+  for (const expected of [
+    "plus", "x", "chevron-up", "chevron-down", "chevron-right", "terminal", "upload",
+    "download", "search", "edit", "trash", "copy", "check", "alert-triangle", "alert-circle",
+    "info", "circle-check", "circle-x", "circle", "dots", "refresh", "rotate", "play",
+    "stethoscope", "settings", "list", "folder", "database", "file-text", "shield",
+    "arrow-left", "power", "globe", "tag", "clock", "sliders", "eye", "archive", "save",
+    "external-link", "help",
+  ]) {
+    assert.ok(names.has(expected), `Icon.tsx is missing the ${expected} icon`);
+  }
+  const files = [
+    "App.tsx",
+    "components/AliasTable.tsx",
+    "components/AliasWizard.tsx",
+    "components/DoctorPanel.tsx",
+    "components/ExportDialog.tsx",
+    "components/GeneratedFilePanel.tsx",
+    "components/ImportPanel.tsx",
+    "components/Menu.tsx",
+    "components/Modal.tsx",
+    "components/PageHeader.tsx",
+    "components/SettingsPanel.tsx",
+    "components/ShellSettingsPanel.tsx",
+    "components/ShellSetupWizard.tsx",
+    "components/ShellStartupBanner.tsx",
+    "components/TagFacet.tsx",
+    "components/TagInput.tsx",
+    "components/Toast.tsx",
+    "components/UninstallPanel.tsx",
+  ];
+  for (const file of files) {
+    const text = await readFile(ui(file), "utf8");
+    for (const match of text.matchAll(/<Icon\s+name="([a-z-]+)"/g)) {
+      assert.ok(names.has(match[1]), `${file} uses unknown icon ${match[1]}`);
+    }
+  }
+  // No package dependency was added for icons or UI primitives.
+  const pkg = JSON.parse(await readFile(ui("../package.json"), "utf8"));
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ["@tauri-apps/api", "react", "react-dom"]);
+});
+
+test("Modal: shared primitive supplies dialog semantics, focus trap, inert background and focus return", async () => {
+  const modal = await source("Modal");
+  for (const fragment of [
+    'role={role}', 'aria-modal="true"', "aria-labelledby={labelledBy}", "aria-describedby={describedBy}",
+    "aria-busy={busy || undefined}", "tabIndex={-1}",
+    "initialFocusRef?.current", "(initial as HTMLButtonElement).disabled",
+    "document.addEventListener(\"keydown\", onKeyDown)", "if (event.defaultPrevented) return;",
+    "if (isImeComposing(event)) return;", 'if (event.key === "Escape") {', "if (busyRef.current) return;",
+    "onRequestCloseRef.current?.();", 'if (event.key !== "Tab") return;',
+    "resolveFocusTrapIndex({ currentIndex, count: focusable.length, shiftKey: event.shiftKey })",
+    "if (focusable.length === 0) {", "dialog.focus();",
+    "isolateBackground", 'setAttribute("inert", "")', 'setAttribute("aria-hidden", "true")',
+    "restoreBackground();", "if (opener?.isConnected && opener !== document.body && !opener.hasAttribute(\"disabled\")) opener.focus();",
+    "const scroller = document.querySelector<HTMLElement>(\".main-scroll\");", 'scroller.style.overflowY = "hidden";',
+    "if (busy) dialogRef.current?.focus();", "onBackdropMouseDown", "if (event.target === backdropRef.current) onRequestCloseRef.current?.();",
+    "export function ModalHeader", "export function ModalFooter",
+  ]) {
+    assert.ok(modal.includes(fragment), `Modal is missing ${fragment}`);
+  }
+  assert.equal(/eval\(|new Function|dangerouslySetInnerHTML/.test(modal), false);
+});
+
+test("Switch: role=switch, aria-checked, busy/disabled gating and aria-label", async () => {
+  const sw = await source("Switch");
+  for (const fragment of [
+    'role="switch"', "aria-checked={checked}", "aria-label={label}", "aria-busy={busy || undefined}",
+    "disabled={disabled || busy}", "onChange(!checked)", "switch-thumb", "switch-${size}",
+    "disabled || busy",
+  ]) {
+    assert.ok(sw.includes(fragment), `Switch is missing ${fragment}`);
+  }
+  assert.equal(sw.includes("<input"), false, "the switch is a real button with role=switch");
+});
+
+test("Menu: WAI-ARIA menu button pattern with keyboard navigation and outside click close", async () => {
+  const menu = await source("Menu");
+  for (const fragment of [
+    'aria-haspopup="menu"', "aria-expanded={open}", 'role="menu"', 'role="menuitem"',
+    "aria-label={label}", "aria-busy={busy || undefined}", "aria-describedby={describedBy}",
+    'event.key === "ArrowDown"', 'event.key === "ArrowUp"', 'event.key === "Home"', 'event.key === "End"',
+    'event.key === "Escape"', "close(true)", 'event.key === "Tab"', "close(false)",
+    'document.addEventListener("pointerdown", onPointerDown)', "menu-item-danger", "tabIndex={-1}",
+    "item.onSelect()",
+  ]) {
+    assert.ok(menu.includes(fragment), `Menu is missing ${fragment}`);
+  }
+  assert.equal(menu.includes("eval("), false);
+});
+
+test("Toast: app-wide notifications use live roles, auto-dismiss success and keep errors", async () => {
+  const toast = await source("Toast");
+  for (const fragment of [
+    "ToastProvider", "useToast", "createContext", "toast-region", 'role="region"',
+    'aria-label={t("toast.region")}', "aria-live=\"polite\"", 'data-testid="toast"',
+    'role={toast.tone === "danger" ? "alert" : "status"}',
+    "if (tone !== \"danger\")", "setTimeout", "clearTimeout", "TOAST_DURATION_MS",
+    "message: input.message", "dismiss(toast.id)", 'aria-label={t("toast.dismiss")}',
+    "toast.action", "render(language, t)", "clearTimeout(timer)",
+  ]) {
+    assert.ok(toast.includes(fragment), `Toast is missing ${fragment}`);
+  }
+  const app = await readFile(ui("App.tsx"), "utf8");
+  assert.ok(app.includes("<ToastProvider>") && app.includes("</ToastProvider>"));
+  assert.ok(app.includes("const toast = useToast();"));
+  assert.ok(app.includes('toast.push({') && app.includes("tone: \"success\""));
+});
+
+test("Alert, Badge, EmptyState, InfoTip and PageHeader primitives expose their ARIA roles", async () => {
+  const alert = await source("Alert");
+  for (const fragment of ['role={role ?? (tone === "danger" || tone === "warning" ? "alert" : "status")}', "alert-icon", "alert-title", "alert-dismiss", "alert-${tone}"]) {
+    assert.ok(alert.includes(fragment), `Alert is missing ${fragment}`);
+  }
+  const badge = await source("Badge");
+  for (const fragment of ["BadgeTone", 'tone = "neutral"', "badge-${tone}", "status-dot", "StatusDot"]) {
+    assert.ok(badge.includes(fragment), `Badge is missing ${fragment}`);
+  }
+  const empty = await source("EmptyState");
+  for (const fragment of ["empty-state", "empty-state-icon", "empty-state-title", "empty-state-description", "empty-state-action"]) {
+    assert.ok(empty.includes(fragment), `EmptyState is missing ${fragment}`);
+  }
+  const info = await source("InfoTip");
+  for (const fragment of ["aria-expanded={open}", 'aria-controls={open ? popoverId : undefined}', 'role="dialog"', "document.addEventListener(\"pointerdown\"", 'event.key === "Escape"']) {
+    assert.ok(info.includes(fragment), `InfoTip is missing ${fragment}`);
+  }
+  const header = await source("PageHeader");
+  for (const fragment of ["<header className=\"page-header\">", "page-heading", "page-title", "page-subtitle", "page-actions"]) {
+    assert.ok(header.includes(fragment), `PageHeader is missing ${fragment}`);
+  }
+});
+
+test("App shell: grouped sidebar with Doctor badge, status popover and no status drawer", async () => {
+  const app = await readFile(ui("App.tsx"), "utf8");
+  for (const fragment of [
+    "const NAV_GROUPS", "nav.groupWorkspace", "nav.groupSystem",
+    "doctorAlerts", "refreshDoctorAlerts", 't("nav.doctorAlertAria"', "nav-badge",
+    "function SidebarStatus", "sidebar-footer", "sidebar-status-button", "status-popover",
+    "status.config_directory", 'copyToClipboard(status.config_directory, language)',
+    'tauriInvoke("open_config_dir")', "statusShellText(status, language)",
+    'className="skip-link"', 'href="#main-content"',
+    "const navigate = (id: Page) => {", "if (id !== page) { refreshSharedData(); scheduleShellStateRefresh(); }",
+  ]) {
+    assert.ok(app.includes(fragment), `App shell is missing ${fragment}`);
+  }
+  assert.equal(app.includes("StatusDrawer"), false, "the bottom status drawer is removed");
+  const css = await styles();
+  const sidebar = ruleBody(css, ".sidebar {");
+  assert.match(sidebar, /width:\s*240px;/);
+  assert.match(sidebar, /background:\s*var\(--surface-sidebar\);/);
+  assert.match(ruleBody(css, ".sidebar-nav-item.active {"), /background:\s*var\(--surface-sidebar-active\);/);
+  assert.match(ruleBody(css, ".sidebar-group-label {"), /text-transform:\s*uppercase;/);
+  const compact = css.slice(css.indexOf("@media (max-width: 900px)"));
+  assert.match(compact, /\.sidebar \{[^}]*flex-direction:\s*row;/);
+  assert.match(compact, /\.sidebar-groups \{[^}]*flex-direction:\s*row;/);
+});
+
+test("Aliases page: single-row toolbar with tags popover, status filter and conditional reset", async () => {
+  const app = await readFile(ui("App.tsx"), "utf8");
+  const aliases = app.slice(app.indexOf("export function AliasesPage"), app.indexOf("export function PlaceholderPage"));
+  for (const fragment of [
+    'className="alias-toolbar"', 'className="alias-toolbar-filters"', "<SearchBar", "<TagFacet",
+    'name="alias-status-filter"', 't("aliases.statusFilter")', 't("aliases.statusEnabled")', 't("aliases.statusDisabled")',
+    "statusFilter !== \"all\"", "displayAliases", "{filtersOn && (", 'data-testid="alias-count"',
+    "aliasCountLabel(displayAliases.length, language)", 'data-testid="result-limit-notice"',
+    "aliases.importHint", 'aria-describedby="aliases-import-hint"', 'id="aliases-import-hint"',
+    'className="btn-primary btn-add-alias"', "aliases.emptyTitle", "aliases.emptyDescription",
+    "aliases.noMatches", "alias-skeleton", "aliases.skeletonAria",
+    "onOpenImport", "t(\"aliases.clearFilters\")",
+  ]) {
+    assert.ok(aliases.includes(fragment), `AliasesPage is missing ${fragment}`);
+  }
+  assert.ok(aliases.indexOf('data-testid="result-limit-notice"') < aliases.indexOf("<AliasTable"));
+  assert.equal(aliases.includes('className="btn-add-alias"'), false, "the add CTA uses the shared primary button variant");
+});
+
+test("Aliases dialog flow: create/edit share one centered Dialog; delete uses AlertDialog", async () => {
+  const app = await readFile(ui("App.tsx"), "utf8");
+  const aliases = app.slice(app.indexOf("export function AliasesPage"), app.indexOf("export function PlaceholderPage"));
+  const wizard = await source("AliasWizard");
+  const table = await source("AliasTable");
+  const confirm = await source("ConfirmDialog");
+  for (const fragment of [
+    "const [wizard, setWizard] = useState<WizardState | null>(null);",
+    "setWizard({ mode: \"create\" })", "setWizard({ mode: \"edit\", alias })",
+    "<AliasWizard", "onSave={saveAlias}", "onCancel={() => setWizard(null)}",
+    "const [pendingDelete, setPendingDelete] = useState<AliasDto | null>(null);",
+    "onDelete={requestDelete}", "<ConfirmDialog", 'testId="delete-alias-dialog"',
+    "await tauriInvoke(\"delete_alias\", { id: alias.id })",
+  ]) {
+    assert.ok(aliases.includes(fragment), `AliasesPage dialog flow is missing ${fragment}`);
+  }
+  for (const fragment of [
+    "<Modal", 'labelledBy="alias-wizard-title"', "describedBy=\"alias-wizard-desc\"", "size=\"lg\"",
+    "busy={saving}", "initialFocusRef={nameRef}", "onRequestClose={handleRequestClose}",
+    "<ModalHeader", "<ModalFooter", "ModalHeader", "wizard.closeAria",
+    "wizard.sectionBasics", "wizard.sectionBehavior", "wizard.sectionAdvanced", "wizard.sectionPreview",
+    "wizard.targetTypeShortHint", "targetTypeExplanation(language)", "InfoTip",
+    "aria-expanded={advanced}", "aria-expanded={previewOpen}", "hidden={!previewOpen}",
+    "alias-wizard-advanced", "alias-wizard-preview", "wizard.previewOnlyNote",
+    'className="alias-wizard-form"', 'className="modal-body alias-wizard-body"',
+    "wizard.saveAlias", "wizard.saveChanges", "wizard.workingDirectoryShort", "wizard.workingDirectoryHint",
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard dialog is missing ${fragment}`);
+  }
+  assert.equal(wizard.includes('className="alias-wizard"'), false, "the wizard is no longer an inline page section");
+  for (const fragment of [
+    'className="alias-name-button"', "aria-haspopup=\"dialog\"", "AliasDetailsSheet",
+    'variant="sheet"', "table.detailsSheetTitle", "table.closeDetails", "table.editFromSheet",
+    "<Switch", "table.enabledSwitchAria", "<Menu", "table.rowMenuAria",
+  ]) {
+    assert.ok(table.includes(fragment), `AliasTable contract is missing ${fragment}`);
+  }
+  for (const fragment of [
+    "setAliasEnabledArgs(alias.id, !alias.enabled)",
+    'title={t("table.deleteTitle", { name: pendingDelete.name })}',
+    'description={t("table.deleteBody")}', 'confirmLabel={t("table.deleteConfirm")}',
+    "<ConfirmDialog", 'testId="delete-alias-dialog"',
+  ]) {
+    assert.ok(app.includes(fragment), `App dialog contract is missing ${fragment}`);
+  }
+  for (const fragment of ['role="alertdialog"', "initialFocusRef={cancelRef}", "onRequestClose={onCancel}", "onConfirm", "onCancel"]) {
+    assert.ok(confirm.includes(fragment), `ConfirmDialog is missing ${fragment}`);
+  }
+  const css = await styles();
+  const modal = ruleBody(css, ".modal {");
+  assert.match(modal, /max-height:\s*calc\(100vh - 64px\);/);
+  assert.match(ruleBody(css, ".modal-center.modal-lg {"), /width:\s*min\(720px, 100%\);/);
+  assert.match(ruleBody(css, ".modal-sheet {"), /width:\s*min\(500px, 100vw\);/);
+  assert.match(ruleBody(css, ".modal-backdrop {"), /background:\s*var\(--backdrop\);/);
+  assert.match(ruleBody(css, ".modal-backdrop {"), /backdrop-filter:\s*blur\(2px\);/);
+  assert.match(ruleBody(css, ".modal-footer {"), /position:\s*sticky;/);
+  assert.match(ruleBody(css, ".modal-body {"), /overflow-y:\s*auto;/);
+});
+
+test("Aliases table: five columns, switch status, tag overflow, sticky header and details sheet", async () => {
+  const table = await source("AliasTable");
+  const headers = Array.from(table.matchAll(/<th scope="col">\{t\("([^"]+)"\)\}/g)).map((match) => match[1]);
+  assert.deepEqual(headers, ["table.name", "table.description", "table.tags", "table.status"]);
+  assert.ok(table.includes('<span className="visually-hidden">{t("table.actions")}</span>'));
+  assert.equal(table.includes("t(\"table.target\")"), true, "target is secondary metadata inside the name cell");
+  for (const fragment of [
+    "TAG_PREVIEW_LIMIT = 2", "alias.tags.slice(0, TAG_PREVIEW_LIMIT)", "tag-chip-more",
+    "+{extraTags}", "title={alias.tags.join(\", \")}", "table.tagsOverflowAria",
+    "cell-clamp", "environmentDisplayValue", "alias.shells.map", "fixed_args", "working_directory",
+    "pathModeLabel", "pathOriginLabel", "restrictionModeLabel", "targetTypeLabel",
+    "table.showDetails", "table.closeDetails", "Modal", 'variant="sheet"',
+    "aria-busy={rowBusy ? true : undefined}", "shouldRestoreRowFocus", "toggleFocusRef",
+  ]) {
+    assert.ok(table.includes(fragment), `AliasTable is missing ${fragment}`);
+  }
+  const css = await styles();
+  assert.match(ruleBody(css, ".alias-table {"), /table-layout:\s*fixed;/);
+  assert.match(ruleBody(css, ".alias-table thead th {"), /position:\s*sticky;/);
+  assert.match(ruleBody(css, ".cell-clamp {"), /-webkit-line-clamp:\s*2;/);
+  assert.match(ruleBody(css, ".alias-table .col-name {"), /width:\s*28%;/);
+  assert.match(ruleBody(css, ".alias-table .col-status {"), /width:\s*92px;/);
+  assert.match(ruleBody(css, ".alias-table .col-actions {"), /width:\s*88px;/);
+  assert.equal(css.includes(".col-details"), false);
+  const rowHeight = ruleBody(css, ".alias-table th, .alias-table td {");
+  assert.match(rowHeight, /padding:\s*var\(--space-2\) var\(--space-2\);/);
+});
+
+test("Settings IA: two-level navigation, General with Language first, Data dialogs, Advanced, Danger zone", async () => {
+  const settings = await source("SettingsPanel");
+  const app = await readFile(ui("App.tsx"), "utf8");
+  assert.equal(settings.includes("page-section-nav"), false);
+  for (const fragment of [
+    "SETTINGS_NAV", 'id: "general"', 'id: "shell"', 'id: "data"', 'id: "advanced"', 'id: "danger"',
+    "settings.navGeneral", "settings.navShell", "settings.navData", "settings.navAdvanced", "settings.navDanger",
+    'className="settings-nav"', 'className="settings-layout"', 'className="settings-content"',
+    'id="settings-general-title"', 'id="settings-data-title"', 'id="settings-advanced-title"',
+    "settings.languageImmediate", "settings.languageChanged", "toast.push(",
+    "settings.allowRelativePathsHint", "settings.autoSyncHint", "settings.otherChangesHint",
+    "settings.dataImportAction", "settings.dataExportAction", "onOpenImport", "onOpenExport",
+    'name="config-directory"', "readOnly", "settings.copyPath", "settings.howToChangeConfig",
+    "configDirExampleCommand", "ShellSettingsPanel", "UninstallPanel", "onUninstalled",
+    "settings.stickyBarAria", 'className="settings-save-bar"',
+  ]) {
+    assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
+  }
+  const general = settings.slice(settings.indexOf('data-settings-section="general"'), settings.indexOf('data-settings-section="shell"'));
+  assert.ok(general.indexOf("settings.languageImmediate") > 0);
+  assert.ok(general.indexOf('name="language"') < general.indexOf('name="default-shell"'));
+  assert.ok(general.indexOf('name="default-shell"') < general.indexOf('name="allow-relative-paths"'));
+  assert.ok(general.indexOf('name="allow-relative-paths"') < general.indexOf('name="auto-sync"'));
+  assert.ok(general.indexOf('name="auto-sync"') < general.indexOf('name="backup-keep"'));
+  assert.ok(general.indexOf('name="backup-keep"') < general.indexOf('name="log-keep"'));
+  const shellSection = settings.slice(settings.indexOf('data-settings-section="shell"'), settings.indexOf('data-settings-section="data"'));
+  assert.ok(shellSection.includes("<ShellSettingsPanel"));
+  const danger = settings.slice(settings.indexOf('data-settings-section="danger"'));
+  assert.ok(danger.includes("<UninstallPanel"));
+  assert.ok(app.includes("onUninstalled={invalidateAliasData}"));
+  assert.ok(app.includes("<ImportPanel onClose={() => setImportOpen(false)} onImported={invalidateAliasData} />"));
+  assert.ok(app.includes("<ExportDialog onClose={() => setExportOpen(false)} />"));
+  const css = await styles();
+  assert.equal(css.includes(".page-section-nav"), false);
+  assert.match(ruleBody(css, ".settings-layout {"), /grid-template-columns:\s*220px minmax\(0, 760px\);/);
+  assert.match(ruleBody(css, ".settings-save-bar {"), /position:\s*sticky;/);
+  assert.match(ruleBody(css, "input[type=\"checkbox\"], input[type=\"radio\"] {"), /accent-color:\s*var\(--accent\);/);
+});
+
+test("Sync, Doctor, Setup, Import, Export and Uninstall follow the modern IA", async () => {
+  const generated = await source("GeneratedFilePanel");
+  const syncStart = generated.indexOf("export function GeneratedFilePanel");
+  const syncBody = generated.slice(syncStart);
+  assert.equal(syncBody.includes("export_aliases"), false);
+  assert.equal(syncBody.includes("ImportPanel"), false);
+  for (const fragment of [
+    "generated.syncNow", "generated.showFile", "generated.showReload", "sync.generatedCard",
+    "sync.reloadCard", "sync.howItWorks", "sync.howItWorksBody", "InfoTip", "<EmptyState",
+    "sync-result-list", "sync-status-line", "generated_preview", "reload_command", "sync_aliases",
+  ]) {
+    assert.ok(generated.includes(fragment), `GeneratedFilePanel is missing ${fragment}`);
+  }
+
+  const importer = await source("ImportPanel");
+  for (const fragment of [
+    "<Modal", 'labelledBy="import-dialog-title"', "step-indicator", "step === 0", "step === 1", "import.stepChoose",
+    "import.stepReview", "import.stepDone", "import.invalidTitle", "import.readyToImport",
+    "import.doneTitle", "stat-chips", "import.importedCount", "import.skippedCount",
+    "import.warningsCount", "import.unsupportedCount", "import.chooseFile", "import.importButton",
+    "import.technicalDetail",
+  ]) {
+    assert.ok(importer.includes(fragment), `ImportPanel dialog is missing ${fragment}`);
+  }
+
+  const exporter = await source("ExportDialog");
+  for (const fragment of [
+    "<Modal", "export.dialogTitle", "export.dialogSubtitle", "export.secretsNote", "export.secretsDetail",
+    "InfoTip", "export.confirm", "export.exporting", "export.failed", "useToast",
+    "export.doneToastOne", "export.doneToastMany", 'tauriInvoke("export_aliases")',
+  ]) {
+    assert.ok(exporter.includes(fragment), `ExportDialog is missing ${fragment}`);
+  }
+
+  const doctor = await source("DoctorPanel");
+  for (const fragment of [
+    "<PageHeader", "doctor.subtitle", "doctor.howActionsWork", "InfoTip", "doctor.purposeShort",
+    "doctor.healthyTitle", "doctor.healthyDescription", "<EmptyState", "severity-summary",
+    "severity-chip", "doctor.filterAll", "SEVERITY_ICONS", "finding-row", "finding-more",
+    "doctor.showDetails", "visibleFindings", "severityFilter", "overriddenCount",
+  ]) {
+    assert.ok(doctor.includes(fragment), `DoctorPanel is missing ${fragment}`);
+  }
+  assert.ok(doctor.indexOf("doctor.healthyTitle") < doctor.indexOf("finding-list"),
+    "the result summary precedes the detail list");
+
+  const wizard = await source("ShellSetupWizard");
+  for (const fragment of [
+    "<Modal", 'labelledBy="shell-setup-title"', "step-indicator", 'step === "choose"',
+    'step === "preview"', 'step === "result"', "shellSetup.stepChoose", "shellSetup.stepPreview",
+    "shellSetup.stepResult", "shellSetup.next", "shellSetup.apply", "shellSetup.skip",
+    "shellSetup.resultDone", "shellSetup.finish", "shell-setup-${status.shell}-selected",
+    "shellSetup.detectedBadge", "shellSetup.notDetectedBadge", "shell-row-details",
+    "shellSetup.targetFile",
+  ]) {
+    assert.ok(wizard.includes(fragment), `ShellSetupWizard is missing ${fragment}`);
+  }
+  assert.equal((wizard.match(/<h2/g) || []).length, 1, "onboarding keeps one h2 title");
+
+  const uninstall = await source("UninstallPanel");
+  for (const fragment of [
+    'className="panel danger-zone"', 'className="danger-zone-row"', "uninstall.dangerTitle",
+    "uninstall.dangerHint", "uninstall.open", "<Modal", "uninstall.dialogTitle", "uninstall.dialogIntro",
+    'className="field-group uninstall-mode"', "uninstall.retainTitle", "uninstall.retainSummary",
+    "uninstall.purgeTitle", "uninstall.purgeSummary", "uninstall.whatChanges", "technical-details",
+    "uninstall.technicalDetails", "uninstall.purgeConfirmCheck", "uninstall.blockers",
+    "uninstall.warnings", "uninstall.targetsNeverDeleted", "uninstall.doneTitle",
+    "uninstallOutcomeText(purge, language)", "stage !== \"reviewed\"", "uninstall_confirm",
+  ]) {
+    assert.ok(uninstall.includes(fragment), `UninstallPanel is missing ${fragment}`);
+  }
+  assert.equal(uninstall.includes("aliases.db.open.lock"), false);
+  assert.equal(uninstall.includes("operation.journal"), false);
+});
+
+test("Visual system: tokens, button hierarchy, semantic states, focus rings and reduced motion", async () => {
+  const css = await styles();
+  const rootEnd = css.indexOf("}", css.indexOf(":root {")) + 1;
+  const root = css.slice(0, rootEnd);
+  const rules = css.slice(rootEnd);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(rules), false, "raw hex colours live only in :root");
+  assert.equal(/rgba?\(/.test(rules), false, "raw shadows/overlays live only in :root");
+  assert.equal(/border-radius:\s*\d/.test(rules), false, "radii use tokens");
+  assert.equal(/font-size:\s*\d/.test(rules), false, "font sizes use tokens");
+  const defined = new Set(Array.from(root.matchAll(/--([a-z0-9-]+)\s*:/g)).map((match) => match[1]));
+  for (const match of rules.matchAll(/var\(--([a-z0-9-]+)\)/g)) {
+    assert.ok(defined.has(match[1]), `undefined CSS variable --${match[1]}`);
+  }
+  for (const token of [
+    "accent", "accent-strong", "accent-soft", "danger", "danger-bg", "warning", "warning-bg",
+    "success", "success-bg", "info", "info-bg", "neutral-fg", "neutral-bg",
+    "status-dot-success", "status-dot-warning", "status-dot-danger", "status-dot-neutral",
+    "switch-track-off", "switch-track-on", "shadow-xs", "shadow-md", "shadow-dialog", "backdrop",
+    "radius-control", "radius-card", "radius-overlay", "font-page", "font-section",
+    "control-h-sm", "control-h-md", "z-dialog", "z-toast",
+  ]) {
+    assert.ok(defined.has(token), `missing design token --${token}`);
+  }
+  assert.match(root, /--text-muted:\s*#5b6475;/, "muted text contrast fix");
+  assert.match(root, /--warning:\s*#b45309;/, "warning semantic pair");
+  assert.match(root, /--danger:\s*#b91c1c;/, "danger semantic pair");
+  assert.match(root, /--success:\s*#166534;/, "success semantic pair");
+  for (const selector of [
+    ".btn-primary, .btn-add-alias {", ".btn-secondary {", ".btn-ghost {", ".btn-danger {",
+    ".icon-button {", ".switch {", ".badge {", ".alert {", ".toast {", ".modal-backdrop {",
+    ".empty-state {", ".alias-skeleton {", ".status-popover {", ".info-popover {", ".menu-popover {",
+  ]) {
+    ruleBody(css, selector);
+  }
+  assert.match(ruleBody(css, ".btn-primary, .btn-add-alias {"), /background:\s*var\(--accent\);/);
+  assert.match(ruleBody(css, ".btn-ghost {"), /background:\s*transparent;/);
+  assert.match(ruleBody(css, ".btn-danger-solid,\n.btn-danger.btn-danger-solid {"), /background:\s*var\(--danger\);/);
+  assert.match(css, /:where\(button, input, select, textarea, summary, a, \[tabindex\]\):focus-visible \{\s*outline: 3px solid var\(--focus-ring\);\s*outline-offset: 2px;\s*\}/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{/);
+  assert.match(ruleBody(css, ".status-text.is-disabled {"), /color:\s*var\(--text-muted\);/);
+  assert.equal(rules.includes("status-text.is-disabled { color: var(--warning"), false);
+  assert.equal(css.includes("@keyframes"), false);
+  assert.equal(css.includes("animation:"), false);
+  // Dark palette tokens are defined but only applied via explicit data-theme.
+  assert.ok(css.includes(':root[data-theme="dark"] {'));
+  assert.equal(css.includes("prefers-color-scheme: dark"), false);
+});
+
+test("Responsive layout: compact top bar and table at 900px, single-column report grid at 640px", async () => {
+  const css = await styles();
+  const compact = css.slice(css.indexOf("@media (max-width: 900px)"));
+  assert.match(compact, /\.app-layout \{ flex-direction: column; \}/);
+  assert.match(compact, /\.settings-layout \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+  assert.match(compact, /\.settings-nav \{[^}]*flex-direction: row;/);
+  assert.match(compact, /\.alias-table \.col-tags, \.alias-table \.col-description \{ width: 0; \}/);
+  assert.match(compact, /\.modal-sheet \{ width: 100vw; \}/);
+  const small = css.slice(css.indexOf("@media (max-width: 640px)"));
+  assert.match(small, /\.report-grid \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+  assert.match(small, /\.risk-summary \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+  assert.equal(css.includes("@media (max-width: 760px)"), false);
+  assert.equal(css.includes("@media (max-width: 980px)"), false);
+});
+
+test("Docs and language list: user guide covers the redesigned GUI flows", async () => {
+  assert.deepEqual(LANGUAGES.map((option) => option.value), ["zh", "en"]);
+  const guide = await readFile(new URL("../../../../docs/user-guide.md", import.meta.url), "utf8");
+  for (const term of [
+    "New alias", "Import", "Export", "Settings", "Data & backup", "Danger zone",
+    "Details", "Doctor", "Shell integration", "Aliases", "Sync",
+  ]) {
+    assert.ok(guide.includes(term), `user-guide.md should mention ${term}`);
+  }
+});
