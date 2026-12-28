@@ -1,9 +1,10 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import type { ChangeEvent } from "react";
-import type { ImportReport, ImportSkipEntry, LocalizedMessage } from "../lib";
+import type { ChangeEvent, DragEvent } from "react";
+import type { ImportReport, LocalizedMessage } from "../lib";
 import {
   EMPTY_IMPORT_SELECTION,
   autoSyncNotice,
+  autoSyncToastText,
   importContentArgs,
   importFailureMessage,
   importReportView,
@@ -23,41 +24,33 @@ import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 import { Alert } from "./Alert";
 import { Badge } from "./Badge";
+import type { BadgeTone } from "./Badge";
 import { Icon } from "./Icon";
+import type { IconName } from "./Icon";
 import { Modal, ModalFooter, ModalHeader } from "./Modal";
 
-function ReportList({ title, items }: { title: string; items: string[] }) {
-  const { t } = useI18n();
-  return (
-    <div className="report-card">
-      <h3>{title} ({items.length})</h3>
-      {items.length > 0
-        ? <ul>{items.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>
-        : <p className="hint">{t("common.none")}</p>}
-    </div>
-  );
+type ImportRowStatus = "imported" | "skipped" | "warning" | "unsupported";
+type ImportFilter = "all" | ImportRowStatus;
+interface ImportRow {
+  key: string;
+  name: string;
+  status: ImportRowStatus;
+  reason: string;
 }
 
-function SkipList({ entries }: { entries: ImportSkipEntry[] }) {
-  const { t } = useI18n();
-  return (
-    <div className="report-card">
-      <h3>{t("import.skipped")} ({entries.length})</h3>
-      {entries.length > 0
-        ? (
-          <ul>
-            {entries.map((entry, index) => (
-              <li key={`${entry.name}-${index}`}>
-                <strong>{entry.name}</strong>
-                {entry.reason && <span> — {entry.reason}</span>}
-              </li>
-            ))}
-          </ul>
-        )
-        : <p className="hint">{t("common.none")}</p>}
-    </div>
-  );
-}
+const CHIP_LABEL_KEY = {
+  imported: "import.importedCount",
+  skipped: "import.skippedCount",
+  warning: "import.warningsCount",
+  unsupported: "import.unsupportedCount",
+} as const;
+
+const ROW_STATUS: Record<ImportRowStatus, { tone: BadgeTone; icon: IconName; labelKey: "import.imported" | "import.skipped" | "import.statusWarning" | "import.unsupported" }> = {
+  imported: { tone: "success", icon: "circle-check", labelKey: "import.imported" },
+  skipped: { tone: "neutral", icon: "circle-x", labelKey: "import.skipped" },
+  warning: { tone: "warning", icon: "alert-triangle", labelKey: "import.statusWarning" },
+  unsupported: { tone: "neutral", icon: "info", labelKey: "import.unsupported" },
+};
 
 export function ImportPanel({ onImported, onClose }: { onImported?: () => void; onClose: () => void }) {
   const { language, t } = useI18n();
@@ -66,6 +59,7 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [busy, setBusy] = useState<"preview" | "confirm" | null>(null);
+  const [filter, setFilter] = useState<ImportFilter>("all");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const chooseButtonRef = useRef<HTMLButtonElement | null>(null);
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -125,6 +119,37 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
       }
     } finally {
       if (requestToken.current === token) setBusy(null);
+    }
+  };
+
+  // Browser drag-and-drop on the dropzone mirrors the file input path.
+  const previewDroppedFile = async (dropped: File) => {
+    if (busy) return;
+    const token = ++requestToken.current;
+    if (!isImportableFilename(dropped.name)) {
+      dispatchSelection({ type: "reset" });
+      setError(localized((_lang, translate) => translate("import.invalidFileNamed", { name: dropped.name })));
+      setErrorDetail(null);
+      return;
+    }
+    focusRef.current = {
+      target: null,
+      fallback: () => summaryRef.current ?? errorRef.current ?? confirmButtonRef.current,
+    };
+    setBusy("preview");
+    setError(null);
+    setErrorDetail(null);
+    try {
+      const content = await dropped.text();
+      if (requestToken.current !== token) return;
+      await previewPickedFile(dropped.name, content, token);
+    } catch (reason) {
+      if (requestToken.current === token) {
+        dispatchSelection({ type: "reset" });
+        setError(localized((_lang, translate) => translate("import.unreadableNamed", { name: dropped.name })));
+        setErrorDetail(String(reason));
+        setBusy(null);
+      }
     }
   };
 
@@ -227,11 +252,25 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
   const syncNotice = report && confirmed ? autoSyncNotice(report.auto_sync, language, "import") : null;
   const step = confirmed ? 2 : report ? 1 : 0;
   const totalItems = counts ? counts.imported + counts.skipped + counts.unsupported : 0;
+  const rows: ImportRow[] = report && reportView
+    ? [
+        ...report.imported.map((name, index) => ({ key: `imported-${index}`, name, status: "imported" as const, reason: "" })),
+        ...(reportView.entries ?? []).map((entry, index) => ({ key: `skipped-${index}`, name: entry.name, status: "skipped" as const, reason: entry.reason ?? "" })),
+        ...(reportView.warnings ?? []).map((warning, index) => ({ key: `warning-${index}`, name: warning, status: "warning" as const, reason: "" })),
+        ...report.unsupported.map((name, index) => ({ key: `unsupported-${index}`, name, status: "unsupported" as const, reason: "" })),
+      ]
+    : [];
+  const visibleRows = filter === "all" ? rows : rows.filter((row) => row.status === filter);
+  const countFor = (status: ImportRowStatus) => rows.filter((row) => row.status === status).length;
 
-  // When a preview succeeds the review step appears; keep keyboard focus on
-  // the summary so the result is announced in the new step.
+  // When a preview succeeds or the result arrives, show the summary first:
+  // reset the status filter, scroll the dialog body to the top and announce it.
   useEffect(() => {
-    if (report && !confirmed) summaryRef.current?.focus({ preventScroll: true });
+    if (!report) return;
+    setFilter("all");
+    const body = summaryRef.current?.closest<HTMLElement>(".modal-body");
+    if (body) body.scrollTop = 0;
+    summaryRef.current?.focus({ preventScroll: true });
   }, [report, confirmed]);
 
   return (
@@ -270,43 +309,54 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
 
         {step === 0 && (
           <div className="import-choose">
-            <div className="field file-picker">
-              <span className="field-label" id="import-file-label">{t("import.fileLabel")}</span>
-              <p className="hint">{t("import.dropHint")}</p>
-              <div className="file-picker-control">
-                {/* In Tauri the button asks Rust for the native dialog (WebView2
-                    does not open a chooser for this hidden input); the hidden input
-                    stays as the browser fallback and keeps the existing test/handler
-                    path for environments without Tauri. The button itself is the
-                    focusable, labeled control for keyboard, screen readers and UIA. */}
-                <input
-                  ref={inputRef}
-                  id="import-file-input"
-                  name="import-file"
-                  className="visually-hidden"
-                  type="file"
-                  accept=".json,.toml"
-                  tabIndex={-1}
-                  aria-hidden="true"
-                  aria-describedby="import-file-label import-file-name"
-                  onChange={(event) => void selectFile(event)}
-                  disabled={busy !== null}
-                />
-                <button
-                  ref={chooseButtonRef}
-                  id="import-file-choose"
-                  type="button"
-                  className={`btn-secondary file-picker-button${busy !== null ? " is-disabled" : ""}`}
-                  onClick={() => void chooseFile()}
-                  disabled={busy !== null}
-                  aria-describedby="import-file-label import-file-name"
-                >
-                  <Icon name="upload" size={16} />
-                  <span>{t("import.chooseFile")}</span>
-                </button>
-                <span id="import-file-name" className="file-picker-name" data-testid="import-file-name">
-                  {file ? file.name : t("import.noFile")}
-                </span>
+            <div
+              className="import-dropzone"
+              onDragOver={(event: DragEvent<HTMLDivElement>) => event.preventDefault()}
+              onDrop={(event: DragEvent<HTMLDivElement>) => {
+                event.preventDefault();
+                const dropped = event.dataTransfer?.files?.[0];
+                if (dropped) void previewDroppedFile(dropped);
+              }}
+            >
+              <Icon name="upload" size={28} className="import-dropzone-icon" />
+              <p className="hint import-dropzone-text">{t("import.dropHint")}</p>
+              <div className="field file-picker">
+                <span className="field-label" id="import-file-label">{t("import.fileLabel")}</span>
+                <div className="file-picker-control">
+                  {/* In Tauri the button asks Rust for the native dialog (WebView2
+                      does not open a chooser for this hidden input); the hidden input
+                      stays as the browser fallback and keeps the existing test/handler
+                      path for environments without Tauri. The button itself is the
+                      focusable, labeled control for keyboard, screen readers and UIA. */}
+                  <input
+                    ref={inputRef}
+                    id="import-file-input"
+                    name="import-file"
+                    className="visually-hidden"
+                    type="file"
+                    accept=".json,.toml"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    aria-describedby="import-file-label import-file-name"
+                    onChange={(event) => void selectFile(event)}
+                    disabled={busy !== null}
+                  />
+                  <button
+                    ref={chooseButtonRef}
+                    id="import-file-choose"
+                    type="button"
+                    className={`btn-secondary file-picker-button${busy !== null ? " is-disabled" : ""}`}
+                    onClick={() => void chooseFile()}
+                    disabled={busy !== null}
+                    aria-describedby="import-file-label import-file-name"
+                  >
+                    <Icon name="upload" size={16} />
+                    <span>{t("import.chooseFile")}</span>
+                  </button>
+                  <span id="import-file-name" className="file-picker-name" data-testid="import-file-name">
+                    {file ? file.name : t("import.noFile")}
+                  </span>
+                </div>
               </div>
             </div>
             {file && (
@@ -357,43 +407,84 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
                 })}
               </p>
             </div>
-            <ul className="stat-chips" aria-label={t("import.dialogTitle")}>
-              <li><Badge tone="success" icon="circle-check">{t("import.importedCount", { count: counts.imported })}</Badge></li>
-              <li><Badge tone="neutral" icon="circle-x">{t("import.skippedCount", { count: counts.skipped })}</Badge></li>
-              <li><Badge tone={counts.warnings > 0 ? "warning" : "neutral"} icon="alert-triangle">{t("import.warningsCount", { count: counts.warnings })}</Badge></li>
-              <li><Badge tone="neutral" icon="info">{t("import.unsupportedCount", { count: counts.unsupported })}</Badge></li>
+            <ul className="stat-chips" aria-label={t("import.filterAria")}>
+              <li>
+                <button
+                  type="button"
+                  className="stat-chip"
+                  aria-pressed={filter === "all"}
+                  onClick={() => setFilter("all")}
+                >
+                  <Badge tone={filter === "all" ? "accent" : "neutral"} icon="list">{`${t("import.filterAll")} ${rows.length}`}</Badge>
+                </button>
+              </li>
+              {(["imported", "skipped", "warning", "unsupported"] as const).map((status) => {
+                const config = ROW_STATUS[status];
+                return (
+                  <li key={status}>
+                    <button
+                      type="button"
+                      className="stat-chip"
+                      aria-pressed={filter === status}
+                      onClick={() => setFilter(filter === status ? "all" : status)}
+                    >
+                      <Badge tone={status === "warning" && countFor(status) === 0 ? "neutral" : config.tone} icon={config.icon}>
+                        {t(CHIP_LABEL_KEY[status], { count: countFor(status) })}
+                      </Badge>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
             {!confirmed && counts.imported === 0 && (
               <p className="hint warning" data-testid="import-nothing-to-import">
                 {t("import.nothingToImport")}
               </p>
             )}
-            <div className="report-grid">
-              <ReportList title={t("import.imported")} items={report.imported} />
-              <SkipList entries={reportView?.entries ?? []} />
-              <ReportList title={t("import.warnings")} items={reportView?.warnings ?? []} />
-              <ReportList title={t("import.unsupported")} items={report.unsupported} />
-            </div>
-          </div>
-        )}
-
-        {syncNotice && syncNotice.tone !== "none" && (
-          <div
-            className={`auto-sync-notice auto-sync-${syncNotice.tone}`}
-            role={syncNotice.tone === "warning" ? "alert" : "status"}
-            data-testid="auto-sync-notice"
-          >
-            <p>{syncNotice.text}</p>
-            {syncNotice.reloadCommands.length > 0 && (
-              <details>
-                <summary>{t("autoSync.reloadTitle")}</summary>
-                <ul>
-                  {syncNotice.reloadCommands.map((command) => (
-                    <li key={command}><code>{command}</code></li>
-                  ))}
-                </ul>
-              </details>
+            {syncNotice && syncNotice.tone !== "none" && (
+              <div
+                className={`auto-sync-notice auto-sync-${syncNotice.tone}`}
+                role={syncNotice.tone === "warning" ? "alert" : "status"}
+                data-testid="auto-sync-notice"
+              >
+                <p>{syncNotice.tone === "ok" ? autoSyncToastText(report.auto_sync, "import", language) : syncNotice.text}</p>
+                {syncNotice.reloadCommands.length > 0 && (
+                  <details>
+                    <summary>{t("autoSync.reloadTitle")}</summary>
+                    <ul>
+                      {syncNotice.reloadCommands.map((command) => (
+                        <li key={command}><code>{command}</code></li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
             )}
+            <div className="import-table-wrap">
+              <table className="import-table">
+                <thead>
+                  <tr>
+                    <th scope="col">{t("import.columnItem")}</th>
+                    <th scope="col">{t("import.columnStatus")}</th>
+                    <th scope="col">{t("import.columnReason")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleRows.length > 0 ? visibleRows.map((row) => {
+                    const config = ROW_STATUS[row.status];
+                    return (
+                      <tr key={row.key}>
+                        <td className="import-row-name">{row.name}</td>
+                        <td><Badge tone={config.tone} icon={config.icon}>{t(config.labelKey)}</Badge></td>
+                        <td className="import-row-reason">{row.reason || "—"}</td>
+                      </tr>
+                    );
+                  }) : (
+                    <tr><td colSpan={3} className="hint">{t("common.none")}</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>

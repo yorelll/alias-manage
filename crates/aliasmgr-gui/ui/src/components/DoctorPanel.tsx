@@ -27,6 +27,7 @@ import {
   syncAliasesArgs,
   syncErrorMessage,
   syncFailureMessage,
+  storageErrorMessage,
   tauriInvoke,
 } from "../lib";
 import { useI18n, useLatestI18n } from "../language";
@@ -88,7 +89,7 @@ export function DoctorPanel({
   const [rescanAnnouncement, setRescanAnnouncement] = useState<StatusAnnouncement | null>(null);
   const [rescanNotice, setRescanNotice] = useState<LocalizedMessage | null>(null);
   const rescanSlot = useRef<0 | 1>(0);
-  const panelRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const rescanButtonRef = useRef<HTMLButtonElement | null>(null);
   const actionNoticeRef = useRef<HTMLParagraphElement | null>(null);
   const actionErrorRef = useRef<HTMLParagraphElement | null>(null);
@@ -287,7 +288,7 @@ export function DoctorPanel({
   );
 
   return (
-    <section className="panel doctor-panel" ref={panelRef}>
+    <div className="doctor-page" ref={panelRef}>
       <PageHeader
         title={t("doctor.title")}
         subtitle={t("doctor.subtitle")}
@@ -321,6 +322,7 @@ export function DoctorPanel({
           </>
         )}
       />
+      <section className="panel doctor-panel">
 
       {rescanNotice && (
         <p className="hint rescan-notice" role="status" data-testid="doctor-rescan-notice">
@@ -338,7 +340,19 @@ export function DoctorPanel({
 
       {actionNotice && <p ref={actionNoticeRef} className="sync-status-line" role="status" tabIndex={-1}>{actionNotice.render(language, t)}</p>}
       {actionError && <p ref={actionErrorRef} className="form-error" role="alert" tabIndex={-1}>{actionError.render(language, t)}</p>}
-      {error && <Alert tone="danger" testId="doctor-load-error">{t("doctor.loadError", { error })}</Alert>}
+      {error && (
+        <>
+          <Alert tone="danger" testId="doctor-load-error">
+            {t("doctor.loadError", { error: storageErrorMessage(error, language).message })}
+          </Alert>
+          {storageErrorMessage(error, language).detail && (
+            <details className="error-details">
+              <summary>{t("common.technicalDetails")}</summary>
+              <pre className="code-block">{storageErrorMessage(error, language).detail}</pre>
+            </details>
+          )}
+        </>
+      )}
 
       {severities.length > 0 && (
         <div className="severity-summary" role="group" aria-label={t("doctor.severityCounts")}>
@@ -360,7 +374,7 @@ export function DoctorPanel({
               onClick={() => setSeverityFilter(severityFilter === severity ? null : severity)}
             >
               <Icon name={SEVERITY_ICONS[severity] ?? "info"} size={14} />
-              <span>{severityLabel(severity, language)}</span>
+              <span>{t(severity === "error" ? "doctor.chipError" : severity === "warning" ? "doctor.chipWarning" : "doctor.chipInfo")}</span>
               <span className="severity-count">{counts[severity]}</span>
             </button>
           ))}
@@ -519,7 +533,8 @@ export function DoctorPanel({
           </ul>
         )}
       </section>
-    </section>
+      </section>
+    </div>
   );
 }
 

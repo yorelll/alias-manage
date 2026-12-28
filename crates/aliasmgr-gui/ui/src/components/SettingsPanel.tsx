@@ -17,6 +17,7 @@ import {
   settingsValidation,
   shouldAdoptExternalSettings,
   shellLabel,
+  storageErrorMessage,
   tauriInvoke,
 } from "../lib";
 import type { Language } from "../i18n";
@@ -36,7 +37,7 @@ import { UninstallPanel } from "./UninstallPanel";
 type SettingsSection = "general" | "shell" | "data" | "advanced" | "danger";
 
 const SETTINGS_NAV: ReadonlyArray<{ id: SettingsSection; labelKey: "settings.navGeneral" | "settings.navShell" | "settings.navData" | "settings.navAdvanced" | "settings.navDanger"; icon: IconName }> = [
-  { id: "general", labelKey: "settings.navGeneral", icon: "settings" },
+  { id: "general", labelKey: "settings.navGeneral", icon: "tune" },
   { id: "shell", labelKey: "settings.navShell", icon: "terminal" },
   { id: "data", labelKey: "settings.navData", icon: "database" },
   { id: "advanced", labelKey: "settings.navAdvanced", icon: "sliders" },
@@ -94,10 +95,7 @@ export function SettingsPanel({
   const retryFocusTargetRef = useRef<"title" | "retry" | null>(null);
   const [retryFocusToken, setRetryFocusToken] = useState(0);
   const [platform] = useState(() => detectPathPlatform());
-  const [exampleCopied, setExampleCopied] = useState<LocalizedMessage | null>(null);
-  const [exampleError, setExampleError] = useState<LocalizedMessage | null>(null);
-  const [pathCopied, setPathCopied] = useState<LocalizedMessage | null>(null);
-  const [pathCopyError, setPathCopyError] = useState<LocalizedMessage | null>(null);
+  const [languageSaving, setLanguageSaving] = useState(false);
   const [pendingDiscard, setPendingDiscard] = useState<"cancel" | "reload" | null>(null);
   const discardConfirmRef = useRef<HTMLButtonElement | null>(null);
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
@@ -247,13 +245,37 @@ export function SettingsPanel({
     setError(null);
   };
 
-  const changeLanguage = (value: string) => {
-    if (!isLanguage(value)) return;
-    // Apply immediately to the whole UI; Cancel restores the loaded language.
+  const changeLanguage = async (value: string) => {
+    if (!isLanguage(value) || !loaded || languageSaving) return;
     const next: Language = value;
-    edit({ language: next });
+    const previous = loaded.language;
+    if (next === previous) return;
+    // Language is marked "Applies immediately": switch the live UI at once and
+    // persist only the language against the loaded baseline, so other draft
+    // edits stay unsaved and a language-only change never shows the dirty bar.
+    setPendingDiscard(null);
+    // Optimistically move both the baseline and the draft so a language-only
+    // change never becomes dirty (no unsaved bar flash) while it persists.
+    setLoaded({ ...loaded, language: next });
+    setDraft((current) => (current ? { ...current, language: next } : current));
     setLanguage(next);
-    toast.push({ tone: "info", message: localized((_lang, translateFn) => translateFn("settings.languageChanged")) });
+    setError(null);
+    setLanguageSaving(true);
+    try {
+      const stored = normalizeSettings(await tauriInvoke("config_save", { settings: { ...loaded, language: next } }));
+      setLoaded({ ...stored });
+      setDraft((current) => (current ? { ...current, language: stored.language } : current));
+      setLanguage(stored.language);
+      onSettingsSaved?.({ ...stored });
+      toast.push({ tone: "info", message: localized((_lang, translateFn) => translateFn("settings.languageChanged")) });
+    } catch {
+      setLoaded((current) => (current ? { ...current, language: previous } : current));
+      setDraft((current) => (current ? { ...current, language: previous } : current));
+      setLanguage(previous);
+      toast.push({ tone: "danger", message: localized((_lang, translateFn) => translateFn("settings.languageChangedFailed")) });
+    } finally {
+      setLanguageSaving(false);
+    }
   };
 
   const cancel = () => {
@@ -310,30 +332,26 @@ export function SettingsPanel({
   };
 
   const copyExample = async () => {
-    setExampleError(null);
-    setExampleCopied(null);
     try {
       await copyToClipboard(exampleCommand, latest.language());
-      setExampleCopied(localized((_lang, translateFn) => translateFn("settings.exampleCopied")));
+      toast.push({ tone: "success", message: localized((_lang, translateFn) => translateFn("settings.exampleCopied")) });
     } catch (reason) {
-      setExampleError(localized((_lang, translateFn) => translateFn("settings.exampleCopyFailed", { error: String(reason) })));
+      toast.push({ tone: "danger", message: localized((_lang, translateFn) => translateFn("settings.exampleCopyFailed", { error: String(reason) })) });
     }
   };
 
   const copyConfigPath = async () => {
     if (!draft) return;
-    setPathCopyError(null);
-    setPathCopied(null);
     try {
       await copyToClipboard(draft.config_directory, latest.language());
-      setPathCopied(localized((_lang, translateFn) => translateFn("settings.pathCopied")));
+      toast.push({ tone: "success", message: localized((_lang, translateFn) => translateFn("settings.pathCopied")) });
     } catch (reason) {
-      setPathCopyError(localized((_lang, translateFn) => translateFn("settings.exampleCopyFailed", { error: String(reason) })));
+      toast.push({ tone: "danger", message: localized((_lang, translateFn) => translateFn("status.copyFailed", { error: String(reason) })) });
     }
   };
 
   const save = async (trigger?: Element | null) => {
-    if (!draft || busy) return;
+    if (!draft || busy || languageSaving) return;
     setPendingDiscard(null);
     const errors = settingsValidation(draft, language);
     if (errors.length > 0) {
@@ -362,12 +380,19 @@ export function SettingsPanel({
     }
   };
 
+  const loadFailure = error ? storageErrorMessage(error, language) : null;
   if (!draft) {
     return (
       <section className="panel settings-loading" aria-labelledby="settings-title">
         {error ? (
           <>
-            <p ref={loadErrorRef} className="form-error" role="alert">{t("settings.loadError", { error })}</p>
+            <p ref={loadErrorRef} className="form-error" role="alert">{t("settings.loadError", { error: loadFailure?.message ?? error })}</p>
+            {loadFailure?.detail && (
+              <details className="error-details">
+                <summary>{t("common.technicalDetails")}</summary>
+                <pre className="code-block">{loadFailure.detail}</pre>
+              </details>
+            )}
             <div className="form-actions">
               <button
                 type="button"
@@ -432,7 +457,9 @@ export function SettingsPanel({
                     name="language"
                     autoComplete="off"
                     value={draft.language}
-                    onChange={(event) => changeLanguage(event.target.value)}
+                    disabled={languageSaving}
+                    aria-busy={languageSaving || undefined}
+                    onChange={(event) => void changeLanguage(event.target.value)}
                   >
                     {LANGUAGES.map((option) => <option key={option.value} value={option.value}>{t(option.labelKey)}</option>)}
                   </select>
@@ -573,8 +600,6 @@ export function SettingsPanel({
                   {t("settings.configFolderHint")}
                 </span>
               </label>
-              {pathCopied && <span className="hint" role="status">{pathCopied.render(language, t)}</span>}
-              {pathCopyError && <span className="form-error" role="alert">{pathCopyError.render(language, t)}</span>}
             </div>
           </section>
         </div>
@@ -604,8 +629,6 @@ export function SettingsPanel({
                     <span>{t("settings.copyExample")}</span>
                   </button>
                 </span>
-                {exampleCopied && <span className="hint" role="status">{exampleCopied.render(language, t)}</span>}
-                {exampleError && <span className="form-error" role="alert">{exampleError.render(language, t)}</span>}
               </div>
             </div>
           </section>
@@ -615,7 +638,13 @@ export function SettingsPanel({
           <UninstallPanel onUninstalled={onUninstalled} />
         </div>
 
-        {error && <p className="form-error" role="alert">{error}</p>}
+        {error && <p className="form-error" role="alert">{storageErrorMessage(error, language).message}</p>}
+        {error && storageErrorMessage(error, language).detail && (
+          <details className="error-details">
+            <summary>{t("common.technicalDetails")}</summary>
+            <pre className="code-block">{storageErrorMessage(error, language).detail}</pre>
+          </details>
+        )}
 
         {(draftDirty || busy) && (
           <div className="settings-save-bar" role="region" aria-label={t("settings.stickyBarAria")}>
@@ -638,12 +667,12 @@ export function SettingsPanel({
               </div>
             ) : (
               <div className="settings-save-actions">
-                <button type="button" className="btn-secondary" ref={cancelButtonRef} onClick={requestCancel} disabled={busy} aria-label={t("settings.cancelAria")}>{t("common.cancel")}</button>
-                <button type="button" className="btn-secondary" ref={reloadButtonRef} onClick={requestReload} disabled={busy}>
+                <button type="button" className="btn-secondary" ref={cancelButtonRef} onClick={requestCancel} disabled={busy || languageSaving} aria-label={t("settings.cancelAria")}>{t("common.cancel")}</button>
+                <button type="button" className="btn-secondary" ref={reloadButtonRef} onClick={requestReload} disabled={busy || languageSaving}>
                   <Icon name="rotate" size={14} />
                   <span>{t("settings.reload")}</span>
                 </button>
-                <button type="button" ref={saveButtonRef} className="btn-primary" onClick={(event) => void save(event.currentTarget)} disabled={busy} aria-busy={busy || undefined}>
+                <button type="button" ref={saveButtonRef} className="btn-primary" onClick={(event) => void save(event.currentTarget)} disabled={busy || languageSaving} aria-busy={busy || languageSaving || undefined}>
                   {busy ? t("common.saving") : t("settings.save")}
                 </button>
               </div>

@@ -44,7 +44,7 @@ export function TagFacet({ counts, selected, onChange, disabled = false }: { cou
   }, [open]);
 
   return (
-    <div className="tag-facet tag-filter" ref={rootRef}>
+    <div className="tag-filter" ref={rootRef}>
       <button
         ref={triggerRef}
         type="button"

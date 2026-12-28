@@ -86,8 +86,6 @@ export function AliasDetailsSheet({
           <dd>{env.length > 0
             ? <ul className="detail-env">{env.map(([key, value]) => <li key={key}><code>{key}</code> = <code>{environmentDisplayValue(key, value)}</code></li>)}</ul>
             : "—"}</dd>
-          <dt>{t("detail.pathMode")}</dt><dd>{pathModeLabel(alias.path_mode, language)}</dd>
-          <dt>{t("detail.pathOrigin")}</dt><dd>{pathOriginLabel(alias.path_origin, language)}</dd>
           <dt>{t("detail.restriction")}</dt>
           <dd>{alias.restriction
             ? (
@@ -101,9 +99,16 @@ export function AliasDetailsSheet({
               </>
             )
             : "—"}</dd>
-          <dt>{t("detail.revision")}</dt><dd>{alias.revision}</dd>
-          <dt>{t("detail.id")}</dt><dd className="mono">{alias.id}</dd>
         </dl>
+        <details className="detail-technical">
+          <summary>{t("detail.technicalDetails")}</summary>
+          <dl className="detail-grid">
+            <dt>{t("detail.pathMode")}</dt><dd>{pathModeLabel(alias.path_mode, language)}</dd>
+            <dt>{t("detail.pathOrigin")}</dt><dd>{pathOriginLabel(alias.path_origin, language)}</dd>
+            <dt>{t("detail.revision")}</dt><dd>{alias.revision}</dd>
+            <dt>{t("detail.id")}</dt><dd className="mono">{alias.id}</dd>
+          </dl>
+        </details>
       </div>
       <ModalFooter>
         <button type="button" className="btn-secondary" onClick={onClose}>{t("common.close")}</button>
@@ -201,7 +206,7 @@ export function AliasTable({
             <th scope="col">{t("table.description")}</th>
             <th scope="col">{t("table.tags")}</th>
             <th scope="col">{t("table.status")}</th>
-            <th scope="col"><span className="visually-hidden">{t("table.actions")}</span></th>
+            <th scope="col" className="cell-actions-head">{t("table.actions")}</th>
           </tr>
         </thead>
         <tbody>
@@ -232,7 +237,7 @@ export function AliasTable({
                     {alias.tags.length > 0 ? (
                       <span className="tag-chip-list">
                         {alias.tags.slice(0, TAG_PREVIEW_LIMIT).map((tag) => (
-                          <span className="tag-chip" key={tag}>{tag}</span>
+                          <span className="tag-chip" key={tag} title={tag}>{tag}</span>
                         ))}
                         {extraTags > 0 && (
                           <span

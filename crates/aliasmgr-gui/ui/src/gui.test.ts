@@ -640,16 +640,18 @@ test("settingsDirty detects changes field by field", () => {
   assert.equal(settingsDirty(loaded, { ...loaded, language: "zh" }), true);
 });
 
-test("settings language draft applies immediately, cancel restores, and save persists", async () => {
+test("settings language applies immediately and persists without marking the editor dirty", async () => {
   const settings = await source("SettingsPanel");
-  // Changing the selector updates the draft and the live UI language.
-  assert.match(settings, /edit\(\{ language: next \}\)/);
+  assert.match(settings, /const changeLanguage = async \(value: string\) => \{/);
+  // The live UI switches at once and only the language is persisted against the loaded baseline.
+  assert.match(settings, /setDraft\(\(current\) => \(current \? \{ \.\.\.current, language: next \} : current\)\)/);
   assert.match(settings, /setLanguage\(next\)/);
-  // Cancel restores the loaded language together with the loaded draft.
+  assert.match(settings, /tauriInvoke\("config_save", \{ settings: \{ \.\.\.loaded, language: next \} \}\)/);
+  assert.match(settings, /setLoaded\(\{ \.\.\.stored \}\)/);
+  // Cancel restores the persisted language; a failed language save reverts and reports.
   assert.match(settings, /setLanguage\(loaded\.language\)/);
-  // A successful save adopts the stored language; a failure keeps the draft/error.
   assert.match(settings, /setLanguage\(stored\.language\)/);
-  assert.match(settings, /catch[^]*setError\(String\(reason\)\)/);
+  assert.match(settings, /settings\.languageChangedFailed/);
   assert.match(settings, /LANGUAGES\.map/);
 });
 
@@ -1282,7 +1284,7 @@ test("localized errors survive language changes through LocalizedMessage", async
 test("accessibility styles provide focus-visible, horizontal table scroll, and responsive layout", async () => {
   const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
   assert.ok(css.includes(":focus-visible"));
-  assert.ok(css.includes("overflow-x: auto"));
+  assert.ok(css.includes("overflow: visible"));
   assert.ok(css.includes("min-width: 760px"));
   assert.ok(css.includes("table-layout: fixed"));
   assert.ok(css.includes("@media (max-width: 900px)"));
@@ -1841,9 +1843,9 @@ test("A1: tag filters expose a labelled group and checkbox state", async () => {
 
 test("A1: startup banner and retry actions use the shared button variants", async () => {
   const banner = await source("ShellStartupBanner");
-  assert.ok(banner.includes('className="btn-primary" onClick={onOpenSetup}'));
-  assert.match(banner, /className="btn-secondary btn-sm"\s+onClick=\{\(event\) => \{[\s\S]*?lastTriggerRef\.current = resolveBusyTrigger\(event\.currentTarget\);[\s\S]*?onIgnore\(shell\);[\s\S]*?\}\}/);
-  assert.match(banner, /className="btn-ghost btn-sm"\s+onClick=\{\(event\) => void disable\(shell, event\.currentTarget\)\}/);
+  assert.ok(banner.includes('className="btn-primary btn-sm" onClick={onOpenSetup}'));
+  assert.match(banner, /className="btn-primary btn-sm"\s+onClick=\{\(event\) => void reenableInvalid\(event\.currentTarget\)\}/);
+  assert.match(banner, /className="btn-secondary btn-sm"\s+onClick=\{\(event\) => void ignoreInvalid\(event\.currentTarget\)\}/);
   assert.match(banner, /className="btn-secondary btn-sm"\s+onClick=\{\(event\) => void ignoreDetected\(event\.currentTarget\)\}/);
   assert.match(banner, /className="btn-secondary btn-sm"\s+onClick=\{acknowledge\}/);
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
@@ -2372,8 +2374,8 @@ test("B3: wizard focuses a scrollable summary and links inline field errors", as
     'summary.scrollIntoView?.({ block: "center" })',
     "setErrorFocusToken((value) => value + 1)",
     "fieldErrors",
-    "aria-invalid={fieldErrors.name ? true : undefined}",
-    'aria-describedby={fieldErrors.name ? "alias-name-error" : undefined}',
+    "aria-invalid={nameError ? true : undefined}",
+    'aria-describedby={nameError ? "alias-name-error" : undefined}',
     'id="alias-name-error"',
     'className="field-error"',
     'aria-invalid={fieldErrors.executable ? true : undefined}',
@@ -2504,12 +2506,10 @@ test("B5: rows disable actions, show busy copy and focus the shared error", asyn
 
   const banner = await source("ShellStartupBanner");
   for (const fragment of [
-    'busy === `enable-${shell}` ? t("shellSetup.reenabling")',
-    'busy === `disable-${shell}` ? t("shellSetup.disabling")',
+    'busy === "reenable-invalid" ? t("shellSetup.reenabling")',
     'busy === "detected" ? t("shellSetup.enablingDetected")',
     'busy === "detected-ignore" ? t("shellSetup.ignoringDetected")',
-    'aria-busy={busy === `enable-${shell}` || undefined}',
-    'aria-busy={busy === `disable-${shell}` || undefined}',
+    'aria-busy={busy === "reenable-invalid" || undefined}',
     'aria-busy={busy === "detected" || undefined}',
     'aria-busy={busy === "detected-ignore" || undefined}',
   ]) {
@@ -2643,7 +2643,8 @@ test("C1/C2: desktop shell uses a 240px sidebar, sidebar status popover, and wid
   // Banners share the centered content width instead of spanning maximized windows.
   assert.match(css, /\.shell-startup-banners \{ width: 100%; max-width: calc\(var\(--content-max\) \+ 2 \* var\(--space-8\)\); margin-inline: auto; flex: 0 0 auto; \}/);
   // Tables keep their own horizontal scroll and compact windows stack at 900px.
-  assert.match(css, /\.table-scroll \{ width: 100%; overflow-x: auto;/);
+  assert.match(css, /\.table-scroll \{ width: 100%; overflow: visible;/);
+  assert.match(ruleBody(css, ".alias-table thead th {"), /position:\s*sticky;/);
   const compact = css.slice(css.indexOf("@media (max-width: 900px)"));
   assert.match(compact, /\.app-layout \{ flex-direction: column; \}/);
 });
@@ -3276,7 +3277,7 @@ test("R3: uninstall review guidance only uses an alert when the plan is blocked"
 
 test("R5: settings load failure is announced and offers a focused retry", async () => {
   const settings = await source("SettingsPanel");
-  assert.match(settings, /<p ref=\{loadErrorRef\} className="form-error" role="alert">\{t\("settings\.loadError", \{ error \}\)\}<\/p>/);
+  assert.match(settings, /<p ref=\{loadErrorRef\} className="form-error" role="alert">\{t\("settings\.loadError", \{ error: loadFailure\?\.message \?\? error \}\)\}<\/p>/);
   assert.ok(settings.includes('<p role="status">{t("common.loading")}</p>'));
   assert.ok(settings.includes('aria-label={t("settings.retryAria")}'));
   assert.ok(settings.includes('aria-busy={retryingLoad || undefined}'));
@@ -3599,7 +3600,7 @@ test("B1: Settings save and GeneratedFilePanel actions restore lost busy focus",
     "useBusyFocus(busy, saveFocusRef);",
     "const save = async (trigger?: Element | null) => {",
     "saveFocusRef.current = { target: resolveBusyTrigger(trigger) ?? saveButtonRef.current };",
-    "ref={saveButtonRef} className=\"btn-primary\" onClick={(event) => void save(event.currentTarget)} disabled={busy}",
+    "ref={saveButtonRef} className=\"btn-primary\" onClick={(event) => void save(event.currentTarget)} disabled={busy || languageSaving}",
     "disabled={busy}",
   ]) {
     assert.ok(settings.includes(fragment), `SettingsPanel is missing ${fragment}`);
@@ -3856,7 +3857,7 @@ test("C1: localized errors and notices re-render on language switch instead of b
     "const [syncAutoSync, setSyncAutoSync] = useState<AutoSync | null>(null);",
     "setLoadSucceeded(true);",
     "setLoadSucceeded(false);",
-    't("aliases.loadError", { error: String(reason) })',
+    't("aliases.loadError", { error: storageErrorMessage(reason, _lang).message })',
     "const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language, syncOperation) : null;",
     "{error.render(language, t)}",
     "error || !loadSucceeded ? null : filtered ? (",
@@ -3880,7 +3881,7 @@ test("C1: localized errors and notices re-render on language switch instead of b
     "const [notice, setNotice] = useState<LocalizedMessage | null>(null);",
     "const [loaderError, setLoaderError] = useState<LocalizedMessage | null>(null);",
     'setNotice(localized((_lang, t) => t("shellSetup.status.disabled")))',
-    'setError(localized((_lang, t) => t("shellSetup.rescanFailed", { error: String(reason) })))',
+    'setError(localized((_lang, t) => t("shellSetup.rescanFailed", { error: storageErrorMessage(reason, _lang).message })))',
     'showEditorError(localized((lang, t) => t("shellSetup.applyFailed", { error: setupErrorMessage(reason, lang) })))',
     'setNotice(localized((lang, t) => t("shellSetup.resultConfigSaved", { shell: shellLabel(shell, lang) })))',
     "shell-editor-error-${status.shell}",
@@ -4098,7 +4099,7 @@ test("C4: status and alert roles wrap only text, never buttons or nested live re
   assert.ok(banner.includes('<div className="shell-banner-body" role={outcomeFailed ? "alert" : "status"}>'));
   assert.equal((banner.match(/className="shell-banner-body" role="status">/g) ?? []).length, 2,
     "not-configured and detected banners place the status role on the text block");
-  assert.match(banner, /className="shell-banner shell-banner-warning" key=\{`invalid-\$\{shell\}`\}>\s+<div className="shell-banner-body" role="alert">/);
+  assert.match(banner, /className="shell-banner shell-banner-warning" data-testid="shell-invalid-banner">\s+<div className="shell-banner-body" role="alert">/);
   assert.equal(/className="shell-banner shell-banner-info" role="status"/.test(banner), false,
     "banner status roles must not sit on the row that contains buttons");
   assert.equal(/className="shell-banner shell-banner-warning" role="alert"/.test(banner), false,
@@ -4152,8 +4153,8 @@ test("C6: identifier and form fields opt out of spellcheck/autofill and carry na
     'autoComplete="off"',
     'autoCapitalize="off"',
     "spellCheck={false}",
-    "aria-invalid={fieldErrors.name ? true : undefined}",
-    'aria-describedby={fieldErrors.name ? "alias-name-error" : undefined}',
+    "aria-invalid={nameError ? true : undefined}",
+    'aria-describedby={nameError ? "alias-name-error" : undefined}',
   ]) {
     assert.ok(nameInput.includes(fragment), `alias name input is missing ${fragment}`);
   }
@@ -4235,9 +4236,11 @@ test("C7: the search box keeps a persistent visible label and wraps inside the t
   const css = await stylesText();
   const bar = ruleBody(css, ".search-bar {");
   assert.match(bar, /display:\s*flex;/);
-  assert.match(bar, /flex-wrap:\s*wrap;/);
+  assert.match(bar, /flex-wrap:\s*nowrap;/);
   assert.match(bar, /min-width:\s*0;/);
   assert.match(bar, /max-width:\s*100%;/);
+  assert.match(ruleBody(css, ".alias-toolbar {"), /flex-wrap:\s*nowrap;/);
+  assert.match(ruleBody(css, ".alias-count {"), /margin: 0 0 0 auto;/);
   const labelRule = ruleBody(css, ".search-label {");
   assert.match(labelRule, /color:\s*var\(--text-subtle\);/);
   assert.match(labelRule, /font-size:\s*var\(--font-sm\);/);
@@ -4381,7 +4384,7 @@ test("review final: alias load errors stay visible across language switches and 
   for (const fragment of [
     "const [loadSucceeded, setLoadSucceeded] = useState(false);",
     "const [error, setError] = useState<LocalizedMessage | null>(null);",
-    't("aliases.loadError", { error: String(reason) })',
+    't("aliases.loadError", { error: storageErrorMessage(reason, _lang).message })',
     "{error.render(language, t)}",
     "error || !loadSucceeded ? null : filtered ? (",
     "const syncNotice = syncAutoSync ? autoSyncNotice(syncAutoSync, language, syncOperation) : null;",
@@ -4813,8 +4816,8 @@ test("M-07/M-08: import report counts only independent warnings and separates co
       "!confirmed && counts.imported === 0",
       'data-testid="import-nothing-to-import"',
       "disabled={!report || confirmed || busy !== null || !counts || counts.imported === 0}",
-      "reportView?.entries ?? []",
-      "reportView?.warnings ?? []",
+      "reportView.entries ?? []",
+      "reportView.warnings ?? []",
       "import.nothingToImport",
     ]) {
       assert.ok(importer.includes(fragment), `ImportPanel is missing ${fragment}`);
@@ -5122,7 +5125,9 @@ test("m-10: corrupt-database state disables filters and offers Retry / Open conf
   assert.equal(recoveryTag.includes('role="alert"'), false);
   assert.ok(recoveryTag.includes('role="group"'));
   assert.ok(recoveryTag.includes('aria-labelledby="aliases-load-error-title"'));
-  assert.ok(aliases.includes("{error && ("));
+  assert.ok(aliases.includes("{error && !loadFailed && ("));
+  assert.ok(aliases.includes('role="alert" className="load-error-title"'));
+  assert.ok(aliases.includes("common.technicalDetails"));
 });
 
 test("C-10/C-11/m-06/N-04: search placeholder, reload terminology, language hint and status toggle", async () => {
@@ -5192,9 +5197,11 @@ test("m-12: Export dialog exports all aliases through a native save dialog with 
   assert.ok(app.includes("onOpenExport={() => setExportOpen(true)}"));
   assert.match(t("en", "export.secretsNote"), /Secrets are not exported/);
   assert.match(t("zh", "export.secretsNote"), /不会导出/);
-  assert.match(t("en", "export.doneToastMany", { count: 3, path: "/tmp/out.json" }), /Exported 3 aliases to \/tmp\/out\.json/);
-  assert.match(t("en", "export.doneToastOne", { path: "/tmp/out.json" }), /Exported 1 alias to/);
-  assert.match(t("zh", "export.doneToastMany", { count: 3, path: "/tmp/out.json" }), /已导出 3 个别名/);
+  assert.match(t("en", "export.doneToastMany", { count: 3, file: "out.json" }), /Exported 3 aliases to out\.json/);
+  assert.match(t("en", "export.doneToastOne", { file: "out.json" }), /Exported 1 alias to/);
+  assert.match(t("zh", "export.doneToastMany", { count: 3, file: "out.json" }), /已导出 3 个别名/);
+  assert.equal(exporter.includes("export.summary"), false, "the secrets note appears only once in the dialog");
+  assert.equal(exporter.includes("fileNameFromPath(source.path)"), true, "toasts show only the exported file name");
   assert.notEqual(t("en", "export.confirm"), t("zh", "export.confirm"));
 
   const main = await readFile(new URL("../../src-tauri/src/main.rs", import.meta.url), "utf8");
@@ -5299,7 +5306,7 @@ test("F-05: backend alias save errors are localized and the wizard owns the only
   assert.equal(catchBody.includes("setError("), false,
     "the page-level alert must not duplicate the wizard's save error");
   assert.ok(catchBody.includes("return { error: message, preflight: null };"));
-  assert.ok(aliases.includes("{error && ("));
+  assert.ok(aliases.includes("{error && !loadFailed && ("));
   assert.equal(aliases.includes("{error && !wizard"), false,
     "row errors must stay visible while the wizard is open; save errors never reach the page alert");
   assert.ok(aliases.includes("setError(null); setSyncAutoSync(null); setWizard({ mode: \"create\" })"));
@@ -5371,7 +5378,7 @@ test("F-09/F-10: open-folder errors are localized with the path and the recovery
   assert.ok(aliases.includes('id="aliases-load-error-title"'));
   const alertMatches = aliases.match(/role="alert"/g) || [];
   assert.ok(alertMatches.length >= 1, "the load error alert remains the live region");
-  assert.ok(aliases.includes("setError(null); setConfigDirError(null); refresh();"));
+  assert.ok(aliases.includes("setError(null); setLoadErrorDetail(null); setConfigDirError(null); refresh();"));
 });
 
 
@@ -5384,8 +5391,9 @@ test("R2-1: page-level row errors stay visible while the alias wizard is open", 
   const aliases = app.slice(aliasesStart, aliasesEnd);
   assert.equal(aliases.includes("{error && !wizard"), false,
     "row-action failures must not be suppressed by the open wizard");
-  assert.ok(aliases.includes("{error && ("));
-  const alertStart = aliases.indexOf("{error && (");
+  const pageAlertGuard = "{error && !loadFailed && (";
+  assert.ok(aliases.includes(pageAlertGuard));
+  const alertStart = aliases.indexOf(pageAlertGuard);
   const alert = aliases.slice(alertStart, aliases.indexOf("</p>", alertStart));
   assert.ok(alert.includes('ref={errorRef}'));
   assert.ok(alert.includes('role="alert"'));

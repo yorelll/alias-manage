@@ -28,6 +28,7 @@ import {
   fixedArgsPlaceholderHint,
   foldRestrictionPath,
   isAbsolutePath,
+  isAliasNameConflictError,
   isImeComposing,
   latestPreviewResponse,
   localized,
@@ -95,6 +96,7 @@ export function AliasWizard({
   )));
   const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState<LocalizedMessage | null>(null);
+  const [nameConflict, setNameConflict] = useState<LocalizedMessage | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<AliasDraftField, string>>>({});
   const [errorFocusTarget, setErrorFocusTarget] = useState<AliasSaveFocusTarget>("error");
   const [errorFocusToken, setErrorFocusToken] = useState(0);
@@ -185,6 +187,7 @@ export function AliasWizard({
   const update = (patch: Partial<AliasDto>) => {
     setDraft((value) => ({ ...value, ...patch }));
     setError(null);
+    setNameConflict(null);
     setFieldErrors({});
     setPendingDiscard(false);
     setPreflight(null);
@@ -237,12 +240,18 @@ export function AliasWizard({
     setFieldErrors({});
     setSaving(true);
     setError(null);
+    setNameConflict(null);
     setPreflight(null);
     try {
       const result = await onSave(finalized);
       setPreflight(result.preflight);
       if (result.error) {
         setError(localized((lang) => aliasSaveErrorMessage(result.error, lang)));
+        if (isAliasNameConflictError(result.error)) {
+          // Duplicate names are field-level errors on Name, in addition to the
+          // dialog summary; editing the name clears both.
+          setNameConflict(localized((lang) => aliasSaveErrorMessage(result.error, lang)));
+        }
       }
       const focusTarget = aliasSaveFocusTarget(result);
       if (focusTarget) {
@@ -337,6 +346,7 @@ export function AliasWizard({
         : "";
   const title = initial ? t("wizard.editTitle", { name: initial.name }) : t("wizard.addTitle");
   const subtitle = initial ? t("wizard.subtitleEdit") : t("wizard.subtitleCreate");
+  const nameError = fieldErrors.name ?? (nameConflict ? nameConflict.render(language, t) : undefined);
 
   return (
     <Modal
@@ -368,7 +378,7 @@ export function AliasWizard({
         onKeyDown={handleFormKeyDown}
       >
         <div className="modal-body alias-wizard-body">
-          {error && (
+          {error && !pendingDiscard && (
             <p
               ref={errorSummaryRef}
               className="form-error"
@@ -434,10 +444,10 @@ export function AliasWizard({
                   autoComplete="off"
                   autoCapitalize="off"
                   spellCheck={false}
-                  aria-invalid={fieldErrors.name ? true : undefined}
-                  aria-describedby={fieldErrors.name ? "alias-name-error" : undefined}
+                  aria-invalid={nameError ? true : undefined}
+                  aria-describedby={nameError ? "alias-name-error" : undefined}
                 />
-                {fieldErrors.name && <span id="alias-name-error" className="field-error">{fieldErrors.name}</span>}
+                {nameError && <span id="alias-name-error" className="field-error">{nameError}</span>}
               </div>
 
               <div className="field">

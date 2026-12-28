@@ -62,9 +62,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const id = input.id ?? `toast-${++toastSequence}`;
     const tone = input.tone ?? "success";
     const record: ToastRecord = { id, tone, message: input.message, action: input.action };
-    setToasts((current) => [...current.filter((toast) => toast.id !== id), record]);
-    const existing = timers.current.get(id);
-    if (existing) clearTimeout(existing);
+    // Single toast slot: a newer notification replaces older ones (and cancels
+    // their timers) so consecutive actions never stack toasts over the UI.
+    for (const timer of timers.current.values()) clearTimeout(timer);
+    timers.current.clear();
+    setToasts([record]);
     if (tone !== "danger") {
       timers.current.set(id, setTimeout(() => {
         timers.current.delete(id);

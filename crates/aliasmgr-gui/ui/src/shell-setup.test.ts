@@ -121,7 +121,7 @@ test("shell option states distinguish enabled, invalid, disabled, missing and WS
   assert.equal(shellOptionStateLabel("enabled", "en"), "enabled");
   assert.equal(shellOptionStateLabel("not-installed", "zh"), "未安装");
   assert.equal(shellLoaderLabel("installed", "en"), "loader installed");
-  assert.equal(shellLoaderLabel("unavailable", "zh"), "无 profile 目标");
+  assert.equal(shellLoaderLabel("unavailable", "zh"), "未设置配置文件");
   assert.equal(shellLoaderLabel("mystery", "en"), "mystery");
   assert.equal(shellSourceLabel("known_path", "en"), "known install path");
   assert.equal(shellSourceLabel("manual", "zh"), "手动路径");
@@ -258,7 +258,7 @@ test("setup plans and outcomes normalize per-step results", () => {
     sync_error: null,
   });
   assert.equal(setupOutcomeFailed(failed), true);
-  assert.ok(shellSetupOutcomeLines(failed, "zh").some((line) => /加载块/.test(line)));
+  assert.ok(shellSetupOutcomeLines(failed, "zh").some((line) => /加载器/.test(line)));
 
   const syncFailed = normalizeShellSetupOutcome({
     shell: "zsh",
@@ -509,7 +509,7 @@ test("preflight normalization and messages stay localized and code-driven", () =
   assert.equal(preflight.ok, false);
   assert.equal(preflight.problems.length, 3);
   assert.match(preflightProblemText(preflight.problems[0], "en"), /Bash is not enabled/);
-  assert.match(preflightProblemText(preflight.problems[1], "zh"), /PowerShell 7 尚未安装加载块/);
+  assert.match(preflightProblemText(preflight.problems[1], "zh"), /PowerShell 7 尚未安装加载器/);
   assert.match(preflightProblemText(preflight.problems[2], "en"), /integration is invalid/);
   assert.match(preflightMessage(preflight, "en"), /would not load/);
   assert.equal(normalizeAliasPreflight({ ok: true }).ok, true);
@@ -704,7 +704,7 @@ test("startup banner keeps setup outcomes visible and uses per-shell toggles", a
   const banner = await component("ShellStartupBanner");
   for (const fragment of [
     "shell_setup_apply",
-    "shell_set_shell_enabled",
+    "shell-invalid-banner",
     "shell_dismiss_detected",
     "normalizeShellSetupOutcome",
     "shellSetupOutcomeLines",
@@ -716,7 +716,7 @@ test("startup banner keeps setup outcomes visible and uses per-shell toggles", a
     "syncError",
     "shellSetup.reenable",
     "shellSetup.ignore",
-    "shellSetup.disableShell",
+    "shellSetup.invalidBodyMany",
     "shellSetup.notConfiguredTitle",
     "shellSetup.newDetectedTitle",
     "shellSetup.openSetup",
@@ -1114,12 +1114,11 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
     "focusRef.current = { target, fallback: visiblePageHeading };",
     "const acknowledge = (event: MouseEvent<HTMLButtonElement>) => {",
     "lastTriggerRef.current = resolveBusyTrigger(event.currentTarget);",
-    "onClick={(event) => void reenable(shell, event.currentTarget)}",
-    "onClick={(event) => void disable(shell, event.currentTarget)}",
+    "onClick={(event) => void reenableInvalid(event.currentTarget)}",
+    "onClick={(event) => void ignoreInvalid(event.currentTarget)}",
     "onClick={(event) => void enableDetected(event.currentTarget)}",
     "onClick={(event) => void ignoreDetected(event.currentTarget)}",
-    "onClick={(event) => {",
-    "onIgnore(shell);",
+    "invalid.forEach((shell) => onIgnore(shell));",
     "const visiblePageHeading = (): HTMLElement | null =>",
     ".page-area > div:not([hidden]) h1",
     "if (!trigger || trigger.isConnected) return;",
@@ -1140,15 +1139,15 @@ test("B1: shell setup wizard and startup banner restore lost busy focus", async 
 
 test("startup banner re-reads startup state after a successful re-enable or enable-detected", async () => {
   const banner = await component("ShellStartupBanner");
-  const reenableStart = banner.indexOf("const reenable = ");
+  const reenableStart = banner.indexOf("const reenableInvalid = ");
   const enableDetectedStart = banner.indexOf("const enableDetected = ");
   const ignoreStart = banner.indexOf("const ignoreDetected = ");
   assert.ok(reenableStart > 0 && enableDetectedStart > reenableStart && ignoreStart > enableDetectedStart);
   const reenable = banner.slice(reenableStart, enableDetectedStart);
-  assert.ok(reenable.includes("recordOutcomes([outcome]);"), "re-enable keeps its setup result visible");
+  assert.ok(reenable.includes("recordOutcomes(next);"), "re-enable keeps its setup results visible");
   assert.ok(
-    reenable.indexOf("recordOutcomes([outcome]);") < reenable.indexOf("return true;"),
-    "re-enable refreshes startup state after recording the outcome so the stale warning clears in-session",
+    reenable.indexOf("recordOutcomes(next);") < reenable.indexOf("return true;"),
+    "re-enable refreshes startup state after recording the outcomes so the stale warning clears in-session",
   );
   const enableDetected = banner.slice(enableDetectedStart, ignoreStart);
   assert.ok(enableDetected.includes("recordOutcomes(next);"));
@@ -1168,18 +1167,18 @@ test("B2: startup banner and setup wizard actions name their shell context", asy
   const banner = await component("ShellStartupBanner");
   for (const fragment of [
     'const detectedShellText = detected.map((shell) => shellLabel(shell, language)).join(", ");',
-    'busy === `enable-${shell}` ? "shellSetup.reenableBusyAria" : "shellSetup.reenableAria"',
-    'busy === `disable-${shell}` ? "shellSetup.disableShellBusyAria" : "shellSetup.disableShellAria"',
+    'busy === "reenable-invalid" ? t("shellSetup.reenabling") : t("shellSetup.reenable")',
+    'aria-busy={busy === "reenable-invalid" || undefined}',
     'busy === "detected" ? "shellSetup.enableDetectedBusyAria" : "shellSetup.enableDetectedAria"',
     'busy === "detected-ignore" ? "shellSetup.ignoreDetectedBusyAria" : "shellSetup.ignoreDetectedAria"',
-    'aria-label={t("shellSetup.ignoreAria", { shell: shellLabel(shell, language) })}',
+    'aria-label={t("shellSetup.ignoreAria", { shell: invalidShellText })}',
+    'aria-label={t("common.dismiss")}',
     "{ shells: detectedShellText },",
-    "{ shell: shellLabel(shell, language) },",
+    "{ shell: invalidShellText }",
     'aria-label={t("shellSetup.closeResultAria", {',
     "shells: outcomes.map((outcome) => shellLabel(outcome.shell, language)).join(\", \"),",
     ': t("shellSetup.reenable")}',
     '{t("shellSetup.ignore")}',
-    ': t("shellSetup.disableShell")}',
     ': t("shellSetup.enableDetected")}',
     ': t("shellSetup.ignoreDetected")}',
     '{t("common.close")}',

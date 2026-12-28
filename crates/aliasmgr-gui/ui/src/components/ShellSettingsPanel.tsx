@@ -35,6 +35,7 @@ import {
   setupErrorMessage,
   setupOutcomeLoaderErrorText,
   stickySectionOffset,
+  storageErrorMessage,
   tauriInvoke,
 } from "../lib";
 import { useI18n, useLatestI18n } from "../language";
@@ -182,7 +183,7 @@ export function ShellSettingsPanel({
     try {
       setStatuses(normalizeShellStatuses(await tauriInvoke("shell_status")));
     } catch (reason) {
-      setError(localized((_lang, t) => t("shellSetup.rescanFailed", { error: String(reason) })));
+      setError(localized((_lang, t) => t("shellSetup.rescanFailed", { error: storageErrorMessage(reason, _lang).message })));
     } finally {
       setLoading(false);
     }
@@ -492,7 +493,6 @@ export function ShellSettingsPanel({
                   <Icon name="terminal" size={16} />
                   <strong>{shellLabel(status.shell, language)}</strong>
                   <Badge tone={badge.tone} icon={badge.icon}>{badge.label}</Badge>
-                  <span className="hint shell-row-loader">{shellLoaderLabel(status.loader_status, language)}</span>
                 </span>
                 <div className="shell-row-controls">
                   <span className="shell-row-switch">
@@ -547,36 +547,47 @@ export function ShellSettingsPanel({
                   />
                 </div>
               </div>
-              <p className="hint shell-row-meta">
-                {status.detected
-                  ? `${status.executable ?? ""} · ${shellSourceLabel(status.source, language)}${
-                      status.version ? ` · ${t("shellSetup.version")} ${status.version}` : ""
-                    }`
-                  : t("shellSetup.notDetected")}
-              </p>
-              {status.loader_target && (
-                <p className="hint shell-row-target" title={status.loader_target}>
-                  {t("shellSetup.loaderTarget", { path: status.loader_target })}
-                </p>
-              )}
-              {!status.loader_target && (
-                <p
-                  id={status.wsl ? undefined : loaderReasonId}
-                  className="hint"
-                  data-testid={status.wsl ? undefined : `shell-loader-reason-${status.shell}`}
-                >
-                  {t("shellSetup.noLoaderTarget")}
-                </p>
-              )}
-              {status.wsl && (
-                <p
-                  id={loaderReasonId}
-                  className="hint warning"
-                  data-testid={`shell-loader-reason-${status.shell}`}
-                >
-                  {t("shellSetup.wslHint")}
-                </p>
-              )}
+              <div className="shell-row-sub">
+                {status.loader_target && !status.wsl && (
+                  <p className="hint shell-row-target" title={status.loader_target}>
+                    {t("shellSetup.loaderTarget", { path: status.loader_target })}
+                  </p>
+                )}
+                {!status.loader_target && (
+                  <p
+                    id={status.wsl ? undefined : loaderReasonId}
+                    className="hint"
+                    data-testid={status.wsl ? undefined : `shell-loader-reason-${status.shell}`}
+                  >
+                    {t("shellSetup.noLoaderTarget")}
+                  </p>
+                )}
+                {status.wsl && (
+                  <p
+                    id={loaderReasonId}
+                    className="hint warning"
+                    data-testid={`shell-loader-reason-${status.shell}`}
+                  >
+                    {t("shellSetup.wslHint")}
+                  </p>
+                )}
+                <details className="shell-row-details">
+                  <summary>{t("shellSetup.detailsToggle")}</summary>
+                  <div className="shell-row-details-body">
+                    <p className="hint shell-row-meta">
+                      {status.detected
+                        ? `${status.executable ?? ""} · ${shellSourceLabel(status.source, language)}${
+                            status.version ? ` · ${t("shellSetup.version")} ${status.version}` : ""
+                          }`
+                        : t("shellSetup.notDetected")}
+                    </p>
+                    <p className="hint">
+                      {shellLoaderLabel(status.loader_status, language)}
+                      {status.loader_target ? ` — ${status.loader_target}` : ""}
+                    </p>
+                  </div>
+                </details>
+              </div>
 
               {loaderOutcome && loaderOutcome.shell === status.shell && (
                 <div

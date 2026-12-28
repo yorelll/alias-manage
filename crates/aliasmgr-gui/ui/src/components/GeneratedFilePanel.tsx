@@ -230,6 +230,7 @@ export function GeneratedFilePanel() {
 
       {syncRun && syncRun.results.length > 0 && (
         <div className="sync-results">
+          <p className="hint sync-reload-hint">{t("generated.reloadRequired")}</p>
           <ul className="sync-result-list">
             {syncRun.results.map((result) => (
               <li className={`sync-result sync-result-${result.status}`} key={result.shell} data-testid={`sync-result-${result.shell}`}>
@@ -256,9 +257,8 @@ export function GeneratedFilePanel() {
                 )}
                 {showsSyncReloadCommand(result) && (
                   <div className="reload-inline">
-                    <p className="reload-command-label">{reloadCommandLabel(result.shell, language)}</p>
+                    <p className="reload-command-label">{t("generated.reloadTitle")}</p>
                     <pre className="code-block" title={reloadHover(language)}>{result.reload_command}</pre>
-                    <p className="hint">{reloadCommandExplanation(result.shell, language)}</p>
                     <span className="copy-feedback">
                       <button
                         type="button"

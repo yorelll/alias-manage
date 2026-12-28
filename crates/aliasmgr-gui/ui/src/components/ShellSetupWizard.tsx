@@ -8,6 +8,7 @@ import type {
   StatusAnnouncement,
 } from "../lib";
 import {
+  copyToClipboard,
   defaultWizardSelection,
   localized,
   nextStatusAnnouncement,
@@ -23,7 +24,9 @@ import {
   shellSetupOutcomeLines,
   shellSourceLabel,
   setupErrorMessage,
+  setupOutcomeFailed,
   setupOutcomeLoaderErrorText,
+  syncFailureMessage,
   tauriInvoke,
   wizardReadiness,
 } from "../lib";
@@ -34,6 +37,7 @@ import { Badge } from "./Badge";
 import { Icon } from "./Icon";
 import { Modal, ModalFooter } from "./Modal";
 import { Switch } from "./Switch";
+import { useToast } from "./Toast";
 
 interface ShellSetupWizardProps {
   statuses: ShellStatus[];
@@ -58,6 +62,7 @@ export function ShellSetupWizard({
 }: ShellSetupWizardProps) {
   const { language, t } = useI18n();
   const latest = useLatestI18n();
+  const toast = useToast();
   const [selected, setSelected] = useState<string[]>([]);
   const [overrides, setOverrides] = useState<Record<string, ShellPathOverride>>({});
   const [plans, setPlans] = useState<ShellSetupPlan[]>([]);
@@ -238,6 +243,15 @@ export function ShellSetupWizard({
     void skip();
   };
 
+  const copyReload = async (command: string) => {
+    try {
+      await copyToClipboard(command, language);
+      toast.push({ tone: "success", message: localized((_lang, tr) => tr("shellSetup.reloadCopied")) });
+    } catch (reason) {
+      toast.push({ tone: "danger", message: localized((_lang, tr) => tr("generated.copyFailed", { label: tr("shellSetup.copyReload"), error: String(reason) })) });
+    }
+  };
+
   const stepIndex = step === "choose" ? 0 : step === "preview" ? 1 : 2;
   const stepLabels = [t("shellSetup.stepChoose"), t("shellSetup.stepPreview"), t("shellSetup.stepResult")];
 
@@ -398,10 +412,13 @@ export function ShellSetupWizard({
                 <p className="shell-result-shell">{shellLabel(plan.shell, language)}</p>
                 {plan.previewTarget ? (
                   <>
-                    <p>
-                      <strong>{t("shellSetup.target")}:</strong> <code>{plan.previewTarget}</code>
-                    </p>
-                    <pre className="code-block">{plan.loaderBlock ?? ""}</pre>
+                    <p className="hint">{t("shellSetup.targetFile", { path: plan.previewTarget })}</p>
+                    {plan.loaderBlock && (
+                      <details className="shell-preview-code">
+                        <summary>{t("shellSetup.showShellCode")}</summary>
+                        <pre className="code-block">{plan.loaderBlock}</pre>
+                      </details>
+                    )}
                   </>
                 ) : (
                   <p className="hint">{t("shellSetup.noPreview")}</p>
@@ -416,21 +433,57 @@ export function ShellSetupWizard({
             <span className="empty-state-icon is-success" aria-hidden="true"><Icon name="circle-check" size={24} /></span>
             <h3 id="shell-result-title" className="section-title">{t("shellSetup.resultDone")}</h3>
             <p className="hint">{t("shellSetup.resultDoneBody")}</p>
-            {outcomes.map((outcome) => (
-              <div className="shell-result-item" key={outcome.shell}>
-                <p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>
-                <ul>
-                  {shellSetupOutcomeLines(outcome, language).map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-                {outcome.loaderError && (
-                  <p className="form-error" role="alert">
-                    {t("shellSetup.loaderNotInstalled")} {setupOutcomeLoaderErrorText(outcome, language)}
+            {outcomes.map((outcome) => {
+              const shellText = shellLabel(outcome.shell, language);
+              const failed = setupOutcomeFailed(outcome);
+              const syncFailures = outcome.sync
+                ? outcome.sync.results.filter((result) => result.status === "failed")
+                : [];
+              return (
+                <div className="shell-result-item" key={outcome.shell}>
+                  <p className="shell-result-shell">{shellText}</p>
+                  <p className="hint">{t("shellSetup.resultConfigSaved", { shell: shellText })}</p>
+                  <p className="hint">
+                    {outcome.loaderError
+                      ? t("shellSetup.resultLoaderNotInstalled")
+                      : outcome.loaderChanged
+                        ? t("shellSetup.resultLoaderInstalledShort")
+                        : t("shellSetup.resultLoaderUnchangedShort")}
                   </p>
-                )}
-              </div>
-            ))}
+                  {outcome.sync && (
+                    <p className="hint">
+                      {syncFailures.length > 0
+                        ? t("shellSetup.resultSyncFailed", { error: syncFailures.map((result) => syncFailureMessage(result.error_code, language)).join("; ") })
+                        : t("shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })}
+                    </p>
+                  )}
+                  {outcome.syncError && <p className="form-error" role="alert">{t("shellSetup.resultSyncError", { error: outcome.syncError })}</p>}
+                  {outcome.reloadCommand && !failed && (
+                    <div className="shell-result-reload">
+                      <p className="reload-command-label">{t("generated.reloadTitle")}</p>
+                      <pre className="code-block">{outcome.reloadCommand}</pre>
+                      <button type="button" className="btn-secondary btn-sm" onClick={() => void copyReload(outcome.reloadCommand as string)}>
+                        <Icon name="copy" size={14} />
+                        <span>{t("shellSetup.copyReload")}</span>
+                      </button>
+                    </div>
+                  )}
+                  {outcome.loaderError && (
+                    <p className="form-error" role="alert">
+                      {t("shellSetup.loaderNotInstalled")} {setupOutcomeLoaderErrorText(outcome, language)}
+                    </p>
+                  )}
+                  <details className="shell-result-details">
+                    <summary>{t("shellSetup.detailsToggle")}</summary>
+                    <ul>
+                      {shellSetupOutcomeLines(outcome, language).map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                  </details>
+                </div>
+              );
+            })}
           </section>
         )}
       </div>

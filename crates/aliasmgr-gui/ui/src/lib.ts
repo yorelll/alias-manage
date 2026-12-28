@@ -65,6 +65,13 @@ export function warningCountLabel(count: number, language: Language = DEFAULT_LA
   return t(language, count === 1 ? "count.warningOne" : "count.warningMany", { count });
 }
 
+/** True when a save failure is a duplicate alias name (case-sensitive or PowerShell case-fold). */
+export function isAliasNameConflictError(reason: unknown): boolean {
+  const raw = typeof reason === "string" ? reason : String(reason);
+  return raw.startsWith("exact alias name already exists: ")
+    || raw.startsWith("PowerShell case-fold alias conflict: ");
+}
+
 /** Localized message for a backend alias save error (name conflicts, etc.). */
 export function aliasSaveErrorMessage(reason: unknown, language: Language = DEFAULT_LANGUAGE): string {
   const raw = typeof reason === "string" ? reason : String(reason);
@@ -82,7 +89,54 @@ export function aliasSaveErrorMessage(reason: unknown, language: Language = DEFA
   }
   if (raw.startsWith("alias not found")) return t(language, "aliasError.notFound");
   if (raw === "lock acquisition timed out") return t(language, "aliasError.locked");
-  return raw;
+  return storageErrorMessage(raw, language).message;
+}
+
+export interface StorageErrorInfo {
+  /** Short localized message suitable for primary UI. */
+  message: string;
+  /** Raw backend text for an optional Technical details disclosure. */
+  detail: string | null;
+}
+
+/**
+ * Map raw database / filesystem errors (SQLite corruption, read-only targets,
+ * locks, I/O failures) to short localized copy while keeping the raw text for
+ * a collapsed technical-details block. Unrecognized messages pass through.
+ */
+export function storageErrorMessage(reason: unknown, language: Language = DEFAULT_LANGUAGE): StorageErrorInfo {
+  const raw = typeof reason === "string" ? reason : String(reason);
+  const normalized = raw.toLowerCase();
+  if (
+    normalized.includes("not a database")
+    || normalized.includes("malformed")
+    || normalized.includes("database error")
+    || normalized.includes("corrupt")
+  ) {
+    return { message: t(language, "storage.databaseCorrupt"), detail: raw };
+  }
+  if (
+    normalized.includes("read-only")
+    || normalized.includes("readonly")
+    || normalized.includes("permission denied")
+    || normalized.includes("access denied")
+    || normalized.includes("permission")
+  ) {
+    return { message: t(language, "storage.readOnly"), detail: raw };
+  }
+  if (normalized.includes("lock")) {
+    return { message: t(language, "storage.locked"), detail: raw };
+  }
+  if (normalized.includes("i/o error") || normalized.includes("io error") || normalized.includes("no such file")) {
+    return { message: t(language, "storage.io"), detail: raw };
+  }
+  return { message: raw, detail: null };
+}
+
+/** Final path component for display in toasts; accepts POSIX and Windows separators. */
+export function fileNameFromPath(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
 }
 
 /** Localized message when opening the config folder fails; keeps the path. */
@@ -1138,6 +1192,26 @@ export function retainAutoSyncNoticeOnExternalRefresh(
   language: Language = DEFAULT_LANGUAGE,
 ): AutoSync | null {
   return previous && autoSyncNotice(previous, language).tone === "warning" ? previous : null;
+}
+
+/**
+ * Short toast wording for a successful auto-sync: no revision number and no
+ * technical detail; falls back to a plain Saved/Deleted/Updated/Imported.
+ */
+export function autoSyncToastText(
+  autoSync: AutoSync,
+  operation: AutoSyncOperation,
+  language: Language = DEFAULT_LANGUAGE,
+): string {
+  const count = autoSync.attempted && autoSync.run ? autoSync.run.results.length : 0;
+  if (count > 0) return t(language, `toast.sync.${operation}` as TranslationKey, { shells: shellCountLabel(count, language) });
+  const fallback: Record<AutoSyncOperation, TranslationKey> = {
+    save: "toast.saved",
+    delete: "toast.deleted",
+    toggle: "toast.updated",
+    import: "toast.imported",
+  };
+  return t(language, fallback[operation]);
 }
 
 export function shellOptionStateLabel(state: ShellOptionState, language: Language = DEFAULT_LANGUAGE): string {

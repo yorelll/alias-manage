@@ -12,6 +12,13 @@ import {
   translationKeys,
   untranslatedKeys,
 } from "./i18n.ts";
+import {
+  autoSyncToastText,
+  fileNameFromPath,
+  isAliasNameConflictError,
+  normalizeAutoSync,
+  storageErrorMessage,
+} from "./lib.ts";
 
 const ui = (path: string) => new URL(`./${path}`, import.meta.url);
 
@@ -396,9 +403,10 @@ test("Aliases dialog flow: create/edit share one centered Dialog; delete uses Al
 
 test("Aliases table: five columns, switch status, tag overflow, sticky header and details sheet", async () => {
   const table = await source("AliasTable");
-  const headers = Array.from(table.matchAll(/<th scope="col">\{t\("([^"]+)"\)\}/g)).map((match) => match[1]);
-  assert.deepEqual(headers, ["table.name", "table.description", "table.tags", "table.status"]);
-  assert.ok(table.includes('<span className="visually-hidden">{t("table.actions")}</span>'));
+  const headers = Array.from(table.matchAll(/<th scope="col"[^>]*>\{t\("([^"]+)"\)\}/g)).map((match) => match[1]);
+  assert.deepEqual(headers, ["table.name", "table.description", "table.tags", "table.status", "table.actions"]);
+  assert.ok(table.includes('className="cell-actions-head">{t("table.actions")}</th>'),
+    "the Actions column has a visible header label");
   assert.equal(table.includes("t(\"table.target\")"), true, "target is secondary metadata inside the name cell");
   for (const fragment of [
     "TAG_PREVIEW_LIMIT = 2", "alias.tags.slice(0, TAG_PREVIEW_LIMIT)", "tag-chip-more",
@@ -414,7 +422,7 @@ test("Aliases table: five columns, switch status, tag overflow, sticky header an
   assert.match(ruleBody(css, ".alias-table {"), /table-layout:\s*fixed;/);
   assert.match(ruleBody(css, ".alias-table thead th {"), /position:\s*sticky;/);
   assert.match(ruleBody(css, ".cell-clamp {"), /-webkit-line-clamp:\s*2;/);
-  assert.match(ruleBody(css, ".alias-table .col-name {"), /width:\s*28%;/);
+  assert.match(ruleBody(css, ".alias-table .col-name {"), /width:\s*26%;/);
   assert.match(ruleBody(css, ".alias-table .col-status {"), /width:\s*92px;/);
   assert.match(ruleBody(css, ".alias-table .col-actions {"), /width:\s*88px;/);
   assert.equal(css.includes(".col-details"), false);
@@ -710,6 +718,283 @@ test("Regression: dialog-adjacent navigation, errors, focus and Escape ownership
   assert.ok(importer.includes("if (busy === \"confirm\") return;"));
   assert.ok(importer.includes("reset();\n    onClose();"));
   assert.ok(importer.includes('disabled={busy === "confirm"}'));
+});
+
+test("Round 3 N-01/N-04/N-05/N-06/N-17: popover clipping, sticky header, compact tags, one-row toolbar and headers", async () => {
+  const css = await styles();
+  const facet = await source("TagFacet");
+  assert.ok(facet.includes('className="tag-filter"'));
+  assert.equal(facet.includes("tag-facet tag-filter"), false, "the outer trigger wrapper must not share the inner list class");
+  const tagFilter = ruleBody(css, ".tag-filter {");
+  assert.match(tagFilter, /overflow:\s*visible;/);
+  assert.equal(tagFilter.includes("overflow-y"), false);
+  assert.equal(/(^|\n)\.tag-facet\s*\{/.test(css), false,
+    "no bare .tag-facet rule may reintroduce overflow clipping on the trigger wrapper");
+  const tagList = ruleBody(css, ".filter-popover .tag-facet {");
+  assert.match(tagList, /flex-direction:\s*column;/);
+  assert.match(tagList, /overflow-y:\s*auto;/);
+  assert.match(ruleBody(css, ".filter-popover {"), /width:\s*min\(300px, calc\(100vw - 32px\)\);/);
+  assert.match(ruleBody(css, ".filter-popover {"), /max-height:\s*320px;/);
+
+  // N-04 sticky header: no intermediate scroll container and no table clipping.
+  assert.match(ruleBody(css, ".table-scroll {"), /overflow:\s*visible;/);
+  assert.equal(ruleBody(css, ".alias-table {").includes("overflow: hidden"), false);
+  const head = ruleBody(css, ".alias-table thead th {");
+  assert.match(head, /position:\s*sticky;/);
+  assert.match(head, /top:\s*0;/);
+  assert.match(ruleBody(css, ".main-scroll {"), /overflow-y:\s*auto;/);
+  assert.ok(css.includes("@media (max-width: 1100px) {\n  .alias-table { min-width: 0; }\n}"),
+    "narrower desktops shrink columns instead of creating a horizontal scroll container");
+
+  // N-05 tags stay one line and the column has enough width at 1100px.
+  assert.match(ruleBody(css, ".alias-table .col-tags {"), /width:\s*24%;/);
+  assert.match(ruleBody(css, ".alias-table .col-name {"), /width:\s*26%;/);
+  assert.match(ruleBody(css, ".cell-tags {"), /white-space:\s*nowrap;/);
+  assert.match(ruleBody(css, ".cell-tags .tag-chip-list {"), /flex-wrap:\s*nowrap;/);
+  assert.match(ruleBody(css, ".cell-tags .tag-chip {"), /text-overflow:\s*ellipsis;/);
+  const table = await source("AliasTable");
+  assert.ok(table.includes('className="tag-chip" key={tag} title={tag}'));
+
+  // N-06 one-row toolbar and a fixed right-aligned count.
+  assert.match(ruleBody(css, ".alias-toolbar {"), /flex-wrap:\s*nowrap;/);
+  assert.match(ruleBody(css, ".alias-toolbar-filters {"), /flex-wrap:\s*nowrap;/);
+  assert.match(ruleBody(css, ".search-bar {"), /flex-wrap:\s*nowrap;/);
+  assert.match(ruleBody(css, ".alias-count {"), /margin: 0 0 0 auto;/);
+  const app = await readNormalized(ui("App.tsx"));
+  assert.equal(app.includes('`${t("aliases.statusFilter")}: '), false,
+    "the status filter shows short option labels with an aria-label instead of repeating Status");
+  assert.ok(app.includes('<option value="all">{t("aliases.statusAll")}</option>'));
+
+  // N-17 distinct General icon and visible Actions header.
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes('{ id: "general", labelKey: "settings.navGeneral", icon: "tune" }'));
+  const icon = await source("Icon");
+  assert.ok(icon.includes('"tune"'));
+  assert.ok(table.includes('className="cell-actions-head">{t("table.actions")}</th>'));
+});
+
+test("Round 3 N-02/N-03: compact shell cards, unified zh terminology and one reload hint", async () => {
+  const css = await styles();
+  const shellPanel = await source("ShellSettingsPanel");
+  assert.equal(shellPanel.includes("shell-row-loader"), false, "no duplicate loader status text beside the badge");
+  assert.ok(shellPanel.includes('<details className="shell-row-details">'));
+  assert.ok(shellPanel.includes('t("shellSetup.detailsToggle")'));
+  assert.equal(shellPanel.includes("shell-row-meta\">\n                {status.detected"), false,
+    "PATH/version metadata is no longer shown by default");
+  assert.match(ruleBody(css, ".shell-row-sub {"), /display:\s*flex;/);
+  assert.match(ruleBody(css, ".shell-row-sub > p {"), /text-overflow:\s*ellipsis;/);
+  for (const key of translationKeys()) {
+    assert.equal(t("zh", key).includes("加载块"), false, `zh:${key} still uses 加载块`);
+    assert.equal(t("zh", key).includes("加载器区块"), false, `zh:${key} still uses 加载器区块`);
+    assert.equal(t("zh", key).includes("无 profile 目标"), false, `zh:${key} still has an untranslated profile target`);
+  }
+  assert.equal(t("zh", "shellSetup.loader.unavailable"), "未设置配置文件");
+  assert.match(t("zh", "shellSetup.loader.installed"), /加载器/);
+  assert.equal(t("zh", "shellSetup.loaderTarget").startsWith("加载器目标"), true);
+
+  const generated = await source("GeneratedFilePanel");
+  const resultsStart = generated.indexOf('<div className="sync-results">');
+  const resultsEnd = generated.indexOf('<div className="sync-cards">', resultsStart);
+  const results = generated.slice(resultsStart, resultsEnd);
+  assert.ok(results.includes('className="hint sync-reload-hint">{t("generated.reloadRequired")}'));
+  assert.ok(results.includes('t("generated.reloadTitle")'));
+  assert.equal(results.includes("reloadCommandExplanation"), false, "the reload explanation is not repeated per shell");
+  assert.equal(results.includes('<p className="reload-command-label">{reloadCommandLabel'), false);
+  assert.doesNotMatch(t("en", "generated.syncComplete"), /revision/i);
+  assert.doesNotMatch(t("zh", "generated.syncComplete"), /revision|修订/i);
+});
+
+test("Round 3 N-07/N-13: single toast, sanitized copy and immediately persisted language", async () => {
+  const toast = await source("Toast");
+  assert.ok(toast.includes("setToasts([record])"), "a new toast replaces older ones (single slot)");
+  assert.ok(toast.includes("for (const timer of timers.current.values()) clearTimeout(timer);"));
+  const sample = normalizeAutoSync({
+    attempted: true,
+    run: {
+      revision: 9,
+      failed: false,
+      results: [
+        { shell: "bash", status: "ok", reload_command: "source /bash.sh", loader_installed: true },
+        { shell: "zsh", status: "ok", reload_command: "source /zsh.sh", loader_installed: true },
+      ],
+    },
+  });
+  assert.equal(autoSyncToastText(sample, "save", "en"), "Saved and synced 2 shells.");
+  assert.equal(autoSyncToastText(sample, "delete", "zh"), "已删除并同步 2 个 Shell。");
+  assert.doesNotMatch(autoSyncToastText(sample, "toggle", "en"), /revision|\//);
+  const idle = normalizeAutoSync({ attempted: false });
+  assert.equal(autoSyncToastText(idle, "save", "en"), "Saved.");
+  assert.equal(autoSyncToastText(idle, "import", "zh"), "已导入。");
+  assert.equal(fileNameFromPath("/tmp/aliasmgr-ux3/fixtures/export-r3-en.json"), "export-r3-en.json");
+  assert.equal(fileNameFromPath("C:\\Users\\me\\out.toml"), "out.toml");
+  assert.equal(fileNameFromPath("plain.json"), "plain.json");
+  assert.equal(t("en", "settings.saved"), "Settings saved.");
+  assert.equal(t("zh", "settings.saved"), "设置已保存。");
+  assert.equal(t("en", "export.doneToastMany", { count: 3, file: "export.json" }), "Exported 3 aliases to export.json.");
+
+  const app = await readNormalized(ui("App.tsx"));
+  assert.ok(app.includes("autoSyncToastText(autoSync, operation, lang)"));
+  assert.equal(app.includes("autoSyncNotice(autoSync, lang, operation).text"), false);
+  assert.ok(app.includes('toast.push({ tone: "success", message: localized((_lang, translateFn) => translateFn("status.configCopied")) })'));
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes('toast.push({ tone: "success", message: localized((_lang, translateFn) => translateFn("settings.pathCopied")) })'));
+  assert.equal(settings.includes("setPathCopied"), false, "copy-path feedback is a toast, not inline state");
+  assert.equal(settings.includes("const [pathCopied"), false);
+  const exporter = await source("ExportDialog");
+  assert.ok(exporter.includes("fileNameFromPath(source.path)"));
+  assert.ok(exporter.includes("{ count, file }"));
+  const rustCommands = await readNormalized(new URL("../../src-tauri/src/commands.rs", import.meta.url));
+  assert.ok(rustCommands.includes("selected.extension().is_none()"),
+    "the backend only appends .json when the chosen save path has no extension");
+  assert.equal(/(count|path)/.test(t("en", "export.doneToastMany")), true);
+
+  // N-13 language applies immediately and persists without dirtying the editor.
+  const [languageSavingLine] = settings.split("\n").filter((line) => line.includes("const [languageSaving"));
+  assert.ok(languageSavingLine && languageSavingLine.includes("useState(false)"));
+  assert.ok(settings.includes("setLoaded({ ...loaded, language: next });"));
+  assert.ok(settings.includes('tauriInvoke("config_save", { settings: { ...loaded, language: next } })'));
+  assert.equal(settings.includes("edit({ language: next })"), false);
+  assert.ok(settings.includes('"settings.languageChangedFailed"'));
+  const css = await styles();
+  assert.match(ruleBody(css, ".settings-content {"), /padding-bottom:\s*var\(--space-6\);/);
+  assert.equal(css.includes(".settings-save-bar"), true);
+});
+
+test("Round 3 N-08/N-09/N-10/N-14/N-15/N-16/N-18: details, Doctor header, errors, validation and banners", async () => {
+  const css = await styles();
+  const table = await source("AliasTable");
+  const technicalStart = table.indexOf('<details className="detail-technical">');
+  assert.ok(technicalStart > 0);
+  for (const field of ['t("detail.pathMode")', 't("detail.pathOrigin")', 't("detail.revision")', 't("detail.id")']) {
+    assert.ok(table.indexOf(field) > technicalStart, `${field} belongs inside technical details`);
+  }
+  assert.ok(table.indexOf('t("detail.technicalDetails")') < table.indexOf('t("detail.revision")'));
+  assert.ok(table.indexOf('t("detail.environment")') < technicalStart, "user-level fields stay visible by default");
+
+  const doctor = await source("DoctorPanel");
+  assert.ok(doctor.includes('<div className="doctor-page" ref={panelRef}>'));
+  assert.ok(doctor.indexOf("<PageHeader") < doctor.indexOf('<section className="panel doctor-panel">'),
+    "Doctor page header sits on the page background like other pages");
+  assert.match(ruleBody(css, ".doctor-panel {"), /margin-top:\s*0;/);
+  for (const key of ["doctor.chipError", "doctor.chipWarning", "doctor.chipInfo"]) {
+    assert.ok(doctor.includes(key), `DoctorPanel is missing ${key}`);
+  }
+  assert.equal(t("en", "doctor.chipError"), "Errors");
+  assert.equal(t("en", "doctor.chipWarning"), "Warnings");
+  assert.equal(t("en", "doctor.chipInfo"), "Info");
+
+  // N-10 localized storage errors + deduplicated corrupt-DB alert.
+  const db = storageErrorMessage("database error: file is not a database", "en");
+  assert.match(db.message, /database could not be read/i);
+  assert.equal(db.detail, "database error: file is not a database");
+  const dbZh = storageErrorMessage("database error: file is not a database", "zh");
+  assert.match(dbZh.message, /数据库/);
+  assert.doesNotMatch(dbZh.message, /database error/);
+  const readOnly = storageErrorMessage("I/O error: target is read-only: /tmp/x/config.toml", "en");
+  assert.match(readOnly.message, /read-only/i);
+  assert.equal(readOnly.message.includes("/tmp"), false);
+  assert.equal(readOnly.detail, "I/O error: target is read-only: /tmp/x/config.toml");
+  assert.equal(storageErrorMessage("something unusual", "en").detail, null);
+  assert.equal(storageErrorMessage("something unusual", "en").message, "something unusual");
+  const app = await readNormalized(ui("App.tsx"));
+  const aliasesStart = app.indexOf("export function AliasesPage");
+  const aliases = app.slice(aliasesStart, app.indexOf("export function PlaceholderPage", aliasesStart));
+  for (const fragment of [
+    "storageErrorMessage(reason, lang).message", "loadErrorDetail", "common.technicalDetails",
+    "{error && !loadFailed && (", 'role="alert" className="load-error-title"',
+  ]) {
+    assert.ok(aliases.includes(fragment), `AliasesPage error UI is missing ${fragment}`);
+  }
+  assert.equal(aliases.includes("t(\"aliases.loadError\", { error: String(reason) })"), false,
+    "raw backend errors are never rendered directly in the load error");
+  assert.ok(app.includes('page !== "doctor"'),
+    "the shell startup error banner is suppressed on Doctor so the same error is not shown twice");
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes("storageErrorMessage(error, language)"));
+  const shellPanel = await source("ShellSettingsPanel");
+  assert.ok(shellPanel.includes("storageErrorMessage(reason, _lang).message"));
+  assert.ok(doctor.includes("storageErrorMessage(error, language)"));
+
+  // N-14 duplicate names are field-level errors and dirty confirmation hides stale summary.
+  assert.equal(isAliasNameConflictError("exact alias name already exists: a"), true);
+  assert.equal(isAliasNameConflictError("PowerShell case-fold alias conflict: a"), true);
+  assert.equal(isAliasNameConflictError("alias conflict: a"), false);
+  assert.equal(isAliasNameConflictError("lock acquisition timed out"), false);
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    "const [nameConflict, setNameConflict] = useState<LocalizedMessage | null>(null);",
+    "isAliasNameConflictError(result.error)",
+    "const nameError = fieldErrors.name ?? (nameConflict ? nameConflict.render(language, t) : undefined);",
+    "aria-invalid={nameError ? true : undefined}",
+    'aria-describedby={nameError ? "alias-name-error" : undefined}',
+    "{error && !pendingDiscard && (",
+  ]) {
+    assert.ok(wizard.includes(fragment), `AliasWizard validation UI is missing ${fragment}`);
+  }
+
+  // N-15 single aggregated shell banner with dismiss.
+  const banner = await source("ShellStartupBanner");
+  for (const fragment of [
+    "const showOutcomes = outcomes.length > 0;",
+    "const showInvalid = !showOutcomes && invalid.length > 0;",
+    "const showNotConfigured = !showOutcomes && !showInvalid && notConfigured && !dismissedNotConfigured;",
+    "const showDetected = !showOutcomes && !showInvalid && !showNotConfigured && detected.length > 0;",
+    'data-testid="shell-invalid-banner"',
+    "shellSetup.invalidBodyMany",
+    "reenableInvalid",
+    "ignoreInvalid",
+    "invalid.forEach((shell) => onIgnore(shell));",
+    'aria-label={t("common.dismiss")}',
+  ]) {
+    assert.ok(banner.includes(fragment), `ShellStartupBanner is missing ${fragment}`);
+  }
+  assert.equal(banner.includes("shellSetup.disableShell"), false);
+  assert.equal((banner.match(/shell-banner-warning/g) ?? []).length >= 2, true);
+
+  // N-16 export secrets note shown once.
+  const exporter = await source("ExportDialog");
+  assert.equal(exporter.includes("export.summary"), false);
+  assert.equal((exporter.match(/<span>\{t\("export\.secretsNote"\)\}<\/span>/g) ?? []).length, 1);
+});
+
+test("Round 3 N-11/N-12: Setup/repair code is collapsed, import preview is filterable with a dropzone", async () => {
+  const css = await styles();
+  const setup = await source("ShellSetupWizard");
+  const previewStart = setup.indexOf('step === "preview"');
+  const previewEnd = setup.indexOf('step === "result"', previewStart);
+  const preview = setup.slice(previewStart, previewEnd);
+  assert.ok(preview.includes('<details className="shell-preview-code">'));
+  assert.ok(preview.indexOf('t("shellSetup.showShellCode")') < preview.indexOf("{plan.loaderBlock}</pre>"),
+    "the managed block shell code is collapsed in Setup preview");
+  const result = setup.slice(setup.indexOf('step === "result"'));
+  assert.ok(result.includes('t("shellSetup.resultLoaderInstalledShort")'));
+  assert.ok(result.includes('t("shellSetup.copyReload")'));
+  assert.ok(result.includes('outcome.reloadCommand && !failed'));
+  assert.ok(result.indexOf('<details className="shell-result-details">') < result.indexOf("shellSetupOutcomeLines(outcome, language)"),
+    "path-heavy outcome lines are collapsed under Details");
+  assert.equal(result.includes("target: ${"), false);
+  const loaderDialog = await source("ShellLoaderDialog");
+  assert.ok(loaderDialog.includes('<details className="shell-loader-code">'));
+  assert.ok(loaderDialog.indexOf('t("shellSetup.showShellCode")') < loaderDialog.indexOf("{plan.currentBlock}</pre>"));
+  assert.match(ruleBody(css, ".shell-preview-code > summary, .shell-loader-code > summary, .shell-result-details > summary"), /cursor:\s*pointer;/);
+
+  const importer = await source("ImportPanel");
+  for (const fragment of [
+    'className="import-dropzone"', "onDrop=", "previewDroppedFile", "DragEvent<HTMLDivElement>",
+    'className="import-table"', 'aria-label={t("import.filterAria")}',
+    "aria-pressed={filter === status}", "visibleRows", "stat-chip",
+    "body.scrollTop = 0", "autoSyncToastText(report.auto_sync", "import.columnItem",
+    "import.columnStatus", "import.columnReason", "import.statusWarning",
+  ]) {
+    assert.ok(importer.includes(fragment), `ImportPanel is missing ${fragment}`);
+  }
+  assert.ok(importer.indexOf("autoSyncToastText(report.auto_sync") < importer.indexOf('className="import-table-wrap"'),
+    "the sync warning renders above the details table, not under the footer");
+  assert.equal(importer.includes("report-grid"), false, "the old 2x2 bullet cards were replaced by the filterable table");
+  assert.equal(importer.includes("ReportList"), false);
+  assert.match(ruleBody(css, ".import-dropzone {"), /border:\s*1px dashed var\(--border-dashed\);/);
+  assert.match(ruleBody(css, ".import-table-wrap {"), /overflow:\s*auto;/);
+  assert.match(ruleBody(css, ".import-dialog .modal-body {"), /padding-bottom:\s*var\(--space-8\);/);
 });
 
 test("Docs and language list: user guide covers the redesigned GUI flows", async () => {

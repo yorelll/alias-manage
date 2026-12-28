@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { LocalizedMessage } from "../lib";
-import { localized, tauriInvoke } from "../lib";
+import { fileNameFromPath, localized, tauriInvoke } from "../lib";
 import { useI18n } from "../language";
 import { Alert } from "./Alert";
 import { Icon } from "./Icon";
@@ -28,13 +28,13 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
       const raw = await tauriInvoke("export_aliases");
       const source = raw && typeof raw === "object" ? raw as { path?: unknown; count?: unknown } : null;
       if (source && typeof source.path === "string") {
-        const path = source.path;
+        const file = fileNameFromPath(source.path);
         const count = typeof source.count === "number" && Number.isFinite(source.count) ? source.count : 0;
         toast.push({
           tone: "success",
           message: localized((_lang, translate) => translate(
             count === 1 ? "export.doneToastOne" : "export.doneToastMany",
-            { count, path },
+            { count, file },
           )),
         });
       }
@@ -67,7 +67,6 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
         busy={busy}
       />
       <div className="modal-body">
-        <p>{t("export.summary")}</p>
         <p className="hint export-secrets">
           <Icon name="shield" size={14} />
           <span>{t("export.secretsNote")}</span>

@@ -98,17 +98,22 @@ export function ShellLoaderDialog({
             <p className="hint warning" data-testid="shell-loader-shared">{shared}</p>
           )}
 
-          {showCurrentBlock && (
-            <div>
-              <p><strong>{t("shellSetup.loaderAction.currentBlock")}:</strong></p>
-              <pre className="code-block">{plan.currentBlock}</pre>
-            </div>
-          )}
-          {showInstallBlock && (
-            <div>
-              <p><strong>{t("shellSetup.loaderAction.block")}:</strong></p>
-              <pre className="code-block">{plan.block}</pre>
-            </div>
+          {(showCurrentBlock || showInstallBlock) && (
+            <details className="shell-loader-code">
+              <summary>{t("shellSetup.showShellCode")}</summary>
+              {showCurrentBlock && (
+                <div>
+                  <p><strong>{t("shellSetup.loaderAction.currentBlock")}:</strong></p>
+                  <pre className="code-block">{plan.currentBlock}</pre>
+                </div>
+              )}
+              {showInstallBlock && (
+                <div>
+                  <p><strong>{t("shellSetup.loaderAction.block")}:</strong></p>
+                  <pre className="code-block">{plan.block}</pre>
+                </div>
+              )}
+            </details>
           )}
 
           <p className="hint">{t("shellSetup.loaderAction.dataUntouched")}</p>

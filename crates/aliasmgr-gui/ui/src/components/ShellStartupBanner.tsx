@@ -7,7 +7,6 @@ import {
   resolveBusyTrigger,
   shellDismissDetectedArgs,
   shellLabel,
-  shellSetShellEnabledArgs,
   shellSetupArgs,
   shellSetupOutcomeLines,
   setupErrorMessage,
@@ -113,22 +112,27 @@ export function ShellStartupBanner({
     onChanged();
   };
 
-  const disable = (shell: string, trigger?: Element | null) => run(`disable-${shell}`, async () => {
-    // Per-shell backend toggle re-reads shared config, so a shell enabled by
-    // another entry point is preserved. Disabling also records `shells.seen`.
-    await tauriInvoke("shell_set_shell_enabled", shellSetShellEnabledArgs(shell, false));
+  const reenableInvalid = (trigger?: Element | null) => run("reenable-invalid", async () => {
+    const next: ShellSetupOutcome[] = [];
+    let firstError: unknown = null;
+    for (const shell of invalid) {
+      try {
+        next.push(normalizeShellSetupOutcome(
+          await tauriInvoke("shell_setup_apply", shellSetupArgs(shell)),
+        ));
+      } catch (reason) {
+        if (firstError === null) firstError = reason;
+      }
+    }
+    recordOutcomes(next);
+    if (firstError !== null) throw firstError;
+    // Refresh the startup state so handled shells drop out of the attention banner.
     return true;
   }, trigger);
 
-  const reenable = (shell: string, trigger?: Element | null) => run(`enable-${shell}`, async () => {
-    const outcome = normalizeShellSetupOutcome(
-      await tauriInvoke("shell_setup_apply", shellSetupArgs(shell)),
-    );
-    recordOutcomes([outcome]);
-    // Refresh the startup state right away so the stale invalid/missing
-    // warning disappears in this session after a successful re-enable. The
-    // setup result itself stays visible until the user acknowledges it.
-    return true;
+  const ignoreInvalid = (trigger?: Element | null) => run("invalid-ignore", async () => {
+    invalid.forEach((shell) => onIgnore(shell));
+    return false;
   }, trigger);
 
   const enableDetected = (trigger?: Element | null) => run("detected", async () => {
@@ -161,6 +165,12 @@ export function ShellStartupBanner({
   }, trigger);
 
   const outcomeFailed = outcomes.some(setupOutcomeFailed);
+  const invalidShellText = invalid.map((shell) => shellLabel(shell, language)).join(", ");
+  // At most one shell banner is shown at a time: result > invalid > not configured > new shell.
+  const showOutcomes = outcomes.length > 0;
+  const showInvalid = !showOutcomes && invalid.length > 0;
+  const showNotConfigured = !showOutcomes && !showInvalid && notConfigured && !dismissedNotConfigured;
+  const showDetected = !showOutcomes && !showInvalid && !showNotConfigured && detected.length > 0;
 
   return (
     <div
@@ -171,7 +181,7 @@ export function ShellStartupBanner({
     >
       {error && <p className="form-error" role="alert">{error.render(language, t)}</p>}
 
-      {outcomes.length > 0 && (
+      {showOutcomes && (
         <div
           className={`shell-banner ${outcomeFailed ? "shell-banner-warning" : "shell-banner-info"}`}
           data-testid="shell-setup-outcomes"
@@ -213,7 +223,54 @@ export function ShellStartupBanner({
         </div>
       )}
 
-      {notConfigured && !dismissedNotConfigured && (
+      {showInvalid && (
+        <div className="shell-banner shell-banner-warning" data-testid="shell-invalid-banner">
+          <div className="shell-banner-body" role="alert">
+            <strong className="shell-banner-title">
+              <Icon name="alert-triangle" size={16} />
+              <span>{t("shellSetup.invalidTitle")}</span>
+            </strong>
+            <p className="hint">
+              {invalid.length === 1
+                ? t("shellSetup.invalidBody", { shell: shellLabel(invalid[0], language) })
+                : t("shellSetup.invalidBodyMany", { shells: invalidShellText })}
+            </p>
+          </div>
+          <div className="form-actions">
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              onClick={(event) => void reenableInvalid(event.currentTarget)}
+              disabled={busy !== null}
+              aria-busy={busy === "reenable-invalid" || undefined}
+              aria-label={t("shellSetup.reenableAria", { shell: invalidShellText })}
+            >
+              {busy === "reenable-invalid" ? t("shellSetup.reenabling") : t("shellSetup.reenable")}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={(event) => void ignoreInvalid(event.currentTarget)}
+              disabled={busy !== null}
+              aria-label={t("shellSetup.ignoreAria", { shell: invalidShellText })}
+            >
+              {t("shellSetup.ignore")}
+            </button>
+            <button
+              type="button"
+              className="btn-ghost btn-sm icon-button"
+              onClick={(event) => void ignoreInvalid(event.currentTarget)}
+              disabled={busy !== null}
+              aria-label={t("common.dismiss")}
+              title={t("common.dismiss")}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showNotConfigured && (
         <div className="shell-banner shell-banner-info">
           <div className="shell-banner-body" role="status">
             <strong className="shell-banner-title">
@@ -223,7 +280,7 @@ export function ShellStartupBanner({
             <p className="hint">{t("shellSetup.notConfiguredBody")}</p>
           </div>
           <div className="form-actions">
-            <button type="button" className="btn-primary" onClick={onOpenSetup}>{t("shellSetup.openSetup")}</button>
+            <button type="button" className="btn-primary btn-sm" onClick={onOpenSetup}>{t("shellSetup.openSetup")}</button>
             <button
               type="button"
               className="btn-ghost btn-sm"
@@ -236,59 +293,7 @@ export function ShellStartupBanner({
         </div>
       )}
 
-      {invalid.map((shell) => (
-        <div className="shell-banner shell-banner-warning" key={`invalid-${shell}`}>
-          <div className="shell-banner-body" role="alert">
-            <strong className="shell-banner-title">
-              <Icon name="alert-triangle" size={16} />
-              <span>{t("shellSetup.invalidTitle")}</span>
-            </strong>
-            <p className="hint">{t("shellSetup.invalidBody", { shell: shellLabel(shell, language) })}</p>
-          </div>
-          <div className="form-actions">
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              onClick={(event) => void reenable(shell, event.currentTarget)}
-              disabled={busy !== null}
-              aria-busy={busy === `enable-${shell}` || undefined}
-              aria-label={t(
-                busy === `enable-${shell}` ? "shellSetup.reenableBusyAria" : "shellSetup.reenableAria",
-                { shell: shellLabel(shell, language) },
-              )}
-            >
-              {busy === `enable-${shell}` ? t("shellSetup.reenabling") : t("shellSetup.reenable")}
-            </button>
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              onClick={(event) => {
-                lastTriggerRef.current = resolveBusyTrigger(event.currentTarget);
-                onIgnore(shell);
-              }}
-              disabled={busy !== null}
-              aria-label={t("shellSetup.ignoreAria", { shell: shellLabel(shell, language) })}
-            >
-              {t("shellSetup.ignore")}
-            </button>
-            <button
-              type="button"
-              className="btn-ghost btn-sm"
-              onClick={(event) => void disable(shell, event.currentTarget)}
-              disabled={busy !== null}
-              aria-busy={busy === `disable-${shell}` || undefined}
-              aria-label={t(
-                busy === `disable-${shell}` ? "shellSetup.disableShellBusyAria" : "shellSetup.disableShellAria",
-                { shell: shellLabel(shell, language) },
-              )}
-            >
-              {busy === `disable-${shell}` ? t("shellSetup.disabling") : t("shellSetup.disableShell")}
-            </button>
-          </div>
-        </div>
-      ))}
-
-      {!notConfigured && detected.length > 0 && (
+      {showDetected && (
         <div className="shell-banner shell-banner-info">
           <div className="shell-banner-body" role="status">
             <strong className="shell-banner-title">

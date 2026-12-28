@@ -26,6 +26,7 @@ import {
   aliasCountLabel,
   aliasSaveErrorMessage,
   autoSyncNotice,
+  autoSyncToastText,
   copyToClipboard,
   createAliasPayload,
   aliasFiltersActive,
@@ -52,6 +53,7 @@ import {
   severityCounts,
   statusShellText,
   statusSummaryText,
+  storageErrorMessage,
   tauriInvoke,
   usesFilteredSearch,
 } from "./lib";
@@ -89,9 +91,8 @@ type StatusFilter = "all" | "enabled" | "disabled";
  */
 function SidebarStatus({ status, error }: { status: StartupStatus | null; error: boolean }) {
   const { language, t } = useI18n();
+  const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState<LocalizedMessage | null>(null);
-  const [copyError, setCopyError] = useState<LocalizedMessage | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -115,22 +116,19 @@ function SidebarStatus({ status, error }: { status: StartupStatus | null; error:
 
   const copyPath = async () => {
     if (!status) return;
-    setCopyError(null);
-    setCopied(null);
     try {
       await copyToClipboard(status.config_directory, language);
-      setCopied(localized((_lang, translateFn) => translateFn("status.configCopied")));
+      toast.push({ tone: "success", message: localized((_lang, translateFn) => translateFn("status.configCopied")) });
     } catch (reason) {
-      setCopyError(localized((_lang, translateFn) => translateFn("status.copyFailed", { error: String(reason) })));
+      toast.push({ tone: "danger", message: localized((_lang, translateFn) => translateFn("status.copyFailed", { error: String(reason) })) });
     }
   };
 
   const openFolder = async () => {
-    setCopyError(null);
     try {
       await tauriInvoke("open_config_dir");
     } catch (reason) {
-      setCopyError(localized((lang) => openConfigDirErrorMessage(reason, lang)));
+      toast.push({ tone: "danger", message: localized((lang, translateFn) => openConfigDirErrorMessage(reason, lang)) });
     }
   };
 
@@ -185,8 +183,6 @@ function SidebarStatus({ status, error }: { status: StartupStatus | null; error:
                   <span>{t("status.openConfigFolder")}</span>
                 </button>
               </div>
-              {copied && <p className="hint" role="status">{copied.render(language, t)}</p>}
-              {copyError && <p className="form-error" role="alert">{copyError.render(language, t)}</p>}
             </>
           ) : (
             <p className="hint">{t("status.configNotReady")}</p>
@@ -265,6 +261,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
   const [deletedAliasId, setDeletedAliasId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadSucceeded, setLoadSucceeded] = useState(false);
+  const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null);
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [configDirError, setConfigDirError] = useState<LocalizedMessage | null>(null);
   const [syncAutoSync, setSyncAutoSync] = useState<AutoSync | null>(null);
@@ -319,12 +316,16 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
         if (!cancelled) {
           setAliases(result as AliasDto[]);
           setLoadSucceeded(true);
+          setLoadErrorDetail(null);
           setError(null);
         }
       } catch (reason) {
         if (!cancelled) {
           setLoadSucceeded(false);
-          setError(localized((_lang, t) => t("aliases.loadError", { error: String(reason) })));
+          setLoadErrorDetail(String(reason));
+          // Map raw database/I/O errors to short localized copy; the raw text
+          // stays available inside the recovery card's technical details.
+          setError(localized((lang) => storageErrorMessage(reason, lang).message));
         }
       } finally {
         if (!cancelled) {
@@ -355,7 +356,10 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
     tauriInvoke("tag_counts")
       .then((value) => { if (!cancelled) setTagCounts(value as Record<string, number>); })
       .catch((reason) => {
-        if (!cancelled) setError(localized((_lang, t) => t("aliases.loadError", { error: String(reason) })));
+        if (!cancelled) {
+          setLoadErrorDetail(String(reason));
+          setError(localized((_lang, t) => t("aliases.loadError", { error: storageErrorMessage(reason, _lang).message })));
+        }
       });
     return () => { cancelled = true; };
   }, [reloadToken, refreshToken]);
@@ -397,7 +401,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
       // reserved for warnings that need attention.
       toast.push({
         tone: "success",
-        message: localized((lang) => autoSyncNotice(autoSync, lang, operation).text),
+        message: localized((lang) => autoSyncToastText(autoSync, operation, lang)),
       });
       setSyncAutoSync(null);
       return;
@@ -550,7 +554,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           </>
         )}
       />
-      {error && (
+      {error && !loadFailed && (
         <p
           ref={errorRef}
           className="form-error"
@@ -600,9 +604,9 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
               disabled={loadFailed}
               onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}
             >
-              <option value="all">{`${t("aliases.statusFilter")}: ${t("aliases.statusAll")}`}</option>
-              <option value="enabled">{`${t("aliases.statusFilter")}: ${t("aliases.statusEnabled")}`}</option>
-              <option value="disabled">{`${t("aliases.statusFilter")}: ${t("aliases.statusDisabled")}`}</option>
+              <option value="all">{t("aliases.statusAll")}</option>
+              <option value="enabled">{t("aliases.statusEnabled")}</option>
+              <option value="disabled">{t("aliases.statusDisabled")}</option>
             </select>
           </label>
           {filtersOn && (
@@ -625,13 +629,14 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
       </p>
       {loadFailed && (
         <div className="load-error-state" role="group" aria-labelledby="aliases-load-error-title" data-testid="aliases-load-error-state">
-          <p id="aliases-load-error-title"><strong>{t("aliases.loadErrorTitle")}</strong></p>
+          <p id="aliases-load-error-title" role="alert" className="load-error-title"><strong>{t("aliases.loadErrorTitle")}</strong></p>
+          {error && <p className="load-error-message">{error.render(language, t)}</p>}
           <p className="hint">{t("aliases.loadRecoveryHint")}</p>
           <div className="form-actions">
             <button
               type="button"
               className="btn-primary"
-              onClick={() => { setError(null); setConfigDirError(null); refresh(); }}
+              onClick={() => { setError(null); setLoadErrorDetail(null); setConfigDirError(null); refresh(); }}
             >{t("aliases.retryLoad")}</button>
             <button
               type="button"
@@ -646,6 +651,12 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
             <p className="form-error" role="alert" data-testid="open-config-dir-error">
               {configDirError.render(language, t)}
             </p>
+          )}
+          {loadErrorDetail && (
+            <details className="error-details">
+              <summary>{t("common.technicalDetails")}</summary>
+              <pre className="code-block">{loadErrorDetail}</pre>
+            </details>
           )}
         </div>
       )}
@@ -1131,12 +1142,12 @@ export function App() {
                 onOpenSetup={openShellSetup}
               />
             )}
-            {!showShellWizard && shellStateError && (
+            {!showShellWizard && shellStateError && page !== "doctor" && (
               <div className="shell-startup-banners" data-testid="shell-startup-error">
                 <div className="shell-banner shell-banner-warning" role="alert">
                   <div className="shell-banner-body">
                     <strong className="shell-banner-title"><Icon name="alert-triangle" size={16} /><span>{i18n.t("shellSetup.startupErrorTitle")}</span></strong>
-                    <p className="hint">{i18n.t("shellSetup.wizardFailed", { error: shellStateError })}</p>
+                    <p className="hint">{i18n.t("shellSetup.wizardFailed", { error: storageErrorMessage(shellStateError, language).message })}</p>
                   </div>
                   <button
                     type="button"
