@@ -205,6 +205,95 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
 }
 
 #[test]
+fn tauri_config_uses_the_app_icon_for_the_nsis_installer() {
+    let raw = read("tauri.conf.json");
+    let config: Value = serde_json::from_str(&raw).expect("tauri.conf.json must be valid JSON");
+    let nsis = &config["bundle"]["windows"]["nsis"];
+    assert_eq!(
+        nsis["installerIcon"],
+        Value::String("icons/icon.ico".into()),
+        "the NSIS setup.exe must use the branded app icon instead of the NSIS default"
+    );
+
+    // Every bundle icon entry exists and is non-empty.
+    let icons = config["bundle"]["icon"]
+        .as_array()
+        .expect("bundle.icon must be an array");
+    for entry in icons {
+        let relative = entry.as_str().expect("icon entries are paths");
+        let path = crate_dir().join(relative);
+        let bytes = fs::read(&path).unwrap_or_else(|e| panic!("missing icon {relative}: {e}"));
+        assert!(!bytes.is_empty(), "icon {relative} must not be empty");
+    }
+    assert!(
+        icons.iter().any(|entry| entry == "icons/icon.ico"),
+        "the installer icon must also be a bundle icon"
+    );
+    assert!(
+        crate_dir().join("icons/icon.svg").is_file(),
+        "icon source SVG must be committed"
+    );
+
+    // icon.ico is a valid multi-size icon: 16/32/48 DIB entries plus a 256px
+    // PNG entry (PNG-in-ICO), all referenced within the file bounds.
+    let ico = fs::read(crate_dir().join("icons/icon.ico")).expect("icons/icon.ico must exist");
+    assert!(ico.len() > 6, "icon.ico is too short");
+    let u16_le = |offset: usize| u16::from_le_bytes([ico[offset], ico[offset + 1]]);
+    let u32_le = |offset: usize| {
+        u32::from_le_bytes([
+            ico[offset],
+            ico[offset + 1],
+            ico[offset + 2],
+            ico[offset + 3],
+        ])
+    };
+    assert_eq!(u16_le(0), 0, "ICONDIR reserved field");
+    assert_eq!(u16_le(2), 1, "ICONDIR type must be 1 (icon)");
+    let count = u16_le(4) as usize;
+    assert_eq!(count, 4, "expected 16/32/48/256 ICO entries");
+    let mut sizes = Vec::new();
+    for index in 0..count {
+        let entry = 6 + index * 16;
+        let width = if ico[entry] == 0 {
+            256
+        } else {
+            u16::from(ico[entry])
+        };
+        let height = if ico[entry + 1] == 0 {
+            256
+        } else {
+            u16::from(ico[entry + 1])
+        };
+        assert_eq!(width, height, "icon entries must be square");
+        let bytes_in_res = u32_le(entry + 8) as usize;
+        let offset = u32_le(entry + 12) as usize;
+        assert!(bytes_in_res > 0, "empty ICO entry {width}");
+        assert!(
+            offset + bytes_in_res <= ico.len(),
+            "ICO entry {width} points past the end of the file"
+        );
+        let data = &ico[offset..offset + bytes_in_res];
+        if width == 256 {
+            assert_eq!(&data[..4], b"\x89PNG", "256px entry should be PNG-in-ICO");
+        } else {
+            assert_eq!(
+                u32::from_le_bytes([data[0], data[1], data[2], data[3]]),
+                40,
+                "small ICO entries use a BITMAPINFOHEADER"
+            );
+            let mask_row = ((width as usize + 31) / 32) * 4;
+            assert_eq!(
+                data.len(),
+                40 + width as usize * height as usize * 4 + mask_row * height as usize
+            );
+        }
+        sizes.push(width);
+    }
+    sizes.sort_unstable();
+    assert_eq!(sizes, vec![16, 32, 48, 256]);
+}
+
+#[test]
 fn wix_fragment_defaults_to_retain_and_supports_property_purge() {
     let wxs = read("uninstall.wxs");
     assert!(wxs.contains("<Property Id=\"ALIASMGR_PURGE\" Secure=\"yes\" />"));

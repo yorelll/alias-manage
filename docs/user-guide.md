@@ -484,7 +484,7 @@ aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
 
 它复用 core 卸载计划/应用，拒绝清理 SYSTEM/其他用户 `systemprofile` 上下文与相对路径；退出码沿用核心映射（purge 无 `--yes` 为 14；拒绝上下文/相对根为 12；malformed 6；unreadable/I/O 13）。
 
-- **NSIS `setup.exe`**：卸载时先执行运行中应用检查（取消/无法结束则中止且不清理），再交互提示：默认按钮 **Yes = 保留数据（Retain）**，No = 清除数据（Purge）；静默/被动模式默认 Retain，`/ALIASMGR_PURGE=1` 显式 Purge，`/UPDATE` 跳过清理。helper 缺失/失败会记录退出码并（交互时）提示残留位置，卸载继续。
+- **NSIS `setup.exe`**：安装器使用应用图标（`bundle.windows.nsis.installerIcon: icons/icon.ico`，多尺寸 16/32/48/256）；卸载时先执行运行中应用检查（取消/无法结束则中止且不清理），再交互提示：默认按钮 **Yes = 保留数据（Retain）**，No = 清除数据（Purge）；静默/被动模式默认 Retain，`/ALIASMGR_PURGE=1` 显式 Purge，`/UPDATE` 跳过清理。helper 缺失/失败会记录退出码并（交互时）提示残留位置，卸载继续。
 - **MSI**：默认 Retain；`msiexec /x <msi> ALIASMGR_PURGE=1` 选择 Purge；自定义动作在 `RemoveFiles` 前以运行 helper 的账户上下文执行；Tauri WiX 不支持自定义卸载 UI，因此 MSI **不弹 Retain/Purge 选择框**。同用户 UAC 提权清理该用户；输入其他管理员凭据时清理管理员账户，原用户数据需在原用户会话清理或用 `--config-dir`/`--user-profile`。
 - Linux `.deb`/`.AppImage` 的 `postrm` 仍只提示先运行 `aliasmgr uninstall`，不自动清理。
 - Windows 安装器真实 VM 端到端验收（交互提示、提权、多用户、升级、helper 失败）仍为人工待办。
