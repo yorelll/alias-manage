@@ -1233,6 +1233,11 @@ test("Round 4 R4-03: re-enable setup results show a concise summary, Copy reload
   // outside the text-only live region, matching the Setup wizard result.
   assert.ok(banner.includes("outcome.loaderError && ("));
   assert.ok(banner.includes('<p className="form-error" role="alert">{setupOutcomeLoaderErrorText(outcome, language)}</p>'));
+  // Single-shell results must not repeat the shell name inside the actions
+  // block; multi-shell results keep it as a group label for the controls.
+  assert.match(banner, /\{outcomes\.length > 1 && <p className="shell-result-shell">\{shellText\}<\/p>\}/);
+  assert.equal((banner.match(/<p className="shell-result-shell">\{shellText\}<\/p>/g) ?? []).length, 2,
+    "one unconditional summary label plus one multi-shell actions label");
   const liveStart = banner.indexOf('<div className="shell-result-summary"');
   const liveEnd = banner.indexOf('className="shell-result-actions"', liveStart);
   assert.ok(liveStart > 0 && liveEnd > liveStart);

@@ -432,6 +432,18 @@ test("tier B context labels keep the visible label prefix and differ per target"
   assert.equal(t("en", "shellSetup.disableShellAria", { shell: "Bash" }), "Disable Bash (startup notice)");
   assert.equal(t("en", "doctor.copySuggestionAria", { index: 1, title: "Stale" }), "Copy suggestion: 1 — Stale");
   assert.equal(t("zh", "doctor.copyMetadataAria", { summary: "old (Bash)" }), "复制元数据：old (Bash)");
+  // WCAG 2.5.3 Label in Name: the banner Copy button's accessible name must
+  // start with and contain its visible label ("Copy reload command").
+  for (const language of ["en", "zh"] as const) {
+    const visible = t(language, "shellSetup.copyReload");
+    for (const shell of ["Bash", "Zsh", "PowerShell 7"]) {
+      const name = t(language, "generated.copyReloadAria", { shell });
+      assert.ok(name.startsWith(visible), `${language}: ${name} must start with ${visible}`);
+      assert.ok(name.includes(visible), `${language}: ${name} must contain ${visible}`);
+    }
+  }
+  assert.equal(t("en", "generated.copyReloadAria", { shell: "Bash" }), "Copy reload command (Bash)");
+  assert.equal(t("zh", "generated.copyReloadAria", { shell: "Bash" }), "复制重新加载命令（Bash）");
 });
 
 test("tier B accessible names stay distinct across shells, findings and overrides", () => {

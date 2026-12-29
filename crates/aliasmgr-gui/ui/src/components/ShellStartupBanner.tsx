@@ -240,7 +240,7 @@ export function ShellStartupBanner({
               const failed = setupOutcomeFailed(outcome);
               return (
                 <div className="shell-result-actions" key={outcome.shell}>
-                  <p className="shell-result-shell">{shellText}</p>
+                  {outcomes.length > 1 && <p className="shell-result-shell">{shellText}</p>}
                   {/* Loader failures keep their localized reason visible in
                       the default view, matching the Setup wizard result. */}
                   {outcome.loaderError && (
