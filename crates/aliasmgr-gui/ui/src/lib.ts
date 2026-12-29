@@ -139,6 +139,20 @@ export function fileNameFromPath(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/**
+ * Compact `~/...` form of a profile path for default UI rows. The full path
+ * stays available in tooltips and Details; paths outside a standard home
+ * layout are returned unchanged.
+ */
+export function displayHomePath(path: string): string {
+  if (!path) return path;
+  const unix = path.match(/^\/(?:home|Users)\/[^/]+(?:\/(.*))?$/);
+  if (unix) return unix[1] ? `~/${unix[1]}` : "~";
+  const windows = path.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?:[\\/](.*))?$/);
+  if (windows) return windows[1] ? `~\\${windows[1].replace(/\//g, "\\")}` : "~";
+  return path;
+}
+
 /** Localized message when opening the config folder fails; keeps the path. */
 export function openConfigDirErrorMessage(reason: unknown, language: Language = DEFAULT_LANGUAGE): string {
   const raw = typeof reason === "string" ? reason : String(reason);

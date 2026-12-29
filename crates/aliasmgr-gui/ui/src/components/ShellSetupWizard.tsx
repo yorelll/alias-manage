@@ -10,6 +10,7 @@ import type {
 import {
   copyToClipboard,
   defaultWizardSelection,
+  displayHomePath,
   localized,
   nextStatusAnnouncement,
   normalizeShellSetupOutcome,
@@ -345,12 +346,17 @@ export function ShellSetupWizard({
                         onChange={() => toggle(status.shell)}
                       />
                     </div>
-                    <p className="hint">
-                      {detected
-                        ? t("shellSetup.targetFile", { path: status.loader_target ?? status.executable ?? "—" })
-                        : t("shellSetup.notDetectedBadge")}
-                      {status.wsl ? ` · ${shellOptionStateLabel(state, language)}` : ""}
-                    </p>
+                    {/* The badge already carries the not-detected state; only a
+                        detected shell shows its target file (home-relative,
+                        full path in Details) and WSL rows show their state. */}
+                    {(detected || status.wsl) && (
+                      <p className="hint">
+                        {detected
+                          ? t("shellSetup.targetFile", { path: displayHomePath(status.loader_target ?? status.executable ?? "—") })
+                          : shellOptionStateLabel(state, language)}
+                        {detected && status.wsl ? ` · ${shellOptionStateLabel(state, language)}` : ""}
+                      </p>
+                    )}
                     <details className="shell-row-details">
                       <summary>{t("shellSetup.detailsToggle")}</summary>
                       <p className="hint">
@@ -412,7 +418,7 @@ export function ShellSetupWizard({
                 <p className="shell-result-shell">{shellLabel(plan.shell, language)}</p>
                 {plan.previewTarget ? (
                   <>
-                    <p className="hint">{t("shellSetup.targetFile", { path: plan.previewTarget })}</p>
+                    <p className="hint">{t("shellSetup.targetFile", { path: displayHomePath(plan.previewTarget) })}</p>
                     {plan.loaderBlock && (
                       <details className="shell-preview-code">
                         <summary>{t("shellSetup.showShellCode")}</summary>

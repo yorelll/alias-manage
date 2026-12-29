@@ -252,6 +252,12 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
   const counts = reportView?.counts ?? null;
   const syncNotice = report && confirmed ? autoSyncNotice(report.auto_sync, language, "import") : null;
   const step = confirmed ? 2 : report ? 1 : 0;
+  // Before the user confirms, rows and chips describe what will happen
+  // ("Ready to import"); only the Done step uses the past tense ("Imported").
+  const labelKeyFor = (status: ImportRowStatus) =>
+    status === "imported" && !confirmed ? "import.ready" as const : ROW_STATUS[status].labelKey;
+  const chipKeyFor = (status: ImportRowStatus) =>
+    status === "imported" && !confirmed ? "import.readyCount" as const : CHIP_LABEL_KEY[status];
   const totalItems = counts ? importItemTotal(counts) : 0;
   const rows: ImportRow[] = report && reportView
     ? [
@@ -434,7 +440,7 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
                       onClick={() => setFilter(filter === status ? "all" : status)}
                     >
                       <Badge tone={status === "warning" && countFor(status) === 0 ? "neutral" : config.tone} icon={config.icon}>
-                        {t(CHIP_LABEL_KEY[status], { count: countFor(status) })}
+                        {t(chipKeyFor(status), { count: countFor(status) })}
                       </Badge>
                     </button>
                   </li>
@@ -491,7 +497,7 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
                     return (
                       <tr key={row.key}>
                         <td className="import-row-name">{row.name}</td>
-                        <td><Badge tone={config.tone} icon={config.icon}>{t(config.labelKey)}</Badge></td>
+                        <td><Badge tone={config.tone} icon={config.icon}>{t(labelKeyFor(row.status))}</Badge></td>
                         <td className="import-row-reason">{row.reason || "—"}</td>
                       </tr>
                     );

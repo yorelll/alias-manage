@@ -252,17 +252,10 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
                       <ul>
                         {impact.loaders.map((loader, index) => (
                           <li key={`loader-${index}`}>
-                            {t("uninstall.loader.line", {
+                            {t("uninstall.loader.summary", {
                               shells: uninstallLoaderShellsText(loader.shells, language),
                               state: uninstallLoaderStateLabel(loader.state, language),
-                              target: loader.target,
                             })}
-                            {loader.willBackup && loader.backupDir && (
-                              <span className="hint">
-                                {" "}
-                                {t("uninstall.loader.backup", { dir: loader.backupDir, keep: impact.backupKeep })}
-                              </span>
-                            )}
                           </li>
                         ))}
                       </ul>
@@ -270,6 +263,28 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
 
                     <details className="technical-details">
                       <summary>{t("uninstall.technicalDetails")}</summary>
+                      <h4>{t("uninstall.loader.technicalHeading")}</h4>
+                      {impact.loaders.length === 0 ? (
+                        <p className="hint">{t("uninstall.loader.empty")}</p>
+                      ) : (
+                        <ul>
+                          {impact.loaders.map((loader, index) => (
+                            <li key={`loader-path-${index}`}>
+                              {t("uninstall.loader.line", {
+                                shells: uninstallLoaderShellsText(loader.shells, language),
+                                state: uninstallLoaderStateLabel(loader.state, language),
+                                target: loader.target,
+                              })}
+                              {loader.willBackup && loader.backupDir && (
+                                <span className="hint">
+                                  {" "}
+                                  {t("uninstall.loader.backup", { dir: loader.backupDir, keep: impact.backupKeep })}
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                       {impact.mode === "purge" ? (
                         <>
                           <h4>{t("uninstall.purgeDeletions", { count: impact.purgeDeletions.length })}</h4>

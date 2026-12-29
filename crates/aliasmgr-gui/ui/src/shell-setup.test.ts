@@ -401,7 +401,8 @@ test("loader action impact copy, blockers and results are localized by code", ()
   assert.match(loaderSharedCaveat(shared, "zh") ?? "", /Zsh、PowerShell 7|Zsh, PowerShell 7/);
 
   const noBackup = normalizeLoaderActionPlan({ shell: "bash", backup_will_create: false });
-  assert.match(loaderBackupNotice(noBackup, "en"), /No profile backup is needed/);
+  assert.match(loaderBackupNotice(noBackup, "en"), /No profile backup needed/);
+  assert.match(loaderBackupNotice(noBackup, "zh"), /无需备份配置文件/);
   const backup = normalizeLoaderActionPlan({
     shell: "bash",
     backup_will_create: true,

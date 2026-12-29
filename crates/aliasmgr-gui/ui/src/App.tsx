@@ -612,7 +612,7 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           {filtersOn && (
             <button
               type="button"
-              className="btn-ghost btn-sm"
+              className="btn-ghost btn-sm alias-reset-filters"
               disabled={loadFailed}
               onClick={clearFilters}
             >

@@ -11,6 +11,7 @@ import type {
   StatusAnnouncement,
 } from "../lib";
 import {
+  displayHomePath,
   focusIsLost,
   loaderActionErrorMessage,
   loaderActionOutcomeLines,
@@ -550,7 +551,7 @@ export function ShellSettingsPanel({
               <div className="shell-row-sub">
                 {status.loader_target && !status.wsl && (
                   <p className="hint shell-row-target" title={status.loader_target}>
-                    {t("shellSetup.loaderTarget", { path: status.loader_target })}
+                    {t("shellSetup.loaderTarget", { path: displayHomePath(status.loader_target) })}
                   </p>
                 )}
                 {!status.loader_target && (

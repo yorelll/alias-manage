@@ -748,9 +748,9 @@ test("uninstall preview normalization reports loader blocks, purge deletions, re
   ]);
   assert.ok(uninstallRetainedDataFiles(retainWithLock).includes("/cfg/aliases.db.open.lock"));
 
-  assert.equal(uninstallLoaderStateLabel("missing", "en"), "no managed block");
-  assert.equal(uninstallLoaderStateLabel("present", "zh"), "将移除受管区块");
-  assert.equal(uninstallLoaderStateLabel("shared", "en"), "shared profile — managed block will be removed once");
+  assert.equal(uninstallLoaderStateLabel("missing", "en"), "no Alias Manager block (nothing to remove)");
+  assert.equal(uninstallLoaderStateLabel("present", "zh"), "将移除 Alias Manager 片段");
+  assert.equal(uninstallLoaderStateLabel("shared", "en"), "shared profile — block removed once");
   assert.equal(uninstallLoaderStateLabel("unsafe", "zh"), "已阻止：标记格式错误");
   assert.equal(uninstallLoaderStateLabel("unreadable", "en"), "blocked: profile unreadable");
   assert.match(uninstallIssueText({ code: "loader_unsafe", shell: "bash", path: "/p", detail: "" }, "en"), /Unsafe markers/);
@@ -4069,7 +4069,9 @@ test("C3: heading hierarchy stays contiguous and first-run/banner containers are
   const riskBlock = uninstall.slice(riskStart, riskEnd);
   assert.equal(/<h4/.test(riskBlock), false, "Kept/Removed must not skip from h2 to h4");
   const banner = await source("ShellStartupBanner");
-  assert.ok(banner.includes('<p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>'));
+  assert.ok(banner.includes('<p className="shell-result-shell">{shellText}</p>'));
+  assert.ok(banner.includes('<details className="shell-result-details">'));
+  assert.ok(banner.includes('t("shellSetup.copyReload")'));
   assert.equal(/<h[1-6]/.test(banner), false, "startup banner rows must not precede the page h1 with headings");
   assert.ok(wizard.includes('className="shell-setup-wizard"'), "the onboarding modal carries the wizard class");
   assert.ok(wizard.includes('labelledBy="shell-setup-title"'),
@@ -4114,7 +4116,8 @@ test("C4: status and alert roles wrap only text, never buttons or nested live re
   assert.ok(generated.includes('className={syncRun?.failed ? "form-error" : "sync-status-line"} role="status"'));
   assert.ok(generated.includes('<details className="sync-error-detail">'));
   const resultsStart = generated.indexOf('<div className="sync-results">');
-  const resultsEnd = generated.indexOf('<div className="sync-cards">', resultsStart);
+  const resultsEnd = generated.indexOf('<details className="sync-more">', resultsStart);
+  assert.ok(resultsStart > 0 && resultsEnd > resultsStart, "sync results precede the collapsed static cards");
   const results = generated.slice(resultsStart, resultsEnd);
   assert.equal(results.includes("aria-live"), false, "no nested live attribute survives on the result list");
 

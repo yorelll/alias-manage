@@ -2,22 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import type { LocalizedMessage, ShellSetupOutcome, ShellStartupState } from "../lib";
 import {
+  copyToClipboard,
   localized,
   normalizeShellSetupOutcome,
   resolveBusyTrigger,
   shellDismissDetectedArgs,
+  shellCountLabel,
   shellLabel,
   shellSetupArgs,
   shellSetupOutcomeLines,
   setupErrorMessage,
   setupOutcomeFailed,
   setupOutcomeLoaderErrorText,
+  syncFailureMessage,
   tauriInvoke,
 } from "../lib";
 import { useI18n } from "../language";
 import { useBusyFocus } from "../useBusyFocus";
 import type { BusyFocusRequest } from "../useBusyFocus";
 import { Icon } from "./Icon";
+import { useToast } from "./Toast";
 
 interface ShellStartupBannerProps {
   state: ShellStartupState;
@@ -42,6 +46,7 @@ export function ShellStartupBanner({
   onOpenSetup,
 }: ShellStartupBannerProps) {
   const { language, t } = useI18n();
+  const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [outcomes, setOutcomes] = useState<ShellSetupOutcome[]>([]);
@@ -164,6 +169,15 @@ export function ShellStartupBanner({
     return true;
   }, trigger);
 
+  const copyReload = async (command: string) => {
+    try {
+      await copyToClipboard(command, language);
+      toast.push({ tone: "success", message: localized((_lang, tr) => tr("shellSetup.reloadCopied")) });
+    } catch (reason) {
+      toast.push({ tone: "danger", message: localized((_lang, tr) => tr("generated.copyFailed", { label: tr("shellSetup.copyReload"), error: String(reason) })) });
+    }
+  };
+
   const outcomeFailed = outcomes.some(setupOutcomeFailed);
   const invalidShellText = invalid.map((shell) => shellLabel(shell, language)).join(", ");
   // At most one shell banner is shown at a time: result > invalid > not configured > new shell.
@@ -191,23 +205,58 @@ export function ShellStartupBanner({
               <Icon name={outcomeFailed ? "alert-triangle" : "circle-check"} size={16} />
               <span>{t("shellSetup.resultTitle")}</span>
             </strong>
-            {outcomes.map((outcome) => (
-              <div className="shell-result-item" key={outcome.shell}>
-                <p className="shell-result-shell">{shellLabel(outcome.shell, language)}</p>
-                <ul>
-                  {shellSetupOutcomeLines(outcome, language).map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-                {/* Known loader error codes are already localized in the line
-                    above; only legacy payloads without a code need the raw
-                    fallback, and even that is mapped to readable copy. */}
-                {outcome.loaderError && !outcome.loaderErrorCode && (
-                  <p className="form-error">{setupOutcomeLoaderErrorText(outcome, language)}</p>
-                )}
-                {outcome.syncError && <p className="form-error">{outcome.syncError}</p>}
-              </div>
-            ))}
+            {outcomes.map((outcome) => {
+              const shellText = shellLabel(outcome.shell, language);
+              const failed = setupOutcomeFailed(outcome);
+              const syncFailures = outcome.sync
+                ? outcome.sync.results.filter((result) => result.status === "failed")
+                : [];
+              return (
+                <div className="shell-result-item" key={outcome.shell}>
+                  <p className="shell-result-shell">{shellText}</p>
+                  <p className="hint">{t("shellSetup.resultConfigSaved", { shell: shellText })}</p>
+                  <p className="hint">
+                    {outcome.loaderError
+                      ? t("shellSetup.resultLoaderNotInstalled")
+                      : outcome.loaderChanged
+                        ? t("shellSetup.resultLoaderInstalledShort")
+                        : t("shellSetup.resultLoaderUnchangedShort")}
+                  </p>
+                  {outcome.sync && (
+                    <p className="hint">
+                      {syncFailures.length > 0
+                        ? t("shellSetup.resultSyncFailed", { error: syncFailures.map((result) => syncFailureMessage(result.error_code, language)).join("; ") })
+                        : t("shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })}
+                    </p>
+                  )}
+                  {outcome.syncError && <p className="form-error" role="alert">{t("shellSetup.resultSyncError", { error: outcome.syncError })}</p>}
+                  {outcome.reloadCommand && !failed && (
+                    <div className="shell-result-reload">
+                      <button type="button" className="btn-secondary btn-sm" onClick={() => void copyReload(outcome.reloadCommand as string)}>
+                        <Icon name="copy" size={14} />
+                        <span>{t("shellSetup.copyReload")}</span>
+                      </button>
+                    </div>
+                  )}
+                  {/* Known loader error codes are already localized in the summary
+                      above; only legacy payloads without a code need a readable fallback. */}
+                  {outcome.loaderError && !outcome.loaderErrorCode && (
+                    <p className="form-error">{setupOutcomeLoaderErrorText(outcome, language)}</p>
+                  )}
+                  <details className="shell-result-details">
+                    <summary>{t("shellSetup.detailsToggle")}</summary>
+                    <ul>
+                      {shellSetupOutcomeLines(outcome, language).map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ul>
+                    {outcome.reloadCommand && !failed && (
+                      <pre className="code-block">{outcome.reloadCommand}</pre>
+                    )}
+                  </details>
+                </div>
+              );
+            })}
           </div>
           <button
             type="button"

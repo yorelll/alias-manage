@@ -566,11 +566,9 @@ test("C-11: Chinese reload terminology is unified on 重新加载", () => {
     assert.equal(t("zh", key).includes("重载"), false, `zh:${key} still uses 重载`);
   }
   for (const key of [
-    "settings.reload",
     "generated.reloadTitle",
     "generated.reloadTitlePosix",
     "generated.reloadTitlePowerShell",
-    "generated.showReload",
     "generated.reloadExplanation",
     "generated.reloadHover",
     "autoSync.reloadTitle",
@@ -580,7 +578,15 @@ test("C-11: Chinese reload terminology is unified on 重新加载", () => {
   ] as const) {
     assert.match(t("zh", key), /重新加载/, key);
   }
-  assert.equal(t("zh", "settings.reload"), "重新加载已保存的值");
+  // R-3/D-31: the Settings bar action discards the draft (and reloads the
+  // persisted values) under the same label as the alias dialog; the Sync
+  // card button names the command action instead of repeating the card title.
+  assert.equal(t("en", "settings.reload"), "Discard changes");
+  assert.equal(t("zh", "settings.reload"), "放弃更改");
+  assert.equal(t("en", "generated.showReload"), "Show command");
+  assert.equal(t("zh", "generated.showReload"), "显示命令");
+  assert.equal(t("en", "generated.showFile"), "Preview");
+  assert.equal(t("zh", "generated.showFile"), "预览");
 });
 
 test("C-10: the search placeholder names the searchable fields instead of repeating the label", () => {

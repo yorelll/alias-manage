@@ -183,6 +183,82 @@ export function GeneratedFilePanel() {
     </>
   );
 
+  const syncCards = (
+      <div className="sync-cards">
+        <section className="sync-card" aria-labelledby="sync-generated-file-title">
+          <div className="sync-card-head">
+            <h3 id="sync-generated-file-title"><Icon name="file-text" size={15} /> {t("sync.generatedCard")}</h3>
+            <button type="button" className="btn-secondary btn-sm" onClick={(event) => void run("generated_preview", event.currentTarget)} disabled={busy !== null}>
+              <Icon name="eye" size={14} />
+              <span>{busy === "generated_preview" ? t("common.loading") : t("generated.showFile")}</span>
+            </button>
+          </div>
+          <p className="hint">{t("sync.generatedCardHint")}</p>
+          {preview ? (
+            <div className="preview-snippet">
+              <div className="preview-header">
+                <h4>{t("generated.previewTitle")}</h4>
+                <span className="copy-feedback">
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => void copy(preview, () => latest.t("generated.maskedPreviewLabel"), "preview")}
+                    aria-label={t("generated.copyPreviewAria")}
+                  >
+                    <Icon name="copy" size={14} />
+                    <span>{t("common.copy")}</span>
+                  </button>
+                  {copyFeedback("preview")}
+                </span>
+              </div>
+              <p className="hint preview-masked-note" data-testid="generated-preview-masked">
+                {t("generated.previewMasked")}
+              </p>
+              <pre className="code-block">{preview}</pre>
+            </div>
+          ) : (
+            <EmptyState icon="file-text" title={t("generated.previewTitle")} description={t("generated.previewEmpty")} />
+          )}
+        </section>
+
+        <section className="sync-card" aria-labelledby="sync-reload-title">
+          <div className="sync-card-head">
+            <h3 id="sync-reload-title"><Icon name="rotate" size={15} /> {t("sync.reloadCard")}</h3>
+            <button type="button" className="btn-secondary btn-sm" onClick={(event) => void run("reload_command", event.currentTarget)} disabled={busy !== null} title={reloadHover(language)}>
+              <Icon name="terminal" size={14} />
+              <span>{busy === "reload_command" ? t("common.loading") : t("generated.showReload")}</span>
+            </button>
+          </div>
+          <p className="hint" title={reloadHover(language)}>{t("generated.reloadCardHint")}</p>
+          {reload ? (
+            <div className="preview-snippet">
+              <div className="preview-header">
+                <h4>{t("generated.reloadTitle")}</h4>
+                <span className="copy-feedback">
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => void copy(reload, () => reloadCommandLabel(shell, latest.language()), "reload")}
+                    aria-label={t("generated.copyReloadAria", { shell: shellLabel(shell, language) })}
+                  >
+                    <Icon name="copy" size={14} />
+                    <span>{t("common.copy")}</span>
+                  </button>
+                  {copyFeedback("reload")}
+                </span>
+              </div>
+              <p className="reload-command-label">{reloadCommandLabel(shell, language)}</p>
+              <pre className="code-block" title={reloadHover(language)}>{reload}</pre>
+              <p className="hint">{reloadCommandExplanation(shell, language)}</p>
+            </div>
+          ) : (
+            <EmptyState icon="terminal" title={t("generated.reloadTitle")} description={reloadCommandLabel(shell, language)} />
+          )}
+        </section>
+      </div>
+  );
+  const hasSyncResults = Boolean(syncRun && syncRun.results.length > 0);
+
   return (
     <section className="panel sync-panel" aria-labelledby="generated-title" data-testid="sync-panel">
       <div className="sync-toolbar">
@@ -290,78 +366,15 @@ export function GeneratedFilePanel() {
         </div>
       )}
 
-      <div className="sync-cards">
-        <section className="sync-card" aria-labelledby="sync-generated-file-title">
-          <div className="sync-card-head">
-            <h3 id="sync-generated-file-title"><Icon name="file-text" size={15} /> {t("sync.generatedCard")}</h3>
-            <button type="button" className="btn-secondary btn-sm" onClick={(event) => void run("generated_preview", event.currentTarget)} disabled={busy !== null}>
-              <Icon name="eye" size={14} />
-              <span>{busy === "generated_preview" ? t("common.loading") : t("generated.showFile")}</span>
-            </button>
-          </div>
-          <p className="hint">{t("sync.generatedCardHint")}</p>
-          {preview ? (
-            <div className="preview-snippet">
-              <div className="preview-header">
-                <h4>{t("generated.previewTitle")}</h4>
-                <span className="copy-feedback">
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm"
-                    onClick={() => void copy(preview, () => latest.t("generated.maskedPreviewLabel"), "preview")}
-                    aria-label={t("generated.copyPreviewAria")}
-                  >
-                    <Icon name="copy" size={14} />
-                    <span>{t("common.copy")}</span>
-                  </button>
-                  {copyFeedback("preview")}
-                </span>
-              </div>
-              <p className="hint preview-masked-note" data-testid="generated-preview-masked">
-                {t("generated.previewMasked")}
-              </p>
-              <pre className="code-block">{preview}</pre>
-            </div>
-          ) : (
-            <EmptyState icon="file-text" title={t("generated.previewTitle")} description={t("generated.hint")} />
-          )}
-        </section>
 
-        <section className="sync-card" aria-labelledby="sync-reload-title">
-          <div className="sync-card-head">
-            <h3 id="sync-reload-title"><Icon name="rotate" size={15} /> {t("sync.reloadCard")}</h3>
-            <button type="button" className="btn-secondary btn-sm" onClick={(event) => void run("reload_command", event.currentTarget)} disabled={busy !== null} title={reloadHover(language)}>
-              <Icon name="terminal" size={14} />
-              <span>{busy === "reload_command" ? t("common.loading") : t("generated.showReload")}</span>
-            </button>
-          </div>
-          <p className="hint" title={reloadHover(language)}>{t("generated.reloadRequired")}</p>
-          {reload ? (
-            <div className="preview-snippet">
-              <div className="preview-header">
-                <h4>{t("generated.reloadTitle")}</h4>
-                <span className="copy-feedback">
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm"
-                    onClick={() => void copy(reload, () => reloadCommandLabel(shell, latest.language()), "reload")}
-                    aria-label={t("generated.copyReloadAria", { shell: shellLabel(shell, language) })}
-                  >
-                    <Icon name="copy" size={14} />
-                    <span>{t("common.copy")}</span>
-                  </button>
-                  {copyFeedback("reload")}
-                </span>
-              </div>
-              <p className="reload-command-label">{reloadCommandLabel(shell, language)}</p>
-              <pre className="code-block" title={reloadHover(language)}>{reload}</pre>
-              <p className="hint">{reloadCommandExplanation(shell, language)}</p>
-            </div>
-          ) : (
-            <EmptyState icon="terminal" title={t("generated.reloadTitle")} description={reloadCommandLabel(shell, language)} />
-          )}
-        </section>
-      </div>
+      {hasSyncResults ? (
+        <details className="sync-more">
+          <summary>{t("sync.moreTools")}</summary>
+          {syncCards}
+        </details>
+      ) : (
+        syncCards
+      )}
     </section>
   );
 }

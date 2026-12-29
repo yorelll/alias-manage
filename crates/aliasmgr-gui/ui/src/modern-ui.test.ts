@@ -14,6 +14,8 @@ import {
 } from "./i18n.ts";
 import {
   autoSyncToastText,
+  clearAliasFilters,
+  displayHomePath,
   fileNameFromPath,
   importItemTotal,
   isAliasNameConflictError,
@@ -599,7 +601,11 @@ test("Responsive layout: compact top bar and table at 900px, single-column repor
   assert.match(compact, /\.app-layout \{ flex-direction: column; \}/);
   assert.match(compact, /\.settings-layout \{ grid-template-columns: minmax\(0, 1fr\); \}/);
   assert.match(compact, /\.settings-nav \{[^}]*flex-direction: row;/);
-  assert.match(compact, /\.alias-table \.col-tags, \.alias-table \.col-description \{ width: 0; \}/);
+  assert.match(compact, /\.alias-table \{ min-width: 0; table-layout: fixed; \}/);
+  assert.match(compact, /\.alias-table colgroup \{ display: none; \}/);
+  assert.match(compact, /\.alias-table thead th:nth-child\(4\), \.alias-table tbody td:nth-child\(4\) \{ width: 96px; \}/);
+  assert.match(compact, /\.alias-table thead th:nth-child\(5\), \.alias-table tbody td:nth-child\(5\) \{ width: 88px; \}/);
+  assert.match(compact, /\.alias-table thead th \{ white-space: nowrap; \}/);
   assert.match(compact, /\.modal-sheet \{ width: 100vw; \}/);
   const small = css.slice(css.indexOf("@media (max-width: 640px)"));
   assert.match(small, /\.report-grid \{ grid-template-columns: minmax\(0, 1fr\); \}/);
@@ -795,7 +801,8 @@ test("Round 3 N-02/N-03: compact shell cards, unified zh terminology and one rel
 
   const generated = await source("GeneratedFilePanel");
   const resultsStart = generated.indexOf('<div className="sync-results">');
-  const resultsEnd = generated.indexOf('<div className="sync-cards">', resultsStart);
+  const resultsEnd = generated.indexOf('<details className="sync-more">', resultsStart);
+  assert.ok(resultsStart > 0 && resultsEnd > resultsStart, "sync results precede the collapsed static cards");
   const results = generated.slice(resultsStart, resultsEnd);
   assert.ok(results.includes('className="hint sync-reload-hint">{t("generated.reloadRequired")}'));
   assert.ok(results.includes('t("generated.reloadTitle")'));
@@ -1078,3 +1085,214 @@ test("Docs and language list: user guide covers the redesigned GUI flows", async
   assert.equal(t("en", "uninstall.purgeCheck"), "I understand this permanently deletes my aliases.");
   assert.equal(t("zh", "uninstall.purgeCheck"), "我了解这会永久删除我的别名。");
 });
+
+// ── Round 4 review fixes ──────────────────────────────────────────
+
+test("Round 4 N-22: shell cards shrink inside the panel column and long paths ellipsize", async () => {
+  const css = await styles();
+  assert.match(ruleBody(css, ".shell-list {"), /grid-template-columns:\s*minmax\(0, 1fr\);/,
+    "an explicit minmax(0, 1fr) column prevents grid items from widening the column");
+  const row = ruleBody(css, ".shell-row {");
+  assert.match(row, /min-width:\s*0;/);
+  assert.match(row, /max-width:\s*100%;/);
+  assert.match(ruleBody(css, ".shell-row-header {"), /min-width:\s*0;/);
+  assert.match(ruleBody(css, ".shell-row-title {"), /min-width:\s*0;/);
+  assert.match(ruleBody(css, ".shell-row-title strong {"), /overflow-wrap:\s*anywhere;/);
+  assert.match(ruleBody(css, ".shell-row-controls {"), /min-width:\s*0;/);
+  const sub = ruleBody(css, ".shell-row-sub {");
+  assert.match(sub, /min-width:\s*0;/);
+  assert.match(sub, /flex-wrap:\s*wrap;/);
+  const subLine = ruleBody(css, ".shell-row-sub > p {");
+  assert.match(subLine, /min-width:\s*0;/);
+  assert.match(subLine, /overflow:\s*hidden;/);
+  assert.match(subLine, /text-overflow:\s*ellipsis;/);
+  assert.match(subLine, /white-space:\s*nowrap;/);
+  assert.match(ruleBody(css, ".shell-row p {"), /overflow-wrap:\s*anywhere;/);
+  assert.match(ruleBody(css, ".shell-settings {"), /padding:\s*var\(--space-5\);/);
+
+  // Both shell lists (Settings cards and the Setup wizard) use the bounded grid.
+  const settings = await source("ShellSettingsPanel");
+  const setup = await source("ShellSetupWizard");
+  assert.ok(settings.includes('<ul className="shell-list">'));
+  assert.ok(setup.includes('<ul className="shell-list">'));
+  // The full loader path stays reachable via title and Details while the
+  // default row shows a compact home-relative path.
+  assert.ok(settings.includes('title={status.loader_target}'));
+  assert.ok(settings.includes('t("shellSetup.loaderTarget", { path: displayHomePath(status.loader_target) })'));
+  assert.ok(settings.includes('status.loader_target ? ` — ${status.loader_target}` : ""'));
+});
+
+test("Round 4 N-19: narrow tables drop the colgroup so Status/Actions headers cannot overlap", async () => {
+  const css = await styles();
+  const compact = css.slice(css.lastIndexOf("@media (max-width: 900px)"));
+  assert.match(compact, /\.alias-table \{ min-width: 0; table-layout: fixed; \}/);
+  assert.match(compact, /\.alias-table colgroup \{ display: none; \}/,
+    "hidden columns must not keep reserving colgroup widths");
+  assert.match(compact, /\.alias-table thead th:nth-child\(2\), \.alias-table tbody td:nth-child\(2\),\s+\.alias-table thead th:nth-child\(3\), \.alias-table tbody td:nth-child\(3\) \{ display: none; \}/);
+  assert.match(compact, /\.alias-table thead th:nth-child\(4\), \.alias-table tbody td:nth-child\(4\) \{ width: 96px; \}/);
+  assert.match(compact, /\.alias-table thead th:nth-child\(5\), \.alias-table tbody td:nth-child\(5\) \{ width: 88px; \}/);
+  assert.match(compact, /\.alias-table thead th \{ white-space: nowrap; \}/);
+  // The 860x560 acceptance width is inside this breakpoint (min window 860).
+  const table = await source("AliasTable");
+  assert.ok(table.includes('<th scope="col">{t("table.status")}</th>'));
+  assert.ok(table.includes('className="cell-actions-head">{t("table.actions")}</th>'));
+});
+
+test("Round 4 N-03: Sync results collapse the static preview/reload cards into one disclosure", async () => {
+  const generated = await source("GeneratedFilePanel");
+  assert.ok(generated.includes("const hasSyncResults = Boolean(syncRun && syncRun.results.length > 0);"));
+  assert.ok(generated.includes('<details className="sync-more">'));
+  assert.ok(generated.includes('<summary>{t("sync.moreTools")}</summary>'));
+  assert.ok(generated.includes("{hasSyncResults ? ("));
+  assert.ok(generated.includes(") : (\n        syncCards\n      )}"),
+    "empty state keeps the static cards directly visible");
+  // The cards still exist for the empty state, but are not rendered above the
+  // fold alongside the shared reload hint once results arrive.
+  const resultsIndex = generated.indexOf('<div className="sync-results">');
+  const moreIndex = generated.indexOf('<details className="sync-more">', resultsIndex);
+  assert.ok(resultsIndex > 0 && moreIndex > resultsIndex);
+  const css = await styles();
+  assert.match(ruleBody(css, ".sync-more {"), /margin-top:\s*var\(--space-4\);/);
+  assert.match(ruleBody(css, ".sync-more > summary {"), /cursor:\s*pointer;/);
+  assert.notEqual(t("en", "sync.moreTools"), t("zh", "sync.moreTools"));
+  assert.ok(t("en", "sync.moreTools").length > 0);
+});
+
+test("Round 4 R-1/D-13: uninstall impact preview summarizes loaders; raw paths live in Technical details", async () => {
+  const uninstall = await source("UninstallPanel");
+  const impactStart = uninstall.indexOf('data-testid="uninstall-impact"');
+  const technicalStart = uninstall.indexOf('<details className="technical-details">', impactStart);
+  const technicalEnd = uninstall.indexOf("</details>", technicalStart);
+  assert.ok(impactStart > 0 && technicalStart > impactStart && technicalEnd > technicalStart);
+  const summary = uninstall.slice(impactStart, technicalStart);
+  assert.ok(summary.includes('t("uninstall.loader.summary"'),
+    "default loader rows use the user-language summary");
+  assert.equal(summary.includes("loader.target"), false,
+    "default impact preview must not print profile paths");
+  assert.equal(summary.includes("loader.backupDir"), false,
+    "default impact preview must not print backup paths");
+  assert.equal(summary.includes('t("uninstall.loader.line"'), false);
+  assert.equal(summary.includes('t("uninstall.loader.backup"'), false);
+  const technical = uninstall.slice(technicalStart, technicalEnd);
+  assert.ok(technical.includes('t("uninstall.loader.technicalHeading")'));
+  assert.ok(technical.includes('t("uninstall.loader.line"'));
+  assert.ok(technical.includes("loader.target"));
+  assert.ok(technical.includes('t("uninstall.loader.backup"'));
+  assert.ok(technical.includes("loader.backupDir"));
+
+  assert.equal(t("en", "uninstall.loader.summary", { shells: "Bash", state: "x" }), "Bash: x");
+  assert.equal(t("zh", "uninstall.loader.summary", { shells: "Bash", state: "x" }), "Bash：x");
+  assert.equal(t("en", "uninstall.loader.state.missing"), "no Alias Manager block (nothing to remove)");
+  assert.equal(t("zh", "uninstall.loader.state.missing"), "没有 Alias Manager 片段（无需移除）");
+  for (const language of ["en", "zh"] as const) {
+    for (const state of ["missing", "present", "shared", "unsafe", "unreadable"]) {
+      const label = t(language, `uninstall.loader.state.${state}` as never);
+      assert.doesNotMatch(label, /no managed block|没有受管区块|\/tmp|\/home/i, `${language}:${state}`);
+    }
+  }
+});
+
+test("Round 4 R4-01: Import Review says Ready to import; only Done says Imported", async () => {
+  const importer = await source("ImportPanel");
+  assert.ok(importer.includes('status === "imported" && !confirmed ? "import.ready" as const : ROW_STATUS[status].labelKey'));
+  assert.ok(importer.includes('status === "imported" && !confirmed ? "import.readyCount" as const : CHIP_LABEL_KEY[status]'));
+  assert.ok(importer.includes("{t(labelKeyFor(row.status))}"));
+  assert.ok(importer.includes("{t(chipKeyFor(status), { count: countFor(status) })}"));
+  assert.equal(t("en", "import.ready"), "Ready to import");
+  assert.equal(t("zh", "import.ready"), "待导入");
+  assert.equal(t("en", "import.readyCount"), "Ready {count}");
+  assert.equal(t("zh", "import.readyCount"), "待导入 {count}");
+  assert.equal(t("en", "import.imported"), "Imported");
+  assert.equal(t("zh", "import.imported"), "已导入");
+  assert.equal(t("en", "import.imported").includes("Ready"), false);
+  assert.equal(t("zh", "import.ready").includes("已导入"), false);
+});
+
+test("Round 4 R4-03: re-enable setup results show a concise summary, Copy reload and collapsed details", async () => {
+  const banner = await source("ShellStartupBanner");
+  const start = banner.indexOf('data-testid="shell-setup-outcomes"');
+  const end = banner.indexOf("{showInvalid && (", start);
+  assert.ok(start > 0 && end > start);
+  const block = banner.slice(start, end);
+  const details = block.indexOf('<details className="shell-result-details">');
+  assert.ok(details > 0, "raw outcome lines are collapsed");
+  assert.ok(block.indexOf("shellSetupOutcomeLines(outcome, language)") > details);
+  assert.ok(block.indexOf("<pre className=\"code-block\">{outcome.reloadCommand}</pre>") > details);
+  const summary = block.slice(0, details);
+  assert.equal(summary.includes("shellSetupOutcomeLines"), false, "no raw path lines in the default result");
+  assert.ok(summary.includes('t("shellSetup.resultConfigSaved"'));
+  assert.ok(summary.includes('t("shellSetup.resultLoaderInstalledShort")'));
+  assert.ok(summary.includes('t("shellSetup.resultSyncOk"'));
+  assert.ok(summary.includes('t("shellSetup.copyReload")'));
+  assert.ok(summary.includes("copyReload(outcome.reloadCommand as string)"));
+  assert.ok(block.includes('t("shellSetup.detailsToggle")'));
+  assert.equal(summary.includes("</pre>"), false, "the reload command code block stays collapsed");
+  assert.ok(banner.includes('shellSetup.reloadCopied'));
+});
+
+test("Round 4 nits: Reset filters, Setup cards, terminology, Repair copy, banner title and Sync empty state", async () => {
+  const css = await styles();
+  const app = await readNormalized(ui("App.tsx"));
+  const resetRule = ruleBody(css, ".alias-toolbar-filters > .alias-reset-filters {");
+  assert.match(resetRule, /white-space:\s*nowrap;/);
+  assert.match(resetRule, /flex:\s*0 0 auto;/);
+  assert.ok(app.includes('className="btn-ghost btn-sm alias-reset-filters"'));
+  assert.deepEqual(clearAliasFilters(), { query: "", fuzzy: false, tags: [] });
+  assert.ok(app.includes("setFuzzy(cleared.fuzzy);"), "Reset also clears the Fuzzy match modifier");
+
+  // N-21: Not-detected appears once in the Setup card; detected paths show ~/.
+  assert.equal(displayHomePath("/home/alice/.bashrc"), "~/.bashrc");
+  assert.equal(displayHomePath("/Users/alice/.zshrc"), "~/.zshrc");
+  assert.equal(displayHomePath("/home/alice"), "~");
+  assert.equal(displayHomePath("C:\\Users\\Alice\\Documents\\PowerShell\\profile.ps1"), "~\\Documents\\PowerShell\\profile.ps1");
+  assert.equal(displayHomePath("C:/Users/Alice/.bashrc"), "~\\.bashrc");
+  assert.equal(displayHomePath("/opt/custom/profile"), "/opt/custom/profile");
+  assert.equal(displayHomePath(""), "");
+  const wizard = await source("ShellSetupWizard");
+  const chooseStart = wizard.indexOf('step === "choose" && (');
+  const chooseEnd = wizard.indexOf('step === "preview" && (', chooseStart);
+  const choose = wizard.slice(chooseStart, chooseEnd);
+  assert.ok(chooseStart > 0 && chooseEnd > chooseStart);
+  assert.ok(choose.includes("(detected || status.wsl) && ("));
+  assert.ok(choose.includes('displayHomePath(status.loader_target ?? status.executable ?? "—")'));
+  assert.equal(choose.includes(': t("shellSetup.notDetectedBadge")'), false,
+    "the not-detected badge is not repeated as a second line");
+  const preview = wizard.slice(chooseEnd, wizard.indexOf('step === "result" && (', chooseEnd));
+  assert.ok(preview.includes('displayHomePath(plan.previewTarget)'));
+
+  // R-2/D-25: Chinese General terminology is unified between nav and card.
+  assert.equal(t("zh", "settings.navGeneral"), "通用");
+  assert.equal(t("zh", "settings.sectionGeneral"), "通用");
+  assert.equal(t("en", "settings.navGeneral"), "General");
+  assert.equal(t("en", "settings.sectionGeneral"), "General");
+
+  // R4-04: Repair dialog no longer repeats "profile is not rewritten".
+  const backupNoneZh = t("zh", "shellSetup.loaderAction.backupNone");
+  const backupNoneEn = t("en", "shellSetup.loaderAction.backupNone");
+  assert.equal(backupNoneZh.includes("不会重写"), false);
+  assert.equal(/not be rewritten/i.test(backupNoneEn), false);
+  assert.match(t("zh", "shellSetup.loaderAction.change.none"), /不会重写配置文件/);
+  assert.equal(t("zh", "shellSetup.loaderAction.backupNone"), "无需备份配置文件。");
+  assert.equal(t("en", "shellSetup.loaderAction.backupNone"), "No profile backup needed.");
+
+  // R4-07: aggregated banner title and body no longer repeat "needs attention".
+  const manyEn = t("en", "shellSetup.invalidBodyMany", { shells: "Bash, Zsh" });
+  const manyZh = t("zh", "shellSetup.invalidBodyMany", { shells: "Bash、Zsh" });
+  assert.equal(/need attention/i.test(manyEn), false);
+  assert.equal(manyZh.includes("需要处理"), false);
+  assert.equal(manyEn, "Bash, Zsh integration is invalid or missing.");
+  assert.equal(manyZh, "Bash、Zsh 的 Shell 集成无效或缺失。");
+
+  // R-5: Sync empty-state cards no longer repeat their titles on the buttons.
+  const generated = await source("GeneratedFilePanel");
+  assert.notEqual(t("en", "sync.generatedCard").toLowerCase(), t("en", "generated.showFile").toLowerCase());
+  assert.notEqual(t("en", "sync.reloadCard").toLowerCase(), t("en", "generated.showReload").toLowerCase());
+  assert.notEqual(t("zh", "sync.generatedCard"), t("zh", "generated.showFile"));
+  assert.notEqual(t("zh", "sync.reloadCard"), t("zh", "generated.showReload"));
+  assert.ok(t("en", "generated.previewEmpty").length < t("en", "generated.hint").length);
+  assert.ok(generated.includes('description={t("generated.previewEmpty")}'));
+  assert.ok(generated.includes('{t("generated.reloadCardHint")}'));
+  assert.ok(generated.includes('t("generated.showFile")'));
+  assert.ok(generated.includes('t("generated.showReload")'));
+});
+

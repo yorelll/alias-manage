@@ -102,7 +102,7 @@ aliasmgr shell detect
 ### 3.2 GUI 首次引导与后续启动
 
 - 配置根没有 `config.toml` 时，GUI 首次启动以 **onboarding 模态对话框**（“Welcome to Alias Manager / 欢迎使用 Alias Manager”）引导完成 Shell 集成，不再占用业务页面：步骤为 Choose shells（选择 Shell）→ Review & apply（检查并应用）→ Done（完成）。
-- 每个 Shell 一行：图标、名称、Detected / Not detected 徽章与开关；目标文件（如 `~/.bashrc`）作为一行副信息，可执行文件/版本/loader 目标收在可展开的 Details（详情）里；未检测到或需要路径的 Shell 在选择后显示可执行文件与 Profile 路径输入。
+- 每个 Shell 一行：图标、名称、Detected / Not detected 徽章与开关；目标文件（如 `~/.bashrc`，主目录路径缩写为 `~/...`）作为一行副信息，可执行文件/版本/loader 目标收在可展开的 Details（详情）里；未检测到的 Shell 只在徽章显示一次状态（不再重复一行 “Not detected”）；未检测到或需要路径的 Shell 在选择后显示可执行文件与 Profile 路径输入。
 - 默认只勾选已启用或已有有效 loader 的 Shell；确认后才写入 `shells.enabled`。可 Skip for now 跳过，不阻塞进入主界面；后续只显示紧凑的“尚未配置”提示（单行提示 + Set up shells 按钮 + 关闭）。
 - 后续启动只检查已启用 Shell 的 executable/loader；失效时显示一条合并的非阻塞提示（同屏最多一条，列出受影响的 Shell），提供“重新启用”（批量重新启用）/“暂时忽略（仅本次会话）”/关闭 ✕（仅本次会话）。需要持久禁用某个 Shell 时，请到 Settings → Shell integration 关闭对应开关（或到 Doctor 处理）。
 - 新检测到但未启用的 Shell 会提示一次；选择忽略会记住当前 executable（`shells.seen`），同一安装不重复提示，路径变化后才会再次提示。
@@ -369,7 +369,7 @@ TUI 是面向交互式终端的全屏界面（alternate screen、raw mode、键�
 GUI（Tauri 2，预发布）采用现代桌面布局：左侧为 240px 中性浅色导航栏，分组为 **Workspace**（Aliases、Sync、Doctor，Doctor 带问题数量徽章）与 **System**（Settings）；底部为状态按钮（Shells ready 状态点 + 版本号），点击打开状态浮层查看版本、已检测 Shell、配置文件夹，并可 **Copy path / Open folder**。旧的底部状态抽屉已移除。每个页面使用统一的页头（标题 + 一行副标题 + 至多一个主操作按钮）；宽屏下列表内容最大宽度约 1400px；窗口窄于 900px 时侧栏折叠为顶部栏，表格隐藏描述/标签列。页面切换与对话框关闭后焦点回到标题或触发按钮。
 
 - **Aliases（别名页）**：
-  - 工具栏单行排列（Fuzzy 开关与搜索框同行；计数固定在右侧，不随 Reset filters 出现而跳动）：搜索框（放大镜图标、占位符提示可搜索字段、右侧清除按钮）、Fuzzy match 开关（带 ⓘ 提示“忽略大小写和轻微拼写错误”）、**Tags** 弹出层（搜索 + 复选列表 + 计数 + Clear/Done）、**Status** 筛选（全部/已启用/已停用）、仅在筛选激活时出现的 **Reset filters**，右侧显示当前数量；达到 200 条筛选上限时在表格上方提示。
+  - 工具栏单行排列（Fuzzy 开关与搜索框同行；计数固定在右侧，不随 Reset filters 出现而跳动）：搜索框（放大镜图标、占位符提示可搜索字段、右侧清除按钮）、Fuzzy match 开关（带 ⓘ 提示“忽略大小写和轻微拼写错误”）、**Tags** 弹出层（搜索 + 复选列表 + 计数 + Clear/Done）、**Status** 筛选（全部/已启用/已停用）、仅在筛选激活时出现的 **Reset filters**（始终单行不换行；重置会同时关闭 Fuzzy match 并恢复 Status=全部），右侧显示当前数量；达到 200 条筛选上限时在表格上方提示。
   - 表格 5 列：**Name**（名称按钮 + 子行显示目标命令）、**Description**（最多 2 行截断）、**Tags**（最多 2 个标签 + `+N` 徽章，单行不换行，悬停查看全部标签）、**Status**（可访问的 role=switch 开关，直接调用既有 `set_alias_enabled` 启用/停用命令，支持 R2-2 旧版相对工作目录记录）、**Actions**（可见表头 + Edit 图标按钮 + `⋯` 菜单，含 Delete）。表头在页面滚动时吸顶、固定列宽、行高约 48–56px；长名称/目标单行省略并带 tooltip。
   - 点击名称/箭头按钮打开右侧 **Details** 详情 Sheet（默认只读显示描述、目标类型、Shells、是否传递参数、固定参数、工作目录、环境变量（敏感值脱敏为 `***`）与限行；路径模式/来源、修订版本与 ID 收在底部可展开的 Technical details 中；底部提供 Edit alias 主按钮与 Close）。原表格内的 Details 文字按钮已移除，不再遮挡名称。
   - **新建/编辑别名** 使用居中模态 Dialog（最大宽度 720px，最大高度 `calc(100vh - 64px)`，窄屏全宽），带遮罩、Esc/遮罩关闭、焦点陷阱与关闭后焦点返回；未保存更改时先显示内联确认（Keep editing / Discard changes）。内容分組：Basics（Name、Target command、Target type（说明在 ⓘ 中）、Description、Tags）、Behavior（Shells 选择、Accept extra arguments 开关、Working directory、Limit execution folder 开关与限制目录编辑器）、可折叠 **Advanced**（固定参数、环境变量、Command preview/argv）、可折叠 **Preview**（按需 Render preview，敏感值脱敏）。底部固定 Cancel + Save alias / Save changes；保存中禁用并显示 Saving…，失败摘要置顶并聚焦（重名错误同时在 Name 字段显示红色边框与字段级错误；出现未保存确认时隐藏旧错误摘要），成功后关闭并显示 Toast；没有启用任何 Shell 时给出提示与 Shell 集成入口；后端保存失败只在对话框内本地化显示；Working directory 规则与旧版一致（绝对路径或 `~/folder`，保存时修剪空白并展开 `~`；除非设置中启用 Allow relative paths，否则相对路径被拒绝并就地报错），相对限制目录会立即报错。
@@ -377,22 +377,22 @@ GUI（Tauri 2，预发布）采用现代桌面布局：左侧为 240px 中性浅
   - 空态：无别名时为 EmptyState（标题 + 说明 + New alias / Import… 按钮）；筛选无结果为“No aliases match these filters.” + Reset filters；首次加载显示骨架行。数据库无法加载时显示恢复入口（Retry load / Open config folder / Open Doctor），恢复卡为带标题的分组，打开配置目录失败时显示可手动打开的完整路径。
 - **Import（导入对话框）**：可从 Aliases 页头的 **Import…** 或 Settings → Data & backup 打开，三步对话框（Choose file → Review → Done）：
   1. Choose file：带虚线边框与上传图标的拖放区（可拖入或点击 Choose file 选择 `.json`/`.toml`；Tauri 使用系统原生文件选择对话框；取消不会清空已有状态；文件须不超过 16 MiB 且为有效 UTF-8）；错误以 Alert 显示文件名校验原因，原始解析错误收在 Technical detail。
-  2. Review：摘要“N of M ready to import” + 可点击的统计徽章（All / Imported / Skipped / Warnings / Unsupported，点击按状态筛选）；下方为可筛选明细表（Name / Status / Reason，可滚动）；同步警告显示在摘要与明细表之间（位于底部按钮之上，无需滚动即可看到）；冲突默认跳过；Warnings 只列独立警告（敏感变量省略、重命名、跨平台目标），跳过的名称冲突/非法记录/平台原因只进 Skipped，不重复计入警告；0 条可导入时 Import 按钮禁用并说明原因。
+  2. Review：摘要“N of M ready to import” + 可点击的统计徽章（All / Ready N / Skipped / Warnings / Unsupported，点击按状态筛选；确认前行状态与徽章使用将来时“Ready to import / 待导入”，只有 Done 步骤才显示 “Imported / 已导入”）；下方为可筛选明细表（Name / Status / Reason，可滚动）；同步警告显示在摘要与明细表之间（位于底部按钮之上，无需滚动即可看到）；冲突默认跳过；Warnings 只列独立警告（敏感变量省略、重命名、跨平台目标），跳过的名称冲突/非法记录/平台原因只进 Skipped，不重复计入警告；0 条可导入时 Import 按钮禁用并说明原因。
   3. Done：显示“Imported N of M”与同一组统计徽章、自动同步结果（含 reload 命令折叠）；完成后 Done 关闭。
 - **Export（导出对话框）**：Settings → Data & backup 的 **Export…** 打开 Export Dialog，只显示一次“Secrets are not exported.”，并在 ⓘ 中列出被省略的敏感环境变量类别（PASSWORD、TOKEN、SECRET、API_KEY 等）；确认后调用与 CLI `export` 相同的系统保存对话框（JSON/TOML 格式一致），成功后显示 Toast（只显示文件名与数量，不显示绝对路径），取消无副作用。若文件名已带扩展名不会被再次追加。
-- **Sync（同步页）**：页头为 Sync + 一行副标题；“How sync works” ⓘ 折叠同步与重新加载机制。工具栏包含 Shell 选择与唯一主按钮 **Sync now**；同步结果为状态行 + 逐 Shell 卡片（成功/失败徽章、生成路径、失败原因与 Technical detail、reload 命令与 Copy、loader 缺失警告），重新加载说明只在结果区顶部显示一次（不显示 revision）；下方两张卡片：**Generated file**（按需显示脱敏预览并复制脱敏内容，明确标注 `***`）与 **Reload command**（显示并复制对应当前 Shell 的 reload 命令）。Import/Export 不再位于 Sync 页。
+- **Sync（同步页）**：页头为 Sync + 一行副标题；“How sync works” ⓘ 折叠同步与重新加载机制。工具栏包含 Shell 选择与唯一主按钮 **Sync now**；同步结果为状态行 + 逐 Shell 卡片（成功/失败徽章、生成路径、失败原因与 Technical detail、reload 命令与 Copy、loader 缺失警告），重新加载说明只在结果区顶部显示一次（不显示 revision）；空态下方两张卡片：**Generated file**（按钮为 **Preview / 预览**，按需显示脱敏预览并复制脱敏内容，明确标注 `***`；空态说明为一句话）与 **Reload command**（按钮为 **Show command / 显示命令**，显示并复制对应当前 Shell 的 reload 命令）；一旦出现同步结果，这两张静态卡片折叠进 **Generated file preview & reload command / 生成文件预览与重新加载命令** 折叠区，避免重复 reload 说明。Import/Export 不再位于 Sync 页。
 - **Doctor（诊断页）**：页头与其他页面一样位于页面背景上（不在卡片内）；结果优先——健康时显示成功态 EmptyState（Everything looks good）；有发现时顶部为严重度筛选徽章（All / Errors / Warnings / Info 计数），finding 按严重度排序并以图标 + 标题 + 一行说明呈现，动作按钮（Sync now / Install shell integration）直接显示在行内而非折叠中；Details 展开原始 code、建议与 Copy suggestion。只读/CLI 边界与手动说明收进页头 ⓘ（How actions work）；Rescan 完成后显示可见状态并无障碍播报。数据库/文件系统原始错误会本地化为短句（如“别名数据库无法读取，文件可能已损坏”“文件只读，无法保存”），原始错误收在 Technical details；损坏数据库时只显示一份恢复卡片（Doctor 页不再重复顶部横幅）。Overridden definitions 独立卡片默认显示数量徽章，可 Scan overrides 并复制脱敏元数据。当前平台未安装、没有可用 profile 目标的已启用 Shell 使用 `loader_unsupported`，不提供必败的安装按钮。
 - **Settings（设置页）**：采用二级导航（General / Shell integration / Data & backup / Advanced / Danger zone），不再使用吸顶锚点胶囊条：
   - **General**：Language（第一项，标“Applies immediately / 立即生效”，切换后立即更新界面并持久化，不产生 Unsaved changes 保存条；保存失败会回退语言并提示 Toast）；Default shell；Allow relative paths 开关；Auto-sync 开关；Backups to keep / Operation logs to keep 数字输入。
-  - **Shell integration**：Shell 卡片默认只显示图标 + 名称 + 单一状态徽章（加载器已安装/缺失/需修复/未检测到）+ 开关 + `⋯` 菜单（Update setup / Install-Repair loader / Remove loader）+ 一行目标文件；可执行文件路径、来源、版本与加载器状态收在卡片的 Details 展开中；中文界面统一使用“加载器”术语；同时提供 Rescan；路径覆盖编辑器在 Preview/Apply 时就地校验并区分可执行文件不存在、Profile 目录不存在等原因（错误显示在输入框下方并聚焦滚动，两个路径输入通过 `aria-describedby` 关联）；提供“Use default paths / Use default executable / Use default profile”清除覆盖；无 profile 目标的 Shell 禁用 Update setup；长自定义路径可悬停查看完整值。
+  - **Shell integration**：Shell 卡片默认只显示图标 + 名称 + 单一状态徽章（加载器已安装/缺失/需修复/未检测到）+ 开关 + `⋯` 菜单（Update setup / Install-Repair loader / Remove loader）+ 一行目标文件（主目录路径缩写为 `~/...`，完整路径在悬停提示与 Details 中）；可执行文件路径、来源、版本与加载器状态收在卡片的 Details 展开中；卡片与容器使用 `minmax(0, 1fr)` 网格列与可收缩 flex 子项，长路径以省略号截断而不撑出面板；中文界面统一使用“加载器”术语；同时提供 Rescan；路径覆盖编辑器在 Preview/Apply 时就地校验并区分可执行文件不存在、Profile 目录不存在等原因（错误显示在输入框下方并聚焦滚动，两个路径输入通过 `aria-describedby` 关联）；提供“Use default paths / Use default executable / Use default profile”清除覆盖；无 profile 目标的 Shell 禁用 Update setup；长自定义路径可悬停查看完整值。
   - **Data & backup**：Import… 与 Export… 入口（打开对应对话框）；Config folder 只读路径 + Copy path（复制成功后以 Toast 提示）。
   - **Advanced**：Config folder 的环境变量说明与示例命令（`ALIASMGR_CONFIG_DIR`）+ Copy example（复制成功后以 Toast 提示）；配置目录在应用启动时固定，修改后需重启。
   - **Danger zone**：卸载入口（见第 9 节），独立于普通设置。
-  - 未保存更改时，内容列底部出现吸顶保存条：显示 Unsaved changes 与“Other changes apply after saving.”，提供 Cancel / Reload / Save settings；Cancel 或 Reload 前会先确认（Keep editing / Discard changes），Escape 可关闭确认并恢复焦点。保存成功显示 Toast。
+  - 未保存更改时，内容列底部出现吸顶保存条：显示 Unsaved changes 与“Other changes apply after saving.”，提供 Cancel / **Discard changes**（放弃更改，重新读取已保存值）/ Save settings；Cancel 或 Discard changes 前会先确认（Keep editing / Discard changes），Escape 可关闭确认并恢复焦点。保存成功显示 Toast。
 - **全局 Toast**：同一时间只显示一条通知（新通知替换旧通知），成功/信息类自动消失，错误类保留到关闭；消息只显示文件名/短句（不显示临时绝对路径与 revision）。
-- **Shell 启动横幅**：同一时间最多一条横幅；多个 Shell 集成失效时合并为一条“Shell integration needs attention”（列出受影响的 Shell，提供 Re-enable / Ignore / 关闭 ✕）；结果、未配置、新检测到 Shell 的提示也互斥显示。
+- **Shell 启动横幅**：同一时间最多一条横幅；多个 Shell 集成失效时合并为一条“Shell integration needs attention”（标题已说明需要处理，正文只列受影响 Shell 及其集成无效或缺失，不再重复短语；提供 Re-enable / Ignore / 关闭 ✕）；批量重新启用的结果面板只显示简短摘要（已启用 / 加载器状态 / 同步结果）+ **Copy reload command**，完整路径与 reload 命令收在可展开的 Details 中；结果、未配置、新检测到 Shell 的提示也互斥显示。
 - **首次 Setup 与 Repair**：Setup 第 2 步与 Repair 对话框默认只显示将修改的文件摘要，托管加载器代码收在 Show shell code 折叠中；完成页显示简短摘要与 Copy reload command，完整路径与结果行收在 Details 中。
-- **卸载（应用内）**：Danger zone 的单行入口打开 **Uninstall Review Dialog**：选择 Keep my aliases（保留别名）或 Delete everything（删除全部数据），可展开“What exactly changes?”查看用户语言的影响清单（Your aliases / Generated shell files / The Alias Manager block in your shell profiles / Operation history）；点击 **Review uninstall**（Delete everything 模式下为 **Review purge**；中文分别为“查看卸载影响 / 查看清除影响”）后显示影响预览（loader 行、阻塞/警告、保留备份与配置；实现文件名仅在展开的 Technical details 中列出）；Delete everything 必须勾选 “I understand this permanently deletes my aliases.”（中文：“我了解这会永久删除我的别名。”）才能点击确认按钮（**Confirm uninstall** / **Confirm purge**）；完成后对话框内显示结果与 Close。
+- **卸载（应用内）**：Danger zone 的单行入口打开 **Uninstall Review Dialog**：选择 Keep my aliases（保留别名）或 Delete everything（删除全部数据），可展开“What exactly changes?”查看用户语言的影响清单（Your aliases / Generated shell files / The Alias Manager block in your shell profiles / Operation history）；点击 **Review uninstall**（Delete everything 模式下为 **Review purge**；中文分别为“查看卸载影响 / 查看清除影响”）后显示影响预览（loader 行以用户语言摘要如“Bash：将移除 Alias Manager 片段”，默认不显示 profile/备份绝对路径；具体路径、备份目录、保留备份与配置、实现文件名收在展开的 Technical details 中；阻塞/警告仍直接显示）；Delete everything 必须勾选 “I understand this permanently deletes my aliases.”（中文：“我了解这会永久删除我的别名。”）才能点击确认按钮（**Confirm uninstall** / **Confirm purge**）；完成后对话框内显示结果与 Close。
 
 GUI 不支持 `--allow-missing-loader`；目标 Shell 未启用/loader 无效时保存被拦截并保留草稿。真实 GUI 窗口的视觉/交互/可访问性验收为人工项。
 
@@ -455,7 +455,7 @@ JSON/TOML 信封：
 ### 9.1 应用内卸载
 
 - **CLI**：`aliasmgr uninstall [--retain | --purge-aliases] [--yes]`（见 4.8）。
-- **GUI**：Settings → Danger zone → **Uninstall…** 打开 Review Dialog，先选择 Keep my aliases（Retain）或 Delete everything（Purge），再点击 **Review uninstall** / **Review purge** 查看用户语言的影响清单（技术文件名收在 Technical details），Delete everything 需勾选 “I understand this permanently deletes my aliases.” 后执行确认；结果在对话框内显示。
+- **GUI**：Settings → Danger zone → **Uninstall…** 打开 Review Dialog，先选择 Keep my aliases（Retain）或 Delete everything（Purge），再点击 **Review uninstall** / **Review purge** 查看用户语言的影响清单（默认只有摘要，路径/备份/技术文件名收在 Technical details），Delete everything 需勾选 “I understand this permanently deletes my aliases.” 后执行确认；结果在对话框内显示。
 - **TUI**：`U`，Retain 默认，Purge 需第二次显式确认。
 
 语义：
