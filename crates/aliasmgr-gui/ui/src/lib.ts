@@ -146,9 +146,9 @@ export function fileNameFromPath(path: string): string {
  */
 export function displayHomePath(path: string): string {
   if (!path) return path;
-  const unix = path.match(/^\/(?:home|Users)\/[^/]+(?:\/(.*))?$/);
+  const unix = path.match(/^\/(?:home|Users)\/[^/]+(?:\/(.*))?$/i);
   if (unix) return unix[1] ? `~/${unix[1]}` : "~";
-  const windows = path.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?:[\\/](.*))?$/);
+  const windows = path.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?:[\\/](.*))?$/i);
   if (windows) return windows[1] ? `~\\${windows[1].replace(/\//g, "\\")}` : "~";
   return path;
 }

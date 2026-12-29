@@ -252,7 +252,7 @@ export function GeneratedFilePanel() {
               <p className="hint">{reloadCommandExplanation(shell, language)}</p>
             </div>
           ) : (
-            <EmptyState icon="terminal" title={t("generated.reloadTitle")} description={reloadCommandLabel(shell, language)} />
+            <EmptyState icon="terminal" title={t("generated.reloadEmptyTitle")} description={reloadCommandLabel(shell, language)} />
           )}
         </section>
       </div>

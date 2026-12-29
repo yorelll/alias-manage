@@ -4098,7 +4098,21 @@ test("C3: heading hierarchy stays contiguous and first-run/banner containers are
 test("C4: status and alert roles wrap only text, never buttons or nested live regions", async () => {
   const banner = await source("ShellStartupBanner");
   assert.match(banner, /className=\{`shell-banner \$\{outcomeFailed \? "shell-banner-warning" : "shell-banner-info"\}`\}\s+data-testid="shell-setup-outcomes"\s+>/);
-  assert.ok(banner.includes('<div className="shell-banner-body" role={outcomeFailed ? "alert" : "status"}>'));
+  assert.ok(banner.includes('<div className="shell-result-summary" role={outcomeFailed ? "alert" : "status"}>'));
+  const summaryStart = banner.indexOf('<div className="shell-result-summary"');
+  const actionsStart = banner.indexOf('className="shell-result-actions"', summaryStart);
+  assert.ok(summaryStart > 0 && actionsStart > summaryStart,
+    "outcomes keep a text-only live region ahead of the action controls");
+  const liveRegion = banner.slice(summaryStart, actionsStart);
+  assert.equal((liveRegion.match(/role=/g) ?? []).length, 1,
+    "the outcomes live region carries exactly one role and no nested live regions");
+  for (const forbidden of ["<button", "<details", "<summary", "<pre", "role=\"alert\"", "role=\"status\""]) {
+    assert.equal(liveRegion.includes(forbidden), false,
+      `outcomes live region must not contain ${forbidden}`);
+  }
+  assert.ok(banner.includes('<div className="shell-result-actions"'));
+  assert.ok(banner.indexOf("setupOutcomeLoaderErrorText(outcome, language)") > actionsStart,
+    "loader failure reasons render visibly outside the live region");
   assert.equal((banner.match(/className="shell-banner-body" role="status">/g) ?? []).length, 2,
     "not-configured and detected banners place the status role on the text block");
   assert.match(banner, /className="shell-banner shell-banner-warning" data-testid="shell-invalid-banner">\s+<div className="shell-banner-body" role="alert">/);
@@ -4703,8 +4717,11 @@ test("C-01: setup outcome loader errors are localized instead of showing raw 'un
     }
     assert.equal(banner.includes("<p className=\"form-error\">{outcome.loaderError}</p>"), false,
       "the raw loader error is never rendered verbatim");
-    assert.ok(banner.includes("outcome.loaderError && !outcome.loaderErrorCode"),
-      "recognized loader codes rely on the already-localized outcome line");
+    assert.ok(banner.includes("outcome.loaderError && ("), "every loader failure renders a vivid reason block");
+    assert.ok(banner.includes("setupOutcomeLoaderErrorText(outcome, language)"),
+      "every loader failure shows its localized reason in the default result view (coded or legacy)");
+    assert.equal(banner.includes("outcome.loaderError && !outcome.loaderErrorCode"), false,
+      "coded loader failures must not hide their reason behind Details");
   });
 });
 

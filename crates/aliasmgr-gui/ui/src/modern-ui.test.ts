@@ -1228,6 +1228,19 @@ test("Round 4 R4-03: re-enable setup results show a concise summary, Copy reload
   assert.ok(block.includes('t("shellSetup.detailsToggle")'));
   assert.equal(summary.includes("</pre>"), false, "the reload command code block stays collapsed");
   assert.ok(banner.includes('shellSetup.reloadCopied'));
+
+  // Agent B follow-up: loader failures keep their localized reason visible
+  // outside the text-only live region, matching the Setup wizard result.
+  assert.ok(banner.includes("outcome.loaderError && ("));
+  assert.ok(banner.includes('<p className="form-error" role="alert">{setupOutcomeLoaderErrorText(outcome, language)}</p>'));
+  const liveStart = banner.indexOf('<div className="shell-result-summary"');
+  const liveEnd = banner.indexOf('className="shell-result-actions"', liveStart);
+  assert.ok(liveStart > 0 && liveEnd > liveStart);
+  const liveRegion = banner.slice(liveStart, liveEnd);
+  assert.equal((liveRegion.match(/role=/g) ?? []).length, 1);
+  for (const forbidden of ["<button", "<details", "<summary", "<pre", 'role="alert"']) {
+    assert.equal(liveRegion.includes(forbidden), false, `live region must not contain ${forbidden}`);
+  }
 });
 
 test("Round 4 nits: Reset filters, Setup cards, terminology, Repair copy, banner title and Sync empty state", async () => {
@@ -1245,7 +1258,11 @@ test("Round 4 nits: Reset filters, Setup cards, terminology, Repair copy, banner
   assert.equal(displayHomePath("/Users/alice/.zshrc"), "~/.zshrc");
   assert.equal(displayHomePath("/home/alice"), "~");
   assert.equal(displayHomePath("C:\\Users\\Alice\\Documents\\PowerShell\\profile.ps1"), "~\\Documents\\PowerShell\\profile.ps1");
+  assert.equal(displayHomePath("c:\\users\\alice\\.bashrc"), "~\\.bashrc");
+  assert.equal(displayHomePath("c:/users/Alice/.zshrc"), "~\\.zshrc");
   assert.equal(displayHomePath("C:/Users/Alice/.bashrc"), "~\\.bashrc");
+  assert.equal(displayHomePath("/HOME/Alice/.bashrc"), "~/.bashrc");
+  assert.equal(displayHomePath("/USERS/alice/.zshrc"), "~/.zshrc");
   assert.equal(displayHomePath("/opt/custom/profile"), "/opt/custom/profile");
   assert.equal(displayHomePath(""), "");
   const wizard = await source("ShellSetupWizard");
@@ -1289,8 +1306,13 @@ test("Round 4 nits: Reset filters, Setup cards, terminology, Repair copy, banner
   assert.notEqual(t("en", "sync.reloadCard").toLowerCase(), t("en", "generated.showReload").toLowerCase());
   assert.notEqual(t("zh", "sync.generatedCard"), t("zh", "generated.showFile"));
   assert.notEqual(t("zh", "sync.reloadCard"), t("zh", "generated.showReload"));
-  assert.ok(t("en", "generated.previewEmpty").length < t("en", "generated.hint").length);
+  assert.notEqual(t("en", "sync.reloadCard").toLowerCase(), t("en", "generated.reloadEmptyTitle").toLowerCase());
+  assert.notEqual(t("zh", "sync.reloadCard"), t("zh", "generated.reloadEmptyTitle"));
+  assert.ok(t("en", "generated.previewEmpty").length > 0 && t("en", "generated.previewEmpty").length < 80);
+  assert.equal(translationKeys().includes("generated.hint" as never), false,
+    "the long unused generated.hint paragraph is removed");
   assert.ok(generated.includes('description={t("generated.previewEmpty")}'));
+  assert.ok(generated.includes('title={t("generated.reloadEmptyTitle")}'));
   assert.ok(generated.includes('{t("generated.reloadCardHint")}'));
   assert.ok(generated.includes('t("generated.showFile")'));
   assert.ok(generated.includes('t("generated.showReload")'));

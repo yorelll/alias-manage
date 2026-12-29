@@ -200,48 +200,67 @@ export function ShellStartupBanner({
           className={`shell-banner ${outcomeFailed ? "shell-banner-warning" : "shell-banner-info"}`}
           data-testid="shell-setup-outcomes"
         >
-          <div className="shell-banner-body" role={outcomeFailed ? "alert" : "status"}>
-            <strong className="shell-banner-title">
-              <Icon name={outcomeFailed ? "alert-triangle" : "circle-check"} size={16} />
-              <span>{t("shellSetup.resultTitle")}</span>
-            </strong>
+          <div className="shell-banner-body">
+            {/* The live role wraps text only: reload buttons, collapsed details
+                and nested alerts stay outside this region (C4 contract). */}
+            <div className="shell-result-summary" role={outcomeFailed ? "alert" : "status"}>
+              <strong className="shell-banner-title">
+                <Icon name={outcomeFailed ? "alert-triangle" : "circle-check"} size={16} />
+                <span>{t("shellSetup.resultTitle")}</span>
+              </strong>
+              {outcomes.map((outcome) => {
+                const shellText = shellLabel(outcome.shell, language);
+                const syncFailures = outcome.sync
+                  ? outcome.sync.results.filter((result) => result.status === "failed")
+                  : [];
+                return (
+                  <div className="shell-result-item" key={outcome.shell}>
+                    <p className="shell-result-shell">{shellText}</p>
+                    <p className="hint">{t("shellSetup.resultConfigSaved", { shell: shellText })}</p>
+                    <p className="hint">
+                      {outcome.loaderError
+                        ? t("shellSetup.resultLoaderNotInstalled")
+                        : outcome.loaderChanged
+                          ? t("shellSetup.resultLoaderInstalledShort")
+                          : t("shellSetup.resultLoaderUnchangedShort")}
+                    </p>
+                    {outcome.sync && (
+                      <p className="hint">
+                        {syncFailures.length > 0
+                          ? t("shellSetup.resultSyncFailed", { error: syncFailures.map((result) => syncFailureMessage(result.error_code, language)).join("; ") })
+                          : t("shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
             {outcomes.map((outcome) => {
               const shellText = shellLabel(outcome.shell, language);
               const failed = setupOutcomeFailed(outcome);
-              const syncFailures = outcome.sync
-                ? outcome.sync.results.filter((result) => result.status === "failed")
-                : [];
               return (
-                <div className="shell-result-item" key={outcome.shell}>
+                <div className="shell-result-actions" key={outcome.shell}>
                   <p className="shell-result-shell">{shellText}</p>
-                  <p className="hint">{t("shellSetup.resultConfigSaved", { shell: shellText })}</p>
-                  <p className="hint">
-                    {outcome.loaderError
-                      ? t("shellSetup.resultLoaderNotInstalled")
-                      : outcome.loaderChanged
-                        ? t("shellSetup.resultLoaderInstalledShort")
-                        : t("shellSetup.resultLoaderUnchangedShort")}
-                  </p>
-                  {outcome.sync && (
-                    <p className="hint">
-                      {syncFailures.length > 0
-                        ? t("shellSetup.resultSyncFailed", { error: syncFailures.map((result) => syncFailureMessage(result.error_code, language)).join("; ") })
-                        : t("shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })}
-                    </p>
+                  {/* Loader failures keep their localized reason visible in
+                      the default view, matching the Setup wizard result. */}
+                  {outcome.loaderError && (
+                    <p className="form-error" role="alert">{setupOutcomeLoaderErrorText(outcome, language)}</p>
                   )}
-                  {outcome.syncError && <p className="form-error" role="alert">{t("shellSetup.resultSyncError", { error: outcome.syncError })}</p>}
+                  {outcome.syncError && (
+                    <p className="form-error" role="alert">{t("shellSetup.resultSyncError", { error: outcome.syncError })}</p>
+                  )}
                   {outcome.reloadCommand && !failed && (
                     <div className="shell-result-reload">
-                      <button type="button" className="btn-secondary btn-sm" onClick={() => void copyReload(outcome.reloadCommand as string)}>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        onClick={() => void copyReload(outcome.reloadCommand as string)}
+                        aria-label={t("generated.copyReloadAria", { shell: shellText })}
+                      >
                         <Icon name="copy" size={14} />
                         <span>{t("shellSetup.copyReload")}</span>
                       </button>
                     </div>
-                  )}
-                  {/* Known loader error codes are already localized in the summary
-                      above; only legacy payloads without a code need a readable fallback. */}
-                  {outcome.loaderError && !outcome.loaderErrorCode && (
-                    <p className="form-error">{setupOutcomeLoaderErrorText(outcome, language)}</p>
                   )}
                   <details className="shell-result-details">
                     <summary>{t("shellSetup.detailsToggle")}</summary>

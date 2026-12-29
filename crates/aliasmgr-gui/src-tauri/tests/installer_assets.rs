@@ -251,6 +251,15 @@ fn tauri_config_uses_the_app_icon_for_the_nsis_installer() {
     assert_eq!(u16_le(2), 1, "ICONDIR type must be 1 (icon)");
     let count = u16_le(4) as usize;
     assert_eq!(count, 4, "expected 16/32/48/256 ICO entries");
+    fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
+        assert!(bytes.len() >= 24, "PNG header is truncated");
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "invalid PNG signature");
+        assert_eq!(&bytes[12..16], b"IHDR", "first PNG chunk must be IHDR");
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        assert!(width > 0 && height > 0, "PNG dimensions must be non-zero");
+        (width, height)
+    }
     let mut sizes = Vec::new();
     for index in 0..count {
         let entry = 6 + index * 16;
@@ -275,12 +284,23 @@ fn tauri_config_uses_the_app_icon_for_the_nsis_installer() {
         let data = &ico[offset..offset + bytes_in_res];
         if width == 256 {
             assert_eq!(&data[..4], b"\x89PNG", "256px entry should be PNG-in-ICO");
+            assert_eq!(png_dimensions(data), (256, 256), "256px ICO PNG dimensions");
         } else {
             assert_eq!(
                 u32::from_le_bytes([data[0], data[1], data[2], data[3]]),
                 40,
                 "small ICO entries use a BITMAPINFOHEADER"
             );
+            let bi_width = i32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+            let bi_height = i32::from_le_bytes([data[8], data[9], data[10], data[11]]);
+            let bit_count = u16::from_le_bytes([data[14], data[15]]);
+            assert_eq!(bi_width, i32::from(width), "DIB biWidth for {width}px");
+            assert_eq!(
+                bi_height,
+                i32::from(height) * 2,
+                "DIB biHeight includes the AND mask for {width}px"
+            );
+            assert_eq!(bit_count, 32, "DIB entries are 32bpp for {width}px");
             let mask_row = ((width as usize + 31) / 32) * 4;
             assert_eq!(
                 data.len(),
@@ -291,6 +311,27 @@ fn tauri_config_uses_the_app_icon_for_the_nsis_installer() {
     }
     sizes.sort_unstable();
     assert_eq!(sizes, vec![16, 32, 48, 256]);
+
+    // Bundle PNGs carry the expected pixel dimensions and real content.
+    for (relative, expected) in [
+        ("icons/32x32.png", 32u32),
+        ("icons/128x128.png", 128),
+        ("icons/128x128@2x.png", 256),
+        ("icons/icon.png", 512),
+    ] {
+        let bytes = fs::read(crate_dir().join(relative))
+            .unwrap_or_else(|e| panic!("missing PNG {relative}: {e}"));
+        assert_eq!(
+            png_dimensions(&bytes),
+            (expected, expected),
+            "{relative} dimensions"
+        );
+        assert!(
+            bytes.len() > 1024,
+            "{relative} looks blank or truncated ({} bytes)",
+            bytes.len()
+        );
+    }
 }
 
 #[test]
