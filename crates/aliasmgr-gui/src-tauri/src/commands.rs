@@ -3952,7 +3952,7 @@ mod tests {
         let _guard = ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let config = TempConfig::new("config-patch-external");
+        let _config = TempConfig::new("config-patch-external");
         // Initial persisted values from this window.
         config_save(SettingsPatchDto {
             default_shell: Some("bash".into()),

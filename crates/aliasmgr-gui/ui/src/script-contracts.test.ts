@@ -1959,28 +1959,31 @@ test("prerelease.yml: Linux GUI apt-get update failure marks environment-blocked
 });
 
 
-test("M-09: deb postrm is hint-only and injected into packaged .deb files", async () => {
+test("M-09: deb postrm is hint-only and packaged natively via postRemoveScript", async () => {
   const postrm = await readFile(resolve(SCRIPTS_DIR, "../packaging/deb/postrm"), "utf8");
   assert.match(postrm, /^#!\/bin\/sh/);
   assert.match(postrm, /case "\$1" in/);
   assert.match(postrm, /remove\|purge\)/);
-  assert.match(postrm, /aliasmgr uninstall/);
   assert.match(postrm, /NOT deleted/);
+  // The .deb ships only aliasmgr-gui: the hint must not pretend the CLI is on
+  // PATH after apt remove; it names the standalone CLI release asset and data dir.
+  assert.match(postrm, /standalone 'aliasmgr' CLI from the same/);
+  assert.match(postrm, /aliasmgr uninstall/);
+  assert.match(postrm, /~\/\.config\/alias-manager/);
   // Hint-only: it must never delete profiles, config or aliases itself.
   assert.equal(/^\s*(rm|mv|cp|sed|perl|python)\b/m.test(postrm), false,
     "postrm must only print a hint, never modify files");
 
-  const injector = await readScript("add-deb-postrm.sh");
-  assert.match(injector, /dpkg-deb -R/);
-  assert.match(injector, /DEBIAN\/postrm/);
-  assert.match(injector, /dpkg-deb --build/);
-  assert.match(injector, /set -euo pipefail/);
-  assert.match(injector, /trap 'rm -rf "\$WORK"' EXIT/);
-
+  // Packaged natively by Tauri (`bundle.linux.deb.postRemoveScript`), which
+  // writes DEBIAN/postrm mode 0755 with uid/gid 0. No manual dpkg-deb repack
+  // (which would record the runner's uid/gid for every file) may remain.
+  const configPath = resolve(SCRIPTS_DIR, "../crates/aliasmgr-gui/src-tauri/tauri.conf.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  assert.equal(config.bundle.linux.deb.postRemoveScript, "../../../packaging/deb/postrm");
+  const resolvedScript = resolve(dirname(configPath), config.bundle.linux.deb.postRemoveScript);
+  assert.equal(await readFile(resolvedScript, "utf8"), postrm);
   const workflow = await readWorkflow("prerelease.yml");
-  assert.match(workflow, /scripts\/add-deb-postrm\.sh/);
-  const injectAt = workflow.indexOf("add-deb-postrm.sh");
-  const tail = workflow.slice(injectAt, injectAt + 600);
-  assert.match(tail, /sha256sum "\$DEST" >> dist-gui-linux\/SHA256SUMS-gui/,
-    "the postrm must be injected before the final deb checksum is recorded");
+  assert.equal(workflow.includes("add-deb-postrm"), false,
+    "the workflow must not repack the deb after Tauri builds it");
+  await assert.rejects(readFile(resolve(SCRIPTS_DIR, "add-deb-postrm.sh"), "utf8"));
 });

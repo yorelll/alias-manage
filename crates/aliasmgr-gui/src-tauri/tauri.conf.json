@@ -52,6 +52,11 @@
           "AliasMgrUninstallActions"
         ]
       }
+    },
+    "linux": {
+      "deb": {
+        "postRemoveScript": "../../../packaging/deb/postrm"
+      }
     }
   }
 }

@@ -13,7 +13,7 @@ LangString failedToKillApp ${LANG_SIMPCHINESE} "无法终止 {{product_name}}。
 LangString installingWebview2 ${LANG_SIMPCHINESE} "正在安装 WebView2..."
 LangString newerVersionInstalled ${LANG_SIMPCHINESE} "有一个更新版本的 ${PRODUCTNAME} 已经安装了！不推荐你安装旧的版本。如果你真的想要安装这个旧的版本，推荐先卸载当前版本。选择你想要执行的操作后点击下一步以继续。"
 LangString older ${LANG_SIMPCHINESE} "旧的"
-LangString olderOrUnknownVersionInstalled ${LANG_SIMPCHINESE} "系统中已存在版本为 $ExistingVersionKind 的 ${PRODUCTNAME}。推荐先卸载当前版本后再进行安装。选择你想要执行的操作后点击下一步以继续。$\r$\n$\r$\n“添加/重新安装”会保留别名数据、设置、备份和现有 Shell 加载器，且不会运行旧版本的清理；如需移除 Shell 集成，请先选择“卸载 ${PRODUCTNAME}”。"
+LangString olderOrUnknownVersionInstalled ${LANG_SIMPCHINESE} "系统中已存在版本为 $ExistingVersionKind 的 ${PRODUCTNAME}。请选择操作后点击下一步继续。$\r$\n$\r$\n“安装前卸载”会先运行旧版本的卸载程序（按其提示决定加载器标记与别名数据的保留/清除），再安装新版本。$\r$\n“请勿卸载”会保留别名、设置、备份和现有 Shell 加载器，不运行旧版本的清理程序，直接替换程序文件。"
 LangString silentDowngrades ${LANG_SIMPCHINESE} "降级操作在此安装程序上已禁用，无法进行安静安装，请使用图形操作界面。$\n"
 LangString unableToUninstall ${LANG_SIMPCHINESE} "无法卸载！"
 LangString uninstallApp ${LANG_SIMPCHINESE} "卸载 ${PRODUCTNAME}"

@@ -6,6 +6,7 @@
 //! contract. Runtime VM acceptance is tracked separately in docs/user-guide.md.
 
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -66,32 +67,109 @@ fn nsis_config_declares_simplified_chinese_and_custom_language_files() {
     let custom = nsis["customLanguageFiles"]
         .as_object()
         .expect("customLanguageFiles must be an object");
-    for language in ["English", "SimpChinese"] {
+    let expected: BTreeSet<String> = [
+        "addOrReinstall",
+        "alreadyInstalled",
+        "alreadyInstalledLong",
+        "appRunning",
+        "noPermissionToCloseApp",
+        "appRunningOkKill",
+        "chooseMaintenanceOption",
+        "chooseHowToInstall",
+        "createDesktop",
+        "dontUninstall",
+        "dontUninstallDowngrade",
+        "failedToKillApp",
+        "installingWebview2",
+        "newerVersionInstalled",
+        "older",
+        "olderOrUnknownVersionInstalled",
+        "silentDowngrades",
+        "unableToUninstall",
+        "uninstallApp",
+        "uninstallBeforeInstalling",
+        "unknown",
+        "webview2AbortError",
+        "webview2DownloadError",
+        "webview2DownloadSuccess",
+        "webview2Downloading",
+        "webview2InstallError",
+        "webview2InstallSuccess",
+        "deleteAppData",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    for (language, language_id) in [
+        ("English", "${LANG_ENGLISH}"),
+        ("SimpChinese", "${LANG_SIMPCHINESE}"),
+    ] {
         let relative = custom[language]
             .as_str()
             .unwrap_or_else(|| panic!("missing custom language file for {language}"));
         let path = crate_dir().join(relative);
         let content = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("cannot read {relative}: {error}"));
-        assert!(
-            content.contains("LangString"),
-            "{relative} must define LangStrings"
-        );
-        for required in [
-            "addOrReinstall",
-            "alreadyInstalled",
-            "alreadyInstalledLong",
-            "chooseMaintenanceOption",
-            "olderOrUnknownVersionInstalled",
-            "uninstallApp",
-            "deleteAppData",
-        ] {
+        let mut declared = BTreeSet::new();
+        for line in content
+            .lines()
+            .filter(|line| line.starts_with("LangString "))
+        {
+            let mut parts = line.split_whitespace();
+            let name = parts
+                .nth(1)
+                .unwrap_or_else(|| panic!("{relative}: malformed {line}"))
+                .to_string();
+            assert_eq!(
+                parts.next(),
+                Some(language_id),
+                "{relative}: every LangString must use {language_id}: {line}"
+            );
             assert!(
-                content.contains(&format!("LangString {required} ")),
-                "{relative} must define LangString {required}"
+                declared.insert(name),
+                "{relative}: duplicate LangString in {line}"
             );
         }
+        assert_eq!(
+            declared, expected,
+            "{relative} must define the complete Tauri LangString set"
+        );
+        assert_eq!(
+            content.matches("${LANG_").count(),
+            expected.len(),
+            "{relative}: no other language id may appear"
+        );
     }
+}
+
+#[test]
+fn deb_postrm_is_configured_via_native_tauri_setting() {
+    let raw = read("tauri.conf.json");
+    let config: Value = serde_json::from_str(&raw).expect("tauri.conf.json must be valid JSON");
+    let script = config["bundle"]["linux"]["deb"]["postRemoveScript"]
+        .as_str()
+        .expect("bundle.linux.deb.postRemoveScript must be configured");
+    assert_eq!(script, "../../../packaging/deb/postrm");
+    // Path is relative to `src-tauri/`, matching the crate directory Tauri
+    // pushes as the bundle cwd.
+    let source = crate_dir().join(script);
+    let content = fs::read_to_string(&source)
+        .unwrap_or_else(|error| panic!("cannot read postrm {}: {error}", source.display()));
+    assert!(content.starts_with("#!/bin/sh"));
+    assert!(content.contains("NOT deleted"));
+    assert!(content.contains("standalone 'aliasmgr' CLI"));
+    // No manual dpkg-deb repack workaround remains (it would strip root
+    // ownership from every packaged file).
+    assert!(!crate_dir()
+        .join("../../../scripts/add-deb-postrm.sh")
+        .exists());
+    let workflow =
+        fs::read_to_string(crate_dir().join("../../../.github/workflows/prerelease.yml"))
+            .expect("prerelease workflow must be readable");
+    assert!(
+        !workflow.contains("add-deb-postrm"),
+        "the workflow must not repack the deb; postRemoveScript handles it natively"
+    );
 }
 
 #[test]
@@ -109,11 +187,24 @@ fn nsis_template_skips_welcome_and_directory_when_already_installed() {
         3
     );
     assert!(template.contains("!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive"));
-    assert!(template.contains("Call FindWixInstall"));
+    assert!(
+        template.contains("tauri-bundler 2.11.1"),
+        "template header must record the upstream fork version"
+    );
+    // Header comments also mention the call; the real call is the last one.
+    let detect_call = template
+        .rfind("Call DetectAliasMgrExistingInstall")
+        .expect("detection call");
+    let multiuser_init = template
+        .find("!insertmacro MULTIUSER_INIT")
+        .expect("MULTIUSER_INIT");
+    assert!(
+        multiuser_init < detect_call,
+        "existing-install detection must run after MULTIUSER_INIT so SHCTX is correct"
+    );
     // Uninstall hooks and the upgrade/update semantics survive the template fork.
     assert!(template.contains("!ifmacrodef NSIS_HOOK_PREUNINSTALL"));
     assert!(template.contains("!insertmacro NSIS_HOOK_PREUNINSTALL"));
-    assert!(template.contains("Call FindWixInstall"));
 }
 
 #[test]
@@ -128,7 +219,50 @@ fn nsis_language_files_localize_maintenance_copy_and_delete_data_checkbox() {
     assert!(en.contains("does NOT run the previous version"));
     assert!(zh.contains("“添加/重新安装组件”会保留别名数据、设置、备份和现有 Shell 加载器"));
     assert!(zh.contains("不会运行旧版本的卸载清理"));
-    assert!(zh.contains("不会运行旧版本的清理"));
+    assert!(zh.contains("不运行旧版本的清理程序"));
+    // Upgrade/downgrade page radios are Uninstall before installing / Do not
+    // uninstall; the copy must name those options and not mention Add/Reinstall.
+    let en_upgrade = en
+        .lines()
+        .find(|line| line.starts_with("LangString olderOrUnknownVersionInstalled "))
+        .expect("English upgrade copy");
+    assert!(
+        en_upgrade
+            .contains("Uninstall before installing runs the previous version's uninstaller first"),
+        "{en_upgrade}"
+    );
+    assert!(
+        en_upgrade.contains("its prompts decide what happens to loader blocks and alias data"),
+        "{en_upgrade}"
+    );
+    assert!(
+        en_upgrade.contains(
+            "Do not uninstall keeps aliases, settings, backups and existing shell loader blocks"
+        ),
+        "{en_upgrade}"
+    );
+    assert!(
+        en_upgrade.contains("previous cleanup helper is not run"),
+        "{en_upgrade}"
+    );
+    assert!(!en_upgrade.contains("Add/Reinstall"), "{en_upgrade}");
+    let zh_upgrade = zh
+        .lines()
+        .find(|line| line.starts_with("LangString olderOrUnknownVersionInstalled "))
+        .expect("Chinese upgrade copy");
+    assert!(
+        zh_upgrade.contains("“安装前卸载”会先运行旧版本的卸载程序"),
+        "{zh_upgrade}"
+    );
+    assert!(
+        zh_upgrade.contains("“请勿卸载”会保留别名、设置、备份和现有 Shell 加载器"),
+        "{zh_upgrade}"
+    );
+    assert!(
+        zh_upgrade.contains("不运行旧版本的清理程序"),
+        "{zh_upgrade}"
+    );
+    assert!(!zh_upgrade.contains("添加/重新安装"), "{zh_upgrade}");
     // C-W01: the default Tauri checkbox only deletes `com.aliasmanager.app`
     // runtime folders, so its label no longer claims to delete alias data.
     assert!(en.contains("Delete WebView2 runtime cache (aliases, settings and backups are kept)"));
@@ -148,20 +282,42 @@ fn nsis_hook_prompts_are_bilingual_for_simplified_chinese() {
     assert!(hook.contains("删除别名数据（清除）"));
     assert!(hook.contains("Alias Manager 清理无法运行"));
     assert!(hook.contains("Alias Manager 清理未完成"));
-    let chinese_prompt = hook
-        .split("\n")
-        .find(|line| line.contains("MessageBox MB_YESNO") && line.contains("选择如何处理"))
-        .expect("Chinese purge prompt line");
-    assert!(chinese_prompt.contains("MB_DEFBUTTON1"));
-    assert!(chinese_prompt.contains("IDNO aliasmgr_purge_data"));
-    assert!(chinese_prompt.contains("IDCANCEL aliasmgr_keep_data"));
-    // The English prompt stays available for non-zh-CN Windows.
+    for (label, prompt) in [
+        (
+            "Chinese",
+            hook.split("\n")
+                .find(|line| line.contains("MessageBox MB_YESNO") && line.contains("选择如何处理"))
+                .expect("Chinese purge prompt line"),
+        ),
+        (
+            "English",
+            hook.split("\n")
+                .find(|line| {
+                    line.contains("MessageBox MB_YESNO") && line.contains("Choose how to handle")
+                })
+                .expect("English purge prompt line"),
+        ),
+    ] {
+        assert!(prompt.contains("MB_DEFBUTTON1"), "{label}: {prompt}");
+        assert!(
+            prompt.contains("IDNO aliasmgr_purge_data"),
+            "{label}: {prompt}"
+        );
+        assert!(
+            prompt.contains("IDCANCEL aliasmgr_keep_data"),
+            "{label}: {prompt}"
+        );
+        assert!(
+            !prompt.contains("IDYES"),
+            "{label}: Yes must fall through to retain: {prompt}"
+        );
+    }
     let english_prompt = hook
         .split("\n")
         .find(|line| line.contains("MessageBox MB_YESNO") && line.contains("Choose how to handle"))
         .expect("English purge prompt line");
     assert!(english_prompt.contains("Keep data (recommended, default)"));
-    assert!(english_prompt.contains("IDNO aliasmgr_purge_data"));
+    assert!(english_prompt.contains("Delete alias data (purge)"));
 }
 
 #[test]
@@ -177,9 +333,12 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     let default_retain = hook
         .find("StrCpy $AliasMgrCleanupMode \"retain\"")
         .expect("hook must initialize retain mode");
-    let prompt = hook
-        .find("MessageBox MB_YESNO")
-        .expect("missing choice dialog");
+    let english_prompt_start = hook
+        .find("Choose how to handle your Alias Manager data")
+        .expect("missing English choice dialog text");
+    let prompt = hook[..english_prompt_start]
+        .rfind("MessageBox MB_YESNO")
+        .expect("missing English choice dialog");
     let prompt_line_end = hook[prompt..]
         .find('\n')
         .map(|offset| prompt + offset)

@@ -31,7 +31,7 @@
 
 > **卸载与数据保留（Windows MSI / NSIS）**：卸载默认 **Retain**——只移除 Shell 配置中的 Alias Manager 标记块，保留 `aliases.db`、生成文件、设置与备份。NSIS `setup.exe` 交互卸载会询问 Keep data（默认）/ Delete alias data；**MSI 卸载不弹选择框**（系统默认 Retain）。要彻底删除别名数据，请运行 `msiexec /x <msi> ALIASMGR_PURGE=1`，或卸载后在 GUI（Settings → Danger zone → Delete everything）/ TUI（`U` 后选 Purge）/ CLI 执行 `aliasmgr uninstall --purge-aliases --yes`。详见用户指南第 9 节。
 >
-> NSIS 安装/卸载界面支持简体中文与英文；Linux `.deb` 的 `postrm` 仅打印提示，不会自动修改 Shell 配置，卸载后请运行 `aliasmgr uninstall` 清理 Shell 集成。
+> NSIS 安装/卸载界面支持简体中文与英文；Linux `.deb` 的 `postrm` 仅打印提示，不会自动修改 Shell 配置；`.deb` 只包含 `aliasmgr-gui`，卸载后需从同一发布获取独立的 `aliasmgr` CLI 并运行 `aliasmgr uninstall`（或手动移除 Shell 配置中的 Alias Manager 标记块）来清理 Shell 集成。别名数据默认位于 `~/.config/alias-manager`。
 
 ## 快速开始
 

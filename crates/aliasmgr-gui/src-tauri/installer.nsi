@@ -1,3 +1,8 @@
+; Alias Manager fork of tauri-bundler 2.11.1 installer.nsi (tauri-cli 2.13.1 pins =2.11.1).
+; Intended deltas from upstream (refresh this fork when tauri-bundler is updated):
+;   1. Var AliasMgrExistingInstall + DetectAliasMgrExistingInstall (after MULTIUSER_INIT)
+;   2. SkipWelcomeIfPassiveOrInstalled used by Welcome/License/Directory pages
+;   3. Call DetectAliasMgrExistingInstall from .onInit
 Target {{installer_target}}
 Unicode {{unicode}}
 ManifestDPIAware true
@@ -365,7 +370,6 @@ Function .onInit
   !endif
 
   !insertmacro SetContext
-  Call DetectAliasMgrExistingInstall
 
   ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
     ; Remember the install dir passed with `/D=`,
@@ -396,6 +400,10 @@ Function .onInit
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
   !endif
+
+  ; Detect an existing install after MULTIUSER_INIT so SHCTX reflects the
+  ; selected install mode (HKCU vs HKLM) instead of always reading HKCU.
+  Call DetectAliasMgrExistingInstall
 
   ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
   ; silent, passive and update
