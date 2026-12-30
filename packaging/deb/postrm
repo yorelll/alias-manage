@@ -1,0 +1,16 @@
+#!/bin/sh
+# Alias Manager .deb postrm: hint only.
+#
+# `apt remove`/`apt purge` deletes the packaged binary; it never edits user
+# shell profiles or deletes alias data. Print a reminder so users know how to
+# clean up shell integration themselves (mirrors the Windows installer hints).
+set -e
+case "$1" in
+  remove|purge)
+    echo "Alias Manager was removed from the system, but shell integration blocks, aliases.db," >&2
+    echo "config.toml and backups were NOT deleted." >&2
+    echo "Run 'aliasmgr uninstall' (Retain by default) to remove Alias Manager blocks from your shell profiles," >&2
+    echo "or 'aliasmgr uninstall --purge-aliases --yes' to also delete the alias database and generated files." >&2
+    ;;
+esac
+exit 0

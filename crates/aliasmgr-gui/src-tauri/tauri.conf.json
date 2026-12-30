@@ -33,11 +33,24 @@
     "windows": {
       "nsis": {
         "installerHooks": "installer-hooks.nsh",
-        "installerIcon": "icons/icon.ico"
+        "installerIcon": "icons/icon.ico",
+        "template": "installer.nsi",
+        "languages": [
+          "English",
+          "SimpChinese"
+        ],
+        "customLanguageFiles": {
+          "English": "nsis-languages/English.nsh",
+          "SimpChinese": "nsis-languages/SimpChinese.nsh"
+        }
       },
       "wix": {
-        "fragmentPaths": ["uninstall.wxs"],
-        "componentGroupRefs": ["AliasMgrUninstallActions"]
+        "fragmentPaths": [
+          "uninstall.wxs"
+        ],
+        "componentGroupRefs": [
+          "AliasMgrUninstallActions"
+        ]
       }
     }
   }

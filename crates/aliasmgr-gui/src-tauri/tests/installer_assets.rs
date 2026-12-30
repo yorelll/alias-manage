@@ -39,8 +39,129 @@ fn tauri_config_wires_nsis_hook_and_wix_fragment() {
     // the headless helper itself.
     assert!(config["bundle"]["externalBin"].is_null());
     assert!(config["bundle"]["windows"]["nsis"]["installMode"].is_null());
-    assert!(windows["nsis"]["template"].is_null());
+    // A vendored template skips Welcome/Directory when upgrading so the
+    // maintenance page is the first screen (Tauri's default template does not).
+    assert_eq!(
+        windows["nsis"]["template"],
+        Value::String("installer.nsi".into())
+    );
     assert!(windows["wix"]["template"].is_null());
+    assert!(crate_dir().join("installer.nsi").is_file());
+}
+
+#[test]
+fn nsis_config_declares_simplified_chinese_and_custom_language_files() {
+    let raw = read("tauri.conf.json");
+    let config: Value = serde_json::from_str(&raw).expect("tauri.conf.json must be valid JSON");
+    let nsis = &config["bundle"]["windows"]["nsis"];
+    let languages = nsis["languages"]
+        .as_array()
+        .expect("languages array is required for localized installers");
+    let names: Vec<&str> = languages
+        .iter()
+        .map(|value| value.as_str().expect("language names are strings"))
+        .collect();
+    assert_eq!(names, vec!["English", "SimpChinese"]);
+
+    let custom = nsis["customLanguageFiles"]
+        .as_object()
+        .expect("customLanguageFiles must be an object");
+    for language in ["English", "SimpChinese"] {
+        let relative = custom[language]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing custom language file for {language}"));
+        let path = crate_dir().join(relative);
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {relative}: {error}"));
+        assert!(
+            content.contains("LangString"),
+            "{relative} must define LangStrings"
+        );
+        for required in [
+            "addOrReinstall",
+            "alreadyInstalled",
+            "alreadyInstalledLong",
+            "chooseMaintenanceOption",
+            "olderOrUnknownVersionInstalled",
+            "uninstallApp",
+            "deleteAppData",
+        ] {
+            assert!(
+                content.contains(&format!("LangString {required} ")),
+                "{relative} must define LangString {required}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nsis_template_skips_welcome_and_directory_when_already_installed() {
+    let template = read("installer.nsi");
+    assert!(template.contains("Var AliasMgrExistingInstall"));
+    assert!(template.contains("Function DetectAliasMgrExistingInstall"));
+    assert!(template.contains("Function SkipWelcomeIfPassiveOrInstalled"));
+    assert!(template.contains("Call DetectAliasMgrExistingInstall"));
+    // Welcome, license (if enabled) and directory pages use the skip hook.
+    assert_eq!(
+        template
+            .matches("!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWelcomeIfPassiveOrInstalled")
+            .count(),
+        3
+    );
+    assert!(template.contains("!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive"));
+    assert!(template.contains("Call FindWixInstall"));
+    // Uninstall hooks and the upgrade/update semantics survive the template fork.
+    assert!(template.contains("!ifmacrodef NSIS_HOOK_PREUNINSTALL"));
+    assert!(template.contains("!insertmacro NSIS_HOOK_PREUNINSTALL"));
+    assert!(template.contains("Call FindWixInstall"));
+}
+
+#[test]
+fn nsis_language_files_localize_maintenance_copy_and_delete_data_checkbox() {
+    let en = read("nsis-languages/English.nsh");
+    let zh = read("nsis-languages/SimpChinese.nsh");
+    // Maintenance page explains Add/Reinstall keeps data/loaders and does not
+    // run the old cleanup helper (W-R12).
+    assert!(en.contains(
+        "Add/Reinstall keeps your aliases, settings, backups and existing shell loader blocks"
+    ));
+    assert!(en.contains("does NOT run the previous version"));
+    assert!(zh.contains("“添加/重新安装组件”会保留别名数据、设置、备份和现有 Shell 加载器"));
+    assert!(zh.contains("不会运行旧版本的卸载清理"));
+    assert!(zh.contains("不会运行旧版本的清理"));
+    // C-W01: the default Tauri checkbox only deletes `com.aliasmanager.app`
+    // runtime folders, so its label no longer claims to delete alias data.
+    assert!(en.contains("Delete WebView2 runtime cache (aliases, settings and backups are kept)"));
+    assert!(zh.contains("删除 WebView2 运行时缓存（别名、设置和备份会保留）"));
+    assert!(!en.contains("\"Delete the application data\""));
+    assert!(!zh.contains("\"删除应用程序数据\""));
+}
+
+#[test]
+fn nsis_hook_prompts_are_bilingual_for_simplified_chinese() {
+    let hook = read("installer-hooks.nsh");
+    assert!(hook.contains("$LANGUAGE == 2052"));
+    // Chinese Retain/Purge prompt keeps Yes=retain as the default button and
+    // the same labels so the branch structure stays testable.
+    assert!(hook.contains("选择如何处理 Alias Manager 数据"));
+    assert!(hook.contains("保留数据（推荐，默认）"));
+    assert!(hook.contains("删除别名数据（清除）"));
+    assert!(hook.contains("Alias Manager 清理无法运行"));
+    assert!(hook.contains("Alias Manager 清理未完成"));
+    let chinese_prompt = hook
+        .split("\n")
+        .find(|line| line.contains("MessageBox MB_YESNO") && line.contains("选择如何处理"))
+        .expect("Chinese purge prompt line");
+    assert!(chinese_prompt.contains("MB_DEFBUTTON1"));
+    assert!(chinese_prompt.contains("IDNO aliasmgr_purge_data"));
+    assert!(chinese_prompt.contains("IDCANCEL aliasmgr_keep_data"));
+    // The English prompt stays available for non-zh-CN Windows.
+    let english_prompt = hook
+        .split("\n")
+        .find(|line| line.contains("MessageBox MB_YESNO") && line.contains("Choose how to handle"))
+        .expect("English purge prompt line");
+    assert!(english_prompt.contains("Keep data (recommended, default)"));
+    assert!(english_prompt.contains("IDNO aliasmgr_purge_data"));
 }
 
 #[test]

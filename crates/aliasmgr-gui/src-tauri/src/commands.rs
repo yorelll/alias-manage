@@ -594,6 +594,28 @@ pub struct SettingsDto {
     pub auto_sync: bool,
 }
 
+/// Partial settings update sent by the Settings editor. Only fields present
+/// in the request are applied on top of a freshly loaded `config.toml`, so a
+/// stale form draft (or a language-only save) never overwrites fields changed
+/// externally by the CLI, TUI or another window.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SettingsPatchDto {
+    #[serde(default)]
+    pub config_directory: Option<String>,
+    #[serde(default)]
+    pub default_shell: Option<String>,
+    #[serde(default)]
+    pub backup_keep: Option<usize>,
+    #[serde(default)]
+    pub log_keep: Option<usize>,
+    #[serde(default)]
+    pub allow_relative_paths: Option<bool>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub auto_sync: Option<bool>,
+}
+
 /// Tauri command: return read-only diagnostics from the shared core helper.
 ///
 /// Target shells, the revision floor, generated-file checks, and loader probes
@@ -1623,34 +1645,35 @@ fn import_path(path: &std::path::Path, allow_relative_paths: bool) -> Result<Imp
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"));
-    let aliases = if is_toml {
-        transfer::read_toml(path)
+    let parsed = if is_toml {
+        transfer::read_toml_detailed(path)
     } else {
-        transfer::read_json(path)
+        transfer::read_json_detailed(path)
     }
     .map_err(|error| error.to_string())?;
-    transfer::import_records_with_policy(
-        aliases,
+    transfer::import_records_with_policy_and_warnings(
+        parsed.records,
         &existing,
         ConflictStrategy::Ask,
         allow_relative_paths,
+        parsed.warnings,
     )
     .map_err(|error| error.to_string())
 }
 
 /// Resolve the in-memory export format from the caller's filename. Any
 /// non-`.toml` name is treated as JSON, matching the file-based importer.
-fn content_import_records(content: &str, filename: &str) -> Result<Vec<AliasRecord>, String> {
+fn content_import_parsed(content: &str, filename: &str) -> Result<transfer::ParsedImport, String> {
     let is_toml = std::path::Path::new(filename)
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"));
-    let records = if is_toml {
-        transfer::read_toml_str(content)
+    let parsed = if is_toml {
+        transfer::parse_toml_import(content)
     } else {
-        transfer::read_json_str(content)
+        transfer::parse_json_import(content)
     };
-    records.map_err(|error| error.to_string())
+    parsed.map_err(|error| error.to_string())
 }
 
 fn evaluate_content_import(
@@ -1659,11 +1682,13 @@ fn evaluate_content_import(
     existing: &BTreeMap<String, AliasRecord>,
     allow_relative_paths: bool,
 ) -> Result<ImportReport, String> {
-    transfer::import_records_with_policy(
-        content_import_records(content, filename)?,
+    let parsed = content_import_parsed(content, filename)?;
+    transfer::import_records_with_policy_and_warnings(
+        parsed.records,
         existing,
         ConflictStrategy::Ask,
         allow_relative_paths,
+        parsed.warnings,
     )
     .map_err(|error| error.to_string())
 }
@@ -2006,43 +2031,74 @@ pub fn config_get() -> Result<SettingsDto, String> {
 }
 
 #[tauri::command(async)]
-pub fn config_save(settings: SettingsDto) -> Result<SettingsDto, String> {
+pub fn config_save(settings: SettingsPatchDto) -> Result<SettingsDto, String> {
     // The config directory is resolved at startup and is read-only in the UI:
     // never create a different directory or report a save that did not happen.
     let paths = AppPaths::discover(None);
-    let requested = PathBuf::from(&settings.config_directory);
-    if requested != paths.root {
-        return Err(format!("配置目录为只读，无法更改: {}", requested.display()));
+    if let Some(requested) = &settings.config_directory {
+        let requested = PathBuf::from(requested);
+        if requested != paths.root {
+            return Err(format!("配置目录为只读，无法更改: {}", requested.display()));
+        }
     }
-    let language = settings.language.trim();
-    if language != "zh" && language != "en" {
-        return Err(format!(
-            "不支持的界面语言 / unsupported language: {} (expected \"zh\" or \"en\")",
-            settings.language
-        ));
+    if let Some(language) = &settings.language {
+        let language = language.trim();
+        if language != "zh" && language != "en" {
+            return Err(format!(
+                "不支持的界面语言 / unsupported language: {} (expected \"zh\" or \"en\")",
+                settings.language.as_deref().unwrap_or_default()
+            ));
+        }
     }
+    // Merge the patch onto the current on-disk configuration so fields that
+    // are not part of this request keep whatever another entry point wrote.
     let mut config = paths.load_config().map_err(|error| error.to_string())?;
-    config.backups.rc_keep = settings.backup_keep;
-    config.logs.keep_files = settings.log_keep;
-    let default_shell = settings.default_shell.trim().to_owned();
-    config.runtime.default_shell = if default_shell.is_empty() {
-        None
-    } else {
-        Some(default_shell.clone())
-    };
-    config.runtime.allow_relative_paths = settings.allow_relative_paths;
-    config.runtime.language = language.to_owned();
-    config.runtime.auto_sync = settings.auto_sync;
+    if let Some(backup_keep) = settings.backup_keep {
+        config.backups.rc_keep = backup_keep;
+    }
+    if let Some(log_keep) = settings.log_keep {
+        config.logs.keep_files = log_keep;
+    }
+    if let Some(default_shell) = &settings.default_shell {
+        let default_shell = default_shell.trim().to_owned();
+        config.runtime.default_shell = if default_shell.is_empty() {
+            None
+        } else {
+            Some(default_shell)
+        };
+    }
+    if let Some(allow_relative_paths) = settings.allow_relative_paths {
+        config.runtime.allow_relative_paths = allow_relative_paths;
+    }
+    if let Some(language) = &settings.language {
+        config.runtime.language = language.trim().to_owned();
+    }
+    if let Some(auto_sync) = settings.auto_sync {
+        config.runtime.auto_sync = auto_sync;
+    }
     // Shared validation bounds and default-shell/language rules.
     config.validate().map_err(|error| error.to_string())?;
     config.save(&paths).map_err(|error| error.to_string())?;
-    Ok(SettingsDto {
+    Ok(settings_dto_from_config(&paths, &config))
+}
+
+fn settings_dto_from_config(
+    paths: &AppPaths,
+    config: &aliasmgr_core::config::AppConfig,
+) -> SettingsDto {
+    SettingsDto {
         config_directory: paths.root.to_string_lossy().into_owned(),
-        default_shell,
-        language: language.to_owned(),
-        auto_sync: settings.auto_sync,
-        ..settings
-    })
+        default_shell: config
+            .runtime
+            .default_shell
+            .clone()
+            .unwrap_or_else(|| "bash".into()),
+        backup_keep: config.backups.rc_keep,
+        log_keep: config.logs.keep_files,
+        allow_relative_paths: config.runtime.allow_relative_paths,
+        language: normalized_language(&config.runtime.language),
+        auto_sync: config.runtime.auto_sync,
+    }
 }
 
 /// Serializable loader target row in the uninstall impact preview.
@@ -2787,14 +2843,14 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let config = TempConfig::new("config-save");
         let requested = config.root.join("elsewhere");
-        let result = config_save(SettingsDto {
-            config_directory: requested.to_string_lossy().into_owned(),
-            default_shell: "bash".into(),
-            backup_keep: 1,
-            log_keep: 1,
-            allow_relative_paths: false,
-            language: "zh".into(),
-            auto_sync: true,
+        let result = config_save(SettingsPatchDto {
+            config_directory: Some(requested.to_string_lossy().into_owned()),
+            default_shell: Some("bash".into()),
+            backup_keep: Some(1),
+            log_keep: Some(1),
+            allow_relative_paths: Some(false),
+            language: Some("zh".into()),
+            auto_sync: Some(true),
         });
         assert!(result.is_err());
         assert!(
@@ -3832,14 +3888,14 @@ mod tests {
         std::fs::create_dir_all(&temp).unwrap();
         let previous = std::env::var_os("ALIASMGR_CONFIG_DIR");
         std::env::set_var("ALIASMGR_CONFIG_DIR", &temp);
-        let saved = config_save(SettingsDto {
-            config_directory: temp.to_string_lossy().into_owned(),
-            default_shell: "zsh".into(),
-            backup_keep: 3,
-            log_keep: 4,
-            allow_relative_paths: true,
-            language: "en".into(),
-            auto_sync: false,
+        let saved = config_save(SettingsPatchDto {
+            config_directory: Some(temp.to_string_lossy().into_owned()),
+            default_shell: Some("zsh".into()),
+            backup_keep: Some(3),
+            log_keep: Some(4),
+            allow_relative_paths: Some(true),
+            language: Some("en".into()),
+            auto_sync: Some(false),
         });
         let loaded = config_get();
         match previous {
@@ -3877,18 +3933,107 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let config = TempConfig::new("config-language-invalid");
-        let result = config_save(SettingsDto {
-            config_directory: config.root.to_string_lossy().into_owned(),
-            default_shell: "bash".into(),
-            backup_keep: 1,
-            log_keep: 1,
-            allow_relative_paths: false,
-            language: "fr".into(),
-            auto_sync: true,
+        let result = config_save(SettingsPatchDto {
+            config_directory: Some(config.root.to_string_lossy().into_owned()),
+            default_shell: Some("bash".into()),
+            backup_keep: Some(1),
+            log_keep: Some(1),
+            allow_relative_paths: Some(false),
+            language: Some("fr".into()),
+            auto_sync: Some(true),
         });
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("unsupported language"));
         assert!(!config.root.join("config.toml").exists());
+    }
+
+    #[test]
+    fn config_save_patch_preserves_external_fields_not_in_the_draft() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("config-patch-external");
+        // Initial persisted values from this window.
+        config_save(SettingsPatchDto {
+            default_shell: Some("bash".into()),
+            backup_keep: Some(3),
+            log_keep: Some(4),
+            allow_relative_paths: Some(false),
+            language: Some("zh".into()),
+            auto_sync: Some(true),
+            ..SettingsPatchDto::default()
+        })
+        .unwrap();
+        // Another entry point (CLI `language en` / `config set`) updates the
+        // language and log retention while this window holds a stale draft.
+        let paths = AppPaths::discover(None);
+        let mut external = paths.load_config().unwrap();
+        external.runtime.language = "en".into();
+        external.logs.keep_files = 9;
+        external.save(&paths).unwrap();
+        // The user only toggled Auto-sync in Settings and saves the draft.
+        let saved = config_save(SettingsPatchDto {
+            auto_sync: Some(false),
+            ..SettingsPatchDto::default()
+        })
+        .unwrap();
+        let reloaded = paths.load_config().unwrap();
+        assert_eq!(reloaded.runtime.language, "en");
+        assert_eq!(reloaded.logs.keep_files, 9);
+        assert_eq!(reloaded.backups.rc_keep, 3);
+        assert!(!reloaded.runtime.auto_sync);
+        assert_eq!(saved.language, "en");
+        assert!(!saved.auto_sync);
+        assert_eq!(saved.log_keep, 9);
+    }
+
+    #[test]
+    fn config_save_language_only_patch_keeps_other_external_changes() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _config = TempConfig::new("config-patch-language");
+        let paths = AppPaths::discover(None);
+        let mut external = AppConfig::default();
+        external.backups.rc_keep = 7;
+        external.runtime.auto_sync = false;
+        external.runtime.allow_relative_paths = true;
+        external.save(&paths).unwrap();
+        // Settings language switch sends only the language field.
+        let saved = config_save(SettingsPatchDto {
+            language: Some("zh".into()),
+            ..SettingsPatchDto::default()
+        })
+        .unwrap();
+        let reloaded = paths.load_config().unwrap();
+        assert_eq!(reloaded.runtime.language, "zh");
+        assert_eq!(reloaded.backups.rc_keep, 7);
+        assert!(!reloaded.runtime.auto_sync);
+        assert!(reloaded.runtime.allow_relative_paths);
+        assert_eq!(saved.backup_keep, 7);
+        assert!(saved.allow_relative_paths);
+        assert!(!saved.auto_sync);
+    }
+
+    #[test]
+    fn config_save_empty_patch_is_a_no_op_that_still_reports_current_settings() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _config = TempConfig::new("config-patch-empty");
+        let paths = AppPaths::discover(None);
+        let mut external = AppConfig::default();
+        external.runtime.language = "zh".into();
+        external.backups.rc_keep = 5;
+        external.save(&paths).unwrap();
+        let before = std::fs::read_to_string(paths.config_file()).unwrap();
+        let saved = config_save(SettingsPatchDto::default()).unwrap();
+        assert_eq!(saved.language, "zh");
+        assert_eq!(saved.backup_keep, 5);
+        assert_eq!(
+            std::fs::read_to_string(paths.config_file()).unwrap(),
+            before
+        );
     }
 
     #[test]
@@ -4311,6 +4456,51 @@ mod tests {
                 .contains("user middle"),
             "uninstall must not rewrite the malformed profile"
         );
+    }
+
+    #[test]
+    fn uninstall_confirm_clears_shell_integration_intent_for_startup_state() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("uninstall-enabled-intent");
+        configure_powershell_profiles(&config.root);
+        std::fs::write(
+            config.root.join("bashrc"),
+            "user line
+",
+        )
+        .unwrap();
+        shell_install("bash".into()).unwrap();
+        shell_set_shell_enabled("bash".into(), true).unwrap();
+        let before = shell_startup_state().unwrap();
+        assert!(
+            before
+                .shells
+                .iter()
+                .any(|status| status.shell == "bash" && status.enabled),
+            "enabled intent must be visible before uninstall: {:?}",
+            before
+        );
+        uninstall_confirm(false).unwrap();
+        let after = shell_startup_state().unwrap();
+        assert!(
+            after.invalid_enabled.is_empty(),
+            "uninstall must not leave an attention warning behind: {:?}",
+            after
+        );
+        assert!(
+            after.shells.iter().all(|status| !status.enabled),
+            "all shells must be disabled after uninstall: {:?}",
+            after
+        );
+        let config_toml = std::fs::read_to_string(config.root.join("config.toml")).unwrap();
+        let reloaded = AppPaths {
+            root: config.root.clone(),
+        }
+        .load_config()
+        .unwrap();
+        assert!(reloaded.shells.enabled.is_empty(), "{config_toml}");
     }
 
     #[test]

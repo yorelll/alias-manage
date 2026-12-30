@@ -90,6 +90,8 @@ pub fn set_shell_enabled(
         .collect();
     if !enabled {
         record_seen_for(&mut config, kind);
+    } else if let Ok(target) = integration::loader_target(&config, paths, kind.as_str()) {
+        record_profile_history(&mut config, kind, &target.path);
     }
     config.validate()?;
     config.save(paths)?;
@@ -369,6 +371,19 @@ fn normalize_override(label: &str, path: &Path) -> Result<PathBuf, AliasError> {
     Ok(expanded)
 }
 
+/// Remembers a profile/RC path for `kind` so uninstall can still find a
+/// marker block left behind after an override is changed or cleared.
+fn record_profile_history(config: &mut AppConfig, kind: &ShellKind, path: &Path) {
+    let entry = config
+        .shells
+        .previous_profiles
+        .entry(kind.as_str().to_string())
+        .or_default();
+    if !entry.iter().any(|existing| existing == path) {
+        entry.push(path.to_path_buf());
+    }
+}
+
 fn apply_overrides(
     config: &mut AppConfig,
     kind: &ShellKind,
@@ -399,6 +414,7 @@ fn apply_overrides(
                 )))
             }
         };
+        let previous = slot.clone();
         if is_clear_override(path) {
             *slot = None;
         } else {
@@ -406,6 +422,11 @@ fn apply_overrides(
                 &format!("profile path for {}", kind.as_str()),
                 path,
             )?);
+        }
+        if let Some(previous) = previous {
+            if slot.as_deref() != Some(previous.as_path()) {
+                record_profile_history(config, kind, &previous);
+            }
         }
     }
     Ok(())
@@ -595,6 +616,7 @@ pub fn apply_shell_setup(
         .iter()
         .map(|candidate| candidate.as_str().to_string())
         .collect();
+    record_profile_history(&mut config, kind, &target.path);
     config.validate()?;
     config.save(paths)?;
 
@@ -1371,6 +1393,58 @@ mod tests {
             Some(executable)
         );
         assert_eq!(config.shells.bash_rc_path, Some(profile));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn changing_or_clearing_a_profile_override_records_the_previous_path() {
+        let root = temp_root("profile-history");
+        let paths = AppPaths { root: root.clone() };
+        AppConfig::default().save(&paths).unwrap();
+        let executable = fake_executable(&root);
+        let first = root.join("first.rc");
+        let second = root.join("second.rc");
+        let apply = |profile: Option<&std::path::Path>| {
+            apply_shell_setup(
+                &paths,
+                &ShellKind::Bash,
+                &ShellSetupOptions {
+                    executable: Some(executable.clone()),
+                    profile: profile.map(|path| path.to_path_buf()),
+                    sync: false,
+                },
+            )
+            .unwrap();
+            paths.load_config().unwrap()
+        };
+        // First install records the path the loader was written to.
+        let config = apply(Some(&first));
+        assert_eq!(
+            config.shells.previous_profiles.get("bash").cloned(),
+            Some(vec![first.clone()])
+        );
+        // Changing the override keeps the old path in history.
+        let config = apply(Some(&second));
+        let history = config
+            .shells
+            .previous_profiles
+            .get("bash")
+            .cloned()
+            .unwrap();
+        assert!(history.contains(&first), "{history:?}");
+        assert!(history.contains(&second), "{history:?}");
+        // Clearing the override still keeps both previous paths so uninstall
+        // can remove the orphaned marker block in the old profile.
+        let config = apply(Some(std::path::Path::new(CLEAR_OVERRIDE)));
+        assert_eq!(config.shells.bash_rc_path, None);
+        let history = config
+            .shells
+            .previous_profiles
+            .get("bash")
+            .cloned()
+            .unwrap();
+        assert!(history.contains(&first), "{history:?}");
+        assert!(history.contains(&second), "{history:?}");
         let _ = fs::remove_dir_all(root);
     }
 

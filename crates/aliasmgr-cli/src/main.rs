@@ -122,7 +122,7 @@ fn main() {
         },
         cli::Command::Shell {
             command: cli::ShellCommand::Detect,
-        } => Ok(format!("{:?}", commands::shell_detect())),
+        } => Ok(format!("{:?}", commands::shell_detect_report(config_dir))),
         cli::Command::Shell {
             command: cli::ShellCommand::Enable { shell },
         } => commands::shell_enable(config_dir, shell)

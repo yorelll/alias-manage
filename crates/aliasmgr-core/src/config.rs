@@ -66,6 +66,12 @@ pub struct ShellPathOverrides {
     /// not secrets, and never affect detection or enablement by themselves.
     #[serde(default)]
     pub seen: std::collections::BTreeMap<String, String>,
+    /// Profile/RC paths where Alias Manager previously wrote a loader block,
+    /// keyed by stable shell name. Recorded whenever a loader is installed so
+    /// clearing or changing a profile override (or running uninstall) can
+    /// still find and remove the marker block left in the old location.
+    #[serde(default)]
+    pub previous_profiles: std::collections::BTreeMap<String, Vec<PathBuf>>,
     pub bash_rc_path: Option<PathBuf>,
     pub zsh_rc_path: Option<PathBuf>,
     pub powershell5_profile_path: Option<PathBuf>,
@@ -203,6 +209,26 @@ impl AppConfig {
                 )));
             }
         }
+        for (name, paths) in &self.shells.previous_profiles {
+            if ShellKind::parse_supported(name).is_none() {
+                return Err(AliasError::Config(format!(
+                    "unsupported previous profile shell key: {name} (expected bash, zsh, powershell5, or powershell7)"
+                )));
+            }
+            for path in paths {
+                if path.as_os_str().is_empty() {
+                    return Err(AliasError::Config(format!(
+                        "previous profile path for {name} must not be empty"
+                    )));
+                }
+                if !path.is_absolute() {
+                    return Err(AliasError::Config(format!(
+                        "previous profile path for {name} must be absolute (got {})",
+                        path.display()
+                    )));
+                }
+            }
+        }
         for (name, path) in [
             ("bash_rc_path", self.shells.bash_rc_path.as_deref()),
             ("zsh_rc_path", self.shells.zsh_rc_path.as_deref()),
@@ -262,6 +288,9 @@ impl AppConfig {
             *path = expand_home_path(path);
         }
         for path in self.shells.executables.values_mut() {
+            *path = expand_home_path(path);
+        }
+        for path in self.shells.previous_profiles.values_mut().flatten() {
             *path = expand_home_path(path);
         }
     }

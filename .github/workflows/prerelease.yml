@@ -645,6 +645,9 @@ jobs:
               if [ -f "$f" ]; then
                 DEST="dist-gui-linux/aliasmgr-linux-x86_64-${VERSION}.deb"
                 cp "$f" "$DEST"
+                # Tauri's deb bundler has no postrm hook; inject the hint-only
+                # postrm (M-09) before checksumming the final artifact.
+                bash "$GITHUB_WORKSPACE/scripts/add-deb-postrm.sh" "$DEST"
                 sha256sum "$DEST" >> dist-gui-linux/SHA256SUMS-gui
                 DEB_FILE="aliasmgr-linux-x86_64-${VERSION}.deb"
                 break

@@ -171,28 +171,270 @@ pub fn export_toml(path: &Path, aliases: &[AliasRecord]) -> Result<(), AliasErro
     Ok(())
 }
 pub fn read_toml(path: &Path) -> Result<Vec<AliasRecord>, AliasError> {
-    read_toml_str(&fs::read_to_string(path)?)
+    read_toml_detailed(path).map(|parsed| parsed.records)
 }
-/// Parses an in-memory TOML export. Accepts either the `ExportFile` envelope
-/// or a bare array of records, like `read_json_str`, and honours the same
-/// `FORMAT_VERSION` gate as the file reader.
-///
-/// Parse errors are deliberately generic: `toml::de::Error` renders the
-/// offending source line, which would echo secret values from a malformed
-/// import straight into the UI.
-pub fn read_toml_str(content: &str) -> Result<Vec<AliasRecord>, AliasError> {
-    if let Ok(file) = toml::from_str::<ExportFile>(content) {
-        return export_file_records(file);
+
+/// Records parsed from an import source plus per-record warnings (unknown
+/// fields that were ignored). Warning text never includes environment values.
+#[derive(Debug, Clone, Default)]
+pub struct ParsedImport {
+    pub records: Vec<AliasRecord>,
+    pub warnings: Vec<String>,
+}
+
+/// Every known `AliasRecord` field name (serde snake_case). Used to report
+/// unknown fields per record without rejecting forward-compatible files
+/// wholesale (`deny_unknown_fields` would break older readers).
+const ALIAS_RECORD_FIELDS: [&str; 20] = [
+    "id",
+    "name",
+    "description",
+    "target_type",
+    "executable",
+    "fixed_args",
+    "pass_args",
+    "working_directory",
+    "environment",
+    "shells",
+    "enabled",
+    "advanced_shell_mode",
+    "tags",
+    "restriction",
+    "path_mode",
+    "path_origin",
+    "created_at",
+    "updated_at",
+    "record_checksum",
+    "revision",
+];
+
+fn sanitized_key(key: &str) -> String {
+    sanitized_name(key)
+}
+
+fn collect_unknown_field_warnings<'a>(
+    warnings: &mut Vec<String>,
+    keys: impl IntoIterator<Item = &'a str>,
+    name: &str,
+    record_number: usize,
+) {
+    let label = if name.trim().is_empty() {
+        format!("record #{record_number}")
+    } else {
+        format!("record #{record_number} ({})", sanitized_name(name))
+    };
+    for key in keys {
+        if ALIAS_RECORD_FIELDS.contains(&key) {
+            continue;
+        }
+        let clean = sanitized_key(key);
+        if key.eq_ignore_ascii_case("raw_shell_command") {
+            warnings.push(format!(
+                "unsupported security-sensitive field ignored: {clean} on {label} (raw shell commands are never imported)"
+            ));
+        } else {
+            warnings.push(format!("unknown field ignored: {clean} on {label}"));
+        }
     }
-    toml::from_str::<Vec<AliasRecord>>(content)
-        .map_err(|_| AliasError::Config("invalid TOML export".into()))
+}
+
+/// Human-readable error for one record that does not match the export
+/// schema. Keeps the schema reason (for example a missing `record_checksum`)
+/// and never echoes record values/source lines.
+fn readable_record_error(label: &str, raw: &str) -> String {
+    let first = raw.lines().next().unwrap_or(raw).trim();
+    let detail = first.split(" at line ").next().unwrap_or(first).trim();
+    let hint = if detail.contains("missing field `record_checksum`") {
+        "; record checksum missing - not a valid Alias Manager export or the record was edited"
+    } else {
+        ""
+    };
+    format!("not a valid Alias Manager export: {label}: {detail}{hint}")
+}
+
+fn parse_record_values(values: &[serde_json::Value]) -> Result<ParsedImport, AliasError> {
+    let mut parsed = ParsedImport::default();
+    for (index, value) in values.iter().enumerate() {
+        let record_number = index + 1;
+        let object = value.as_object().ok_or_else(|| {
+            AliasError::Config(format!(
+                "not a valid Alias Manager export: record #{record_number} must be an object"
+            ))
+        })?;
+        let name = object
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let label = if name.trim().is_empty() {
+            format!("record #{record_number}")
+        } else {
+            format!("record #{record_number} ({})", sanitized_name(name))
+        };
+        let record: AliasRecord = serde_json::from_value(value.clone()).map_err(|error| {
+            AliasError::Config(readable_record_error(&label, &error.to_string()))
+        })?;
+        collect_unknown_field_warnings(
+            &mut parsed.warnings,
+            object.keys().map(String::as_str),
+            name,
+            record_number,
+        );
+        parsed.records.push(record);
+    }
+    Ok(parsed)
+}
+
+/// Parses an in-memory JSON export and reports ignored unknown fields.
+/// Accepts the `ExportFile` envelope or a bare array of records and gives a
+/// readable error when an envelope/record is malformed (for example a record
+/// without `record_checksum`).
+pub fn parse_json_import(content: &str) -> Result<ParsedImport, AliasError> {
+    let value: serde_json::Value = serde_json::from_str(content)
+        .map_err(|_| AliasError::Config("invalid JSON export".into()))?;
+    match &value {
+        serde_json::Value::Array(records) => parse_record_values(records),
+        serde_json::Value::Object(map) => {
+            let aliases = map.get("aliases").ok_or_else(|| {
+                AliasError::Config(
+                    "not a valid Alias Manager export: expected an object with `aliases` or an array of records"
+                        .into(),
+                )
+            })?;
+            let format_version = map
+                .get("format_version")
+                .and_then(|value| value.as_u64())
+                .ok_or_else(|| {
+                    AliasError::Config(
+                        "not a valid Alias Manager export: missing or invalid `format_version`"
+                            .into(),
+                    )
+                })?;
+            if format_version != u64::from(FORMAT_VERSION) {
+                return Err(AliasError::Config(format!(
+                    "unsupported format_version: {format_version}"
+                )));
+            }
+            for required in ["exported_at", "exported_by_version"] {
+                if !map.get(required).is_some_and(|value| value.is_string()) {
+                    return Err(AliasError::Config(format!(
+                        "not a valid Alias Manager export: missing or invalid `{required}`"
+                    )));
+                }
+            }
+            let records = aliases.as_array().ok_or_else(|| {
+                AliasError::Config(
+                    "not a valid Alias Manager export: `aliases` must be an array".into(),
+                )
+            })?;
+            parse_record_values(records)
+        }
+        _ => Err(AliasError::Config(
+            "not a valid Alias Manager export: expected an object with `aliases` or an array of records"
+                .into(),
+        )),
+    }
+}
+
+/// File variant of [`parse_json_import`].
+pub fn read_json_detailed(path: &Path) -> Result<ParsedImport, AliasError> {
+    parse_json_import(&fs::read_to_string(path)?)
+}
+
+/// In-memory JSON reader kept for callers that only need the records.
+pub fn read_json_str(content: &str) -> Result<Vec<AliasRecord>, AliasError> {
+    parse_json_import(content).map(|parsed| parsed.records)
+}
+
+/// Parses an in-memory TOML export with ignored-field warnings. Parse errors
+/// are deliberately generic: `toml::de::Error` renders the offending source
+/// line, which would echo secret values from a malformed import straight into
+/// the UI.
+pub fn parse_toml_import(content: &str) -> Result<ParsedImport, AliasError> {
+    let value: toml::Value =
+        toml::from_str(content).map_err(|_| AliasError::Config("invalid TOML export".into()))?;
+    let table = value
+        .as_table()
+        .ok_or_else(|| AliasError::Config("invalid TOML export".into()))?;
+    let Some(aliases) = table.get("aliases") else {
+        return Err(AliasError::Config("invalid TOML export".into()));
+    };
+    let format_version = table
+        .get("format_version")
+        .and_then(|value| value.as_integer())
+        .ok_or_else(|| {
+            AliasError::Config(
+                "not a valid Alias Manager export: missing or invalid `format_version`".into(),
+            )
+        })?;
+    if format_version != i64::from(FORMAT_VERSION) {
+        return Err(AliasError::Config(format!(
+            "unsupported format_version: {format_version}"
+        )));
+    }
+    for required in ["exported_at", "exported_by_version"] {
+        if !table.get(required).is_some_and(|value| value.is_str()) {
+            return Err(AliasError::Config(format!(
+                "not a valid Alias Manager export: missing or invalid `{required}`"
+            )));
+        }
+    }
+    let records = aliases.as_array().ok_or_else(|| {
+        AliasError::Config("not a valid Alias Manager export: `aliases` must be an array".into())
+    })?;
+    let mut parsed = ParsedImport::default();
+    for (index, value) in records.iter().enumerate() {
+        let record_number = index + 1;
+        let table = value.as_table().ok_or_else(|| {
+            AliasError::Config(format!(
+                "not a valid Alias Manager export: record #{record_number} must be a table"
+            ))
+        })?;
+        let name = table
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let label = if name.trim().is_empty() {
+            format!("record #{record_number}")
+        } else {
+            format!("record #{record_number} ({})", sanitized_name(name))
+        };
+        let record: AliasRecord = value.clone().try_into().map_err(|error: toml::de::Error| {
+            AliasError::Config(readable_record_error(&label, &error.to_string()))
+        })?;
+        collect_unknown_field_warnings(
+            &mut parsed.warnings,
+            table.keys().map(String::as_str),
+            name,
+            record_number,
+        );
+        parsed.records.push(record);
+    }
+    Ok(parsed)
+}
+
+/// File variant of [`parse_toml_import`].
+pub fn read_toml_detailed(path: &Path) -> Result<ParsedImport, AliasError> {
+    parse_toml_import(&fs::read_to_string(path)?)
+}
+
+/// In-memory TOML reader kept for callers that only need the records.
+pub fn read_toml_str(content: &str) -> Result<Vec<AliasRecord>, AliasError> {
+    parse_toml_import(content).map(|parsed| parsed.records)
 }
 pub fn import_toml(
     path: &Path,
     existing: &BTreeMap<String, AliasRecord>,
     strategy: ConflictStrategy,
 ) -> Result<ImportReport, AliasError> {
-    import_records(read_toml(path)?, existing, strategy).map(|report| report.into_public())
+    let parsed = read_toml_detailed(path)?;
+    import_records_with_policy_and_warnings(
+        parsed.records,
+        existing,
+        strategy,
+        false,
+        parsed.warnings,
+    )
+    .map(|report| report.into_public())
 }
 
 pub fn export_json(path: &Path, aliases: &[AliasRecord]) -> Result<(), AliasError> {
@@ -206,34 +448,22 @@ pub fn export_json(path: &Path, aliases: &[AliasRecord]) -> Result<(), AliasErro
     Ok(())
 }
 pub fn read_json(path: &Path) -> Result<Vec<AliasRecord>, AliasError> {
-    read_json_str(&fs::read_to_string(path)?)
-}
-/// Parses an in-memory JSON export. Accepts either the `ExportFile` envelope
-/// or a bare array of records (the GUI's manual sample uses a bare array) and
-/// honours the same `FORMAT_VERSION` gate as the file reader.
-pub fn read_json_str(content: &str) -> Result<Vec<AliasRecord>, AliasError> {
-    if let Ok(file) = serde_json::from_str::<ExportFile>(content) {
-        return export_file_records(file);
-    }
-    Ok(serde_json::from_str::<Vec<AliasRecord>>(content)?)
-}
-
-/// Shared `FORMAT_VERSION` gate for both file and in-memory readers.
-fn export_file_records(file: ExportFile) -> Result<Vec<AliasRecord>, AliasError> {
-    if file.format_version != FORMAT_VERSION {
-        return Err(AliasError::Config(format!(
-            "unsupported format_version: {}",
-            file.format_version
-        )));
-    }
-    Ok(file.aliases)
+    read_json_detailed(path).map(|parsed| parsed.records)
 }
 pub fn import_json(
     path: &Path,
     existing: &BTreeMap<String, AliasRecord>,
     strategy: ConflictStrategy,
 ) -> Result<ImportReport, AliasError> {
-    import_records(read_json(path)?, existing, strategy).map(|report| report.into_public())
+    let parsed = read_json_detailed(path)?;
+    import_records_with_policy_and_warnings(
+        parsed.records,
+        existing,
+        strategy,
+        false,
+        parsed.warnings,
+    )
+    .map(|report| report.into_public())
 }
 
 /// Mirrors the storage-level conflict rule: an exact name always conflicts, and
@@ -325,15 +555,44 @@ pub fn import_records(
 /// expandable; otherwise they are skipped with an explicit warning unless the
 /// policy allows them. Stores the normalized (trimmed/expanded) path.
 pub fn import_records_with_policy(
-    mut aliases: Vec<AliasRecord>,
+    aliases: Vec<AliasRecord>,
     existing: &BTreeMap<String, AliasRecord>,
     strategy: ConflictStrategy,
     allow_relative_paths: bool,
 ) -> Result<ImportReport, AliasError> {
+    import_records_with_policy_and_warnings(
+        aliases,
+        existing,
+        strategy,
+        allow_relative_paths,
+        Vec::new(),
+    )
+}
+
+/// Like [`import_records_with_policy`], but seeded with warnings collected
+/// while parsing the file (ignored unknown fields). Report warnings always
+/// carry a per-record reason for skipped/unsupported records.
+pub fn import_records_with_policy_and_warnings(
+    mut aliases: Vec<AliasRecord>,
+    existing: &BTreeMap<String, AliasRecord>,
+    strategy: ConflictStrategy,
+    allow_relative_paths: bool,
+    warnings: Vec<String>,
+) -> Result<ImportReport, AliasError> {
     let mut report = empty_report();
+    report.warnings = warnings;
     let mut accepted: Vec<AliasRecord> = Vec::new();
     for mut alias in aliases.drain(..) {
         if alias.advanced_shell_mode || alias.target_type == TargetType::RawShellCommand {
+            let reason = if alias.advanced_shell_mode {
+                "advanced_shell_mode is not supported"
+            } else {
+                "raw shell commands are not supported"
+            };
+            report.warnings.push(format!(
+                "unsupported record skipped: {} ({reason})",
+                sanitized_name(&alias.name)
+            ));
             report.unsupported.push(alias.name);
             continue;
         }
@@ -1322,5 +1581,252 @@ mod tests {
         assert_eq!(export_mode, umask_mode);
         assert_ne!(export_mode & 0o600, 0, "export must be owner read/write");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    fn envelope_with_records_json(records: serde_json::Value) -> String {
+        serde_json::json!({
+            "format_version": FORMAT_VERSION,
+            "exported_at": "2026-01-01T00:00:00Z",
+            "exported_by_version": "test",
+            "aliases": records,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn unknown_fields_and_raw_shell_command_are_reported_per_record() {
+        let first = serde_json::json!({
+            "id": Uuid::new_v4().to_string(),
+            "name": "rawish",
+            "description": "",
+            "target_type": "native_executable",
+            "executable": "git",
+            "fixed_args": [],
+            "pass_args": true,
+            "working_directory": null,
+            "environment": {},
+            "shells": ["bash"],
+            "enabled": true,
+            "advanced_shell_mode": false,
+            "tags": [],
+            "path_mode": "absolute",
+            "path_origin": "import",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "record_checksum": "x",
+            "revision": 1,
+            "raw_shell_command": "rm -rf /",
+        });
+        let mut base = serde_json::to_value(AliasRecord {
+            name: "future".into(),
+            executable: "git".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        base.as_object_mut()
+            .unwrap()
+            .insert("future_field".into(), serde_json::Value::Bool(true));
+        let second = base;
+        let parsed = parse_json_import(&envelope_with_records_json(serde_json::json!([
+            first, second
+        ])))
+        .unwrap();
+        assert_eq!(parsed.records.len(), 2);
+        assert_eq!(parsed.warnings.len(), 2, "{:?}", parsed.warnings);
+        assert!(
+            parsed.warnings[0]
+                .contains("unsupported security-sensitive field ignored: raw_shell_command"),
+            "{:?}",
+            parsed.warnings
+        );
+        assert!(parsed.warnings[0].contains("record #1 (rawish)"));
+        assert!(
+            parsed.warnings[1].contains("unknown field ignored: future_field"),
+            "{:?}",
+            parsed.warnings
+        );
+        assert!(parsed.warnings[1].contains("record #2 (future)"));
+
+        let report = import_records_with_policy_and_warnings(
+            parsed.records,
+            &BTreeMap::new(),
+            ConflictStrategy::Ask,
+            false,
+            parsed.warnings,
+        )
+        .unwrap();
+        assert_eq!(report.imported, vec!["rawish", "future"]);
+        assert_eq!(report.warnings.len(), 2);
+        // The security-sensitive field is not adopted: the alias stays a plain
+        // native executable record.
+        assert_eq!(
+            report
+                .accepted_records
+                .iter()
+                .find(|alias| alias.name == "rawish")
+                .unwrap()
+                .target_type,
+            TargetType::NativeExecutable
+        );
+        assert!(!report.accepted_records[0].advanced_shell_mode);
+    }
+
+    #[test]
+    fn advanced_shell_mode_and_raw_target_records_get_individual_warnings() {
+        let mut advanced = AliasRecord {
+            name: "adv".into(),
+            executable: "git".into(),
+            advanced_shell_mode: true,
+            record_checksum: "x".into(),
+            ..Default::default()
+        };
+        advanced.record_checksum = record_checksum(&advanced).unwrap();
+        let mut raw = AliasRecord {
+            name: "raw".into(),
+            target_type: TargetType::RawShellCommand,
+            executable: "git".into(),
+            ..Default::default()
+        };
+        raw.record_checksum = record_checksum(&raw).unwrap();
+        let content =
+            envelope_with_records_json(serde_json::to_value(vec![advanced, raw]).unwrap());
+        let parsed = parse_json_import(&content).unwrap();
+        let report = import_records_with_policy_and_warnings(
+            parsed.records,
+            &BTreeMap::new(),
+            ConflictStrategy::Ask,
+            false,
+            parsed.warnings,
+        )
+        .unwrap();
+        assert!(report.imported.is_empty());
+        assert_eq!(report.unsupported, vec!["adv", "raw"]);
+        assert_eq!(report.warnings.len(), 2, "{:?}", report.warnings);
+        assert!(report.warnings[0].contains("unsupported record skipped: adv"));
+        assert!(report.warnings[0].contains("advanced_shell_mode"));
+        assert!(report.warnings[1].contains("unsupported record skipped: raw"));
+        assert!(report.warnings[1].contains("raw shell commands"));
+    }
+
+    #[test]
+    fn missing_record_checksum_reports_a_readable_export_error() {
+        let mut bad = AliasRecord {
+            name: "second".into(),
+            executable: "git".into(),
+            ..Default::default()
+        };
+        bad.record_checksum = record_checksum(&bad).unwrap();
+        let good = AliasRecord {
+            name: "first".into(),
+            executable: "git".into(),
+            ..Default::default()
+        };
+        let mut value = serde_json::to_value(vec![good, bad]).unwrap();
+        value[1].as_object_mut().unwrap().remove("record_checksum");
+        let error = parse_json_import(&envelope_with_records_json(value))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("not a valid Alias Manager export"),
+            "{error}"
+        );
+        assert!(error.contains("record #2 (second)"), "{error}");
+        assert!(error.contains("record_checksum"), "{error}");
+        assert!(error.contains("record checksum missing"), "{error}");
+        assert!(!error.contains("expected a sequence"), "{error}");
+        assert!(!error.contains("invalid type: map"), "{error}");
+
+        // A bare array reports the same readable reason for the broken record.
+        let mut bare = serde_json::to_value(AliasRecord {
+            name: "bare".into(),
+            executable: "git".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        bare.as_object_mut().unwrap().remove("record_checksum");
+        let bare_error =
+            parse_json_import(&serde_json::to_string(&serde_json::json!([bare])).unwrap())
+                .unwrap_err()
+                .to_string();
+        assert!(bare_error.contains("not a valid Alias Manager export: record #1 (bare)"));
+        assert!(bare_error.contains("record_checksum"));
+
+        // TOML exports keep the same readable schema reason.
+        let toml_alias = AliasRecord {
+            name: "second".into(),
+            executable: "git".into(),
+            ..Default::default()
+        };
+        let mut record = match toml::Value::try_from(&toml_alias).unwrap() {
+            toml::Value::Table(table) => table,
+            _ => unreachable!(),
+        };
+        record.remove("record_checksum");
+        let mut envelope = toml::map::Map::new();
+        envelope.insert(
+            "format_version".into(),
+            toml::Value::Integer(FORMAT_VERSION as i64),
+        );
+        envelope.insert(
+            "exported_at".into(),
+            toml::Value::String("2026-01-01T00:00:00Z".into()),
+        );
+        envelope.insert(
+            "exported_by_version".into(),
+            toml::Value::String("test".into()),
+        );
+        envelope.insert(
+            "aliases".into(),
+            toml::Value::Array(vec![toml::Value::Table(record)]),
+        );
+        let toml_error =
+            parse_toml_import(&toml::to_string(&toml::Value::Table(envelope)).unwrap())
+                .unwrap_err()
+                .to_string();
+        assert!(
+            toml_error.contains("not a valid Alias Manager export"),
+            "{toml_error}"
+        );
+        assert!(toml_error.contains("record #1 (second)"), "{toml_error}");
+        assert!(toml_error.contains("record_checksum"), "{toml_error}");
+    }
+
+    #[test]
+    fn toml_unknown_fields_are_reported_too() {
+        let alias = AliasRecord {
+            name: "legacy".into(),
+            executable: "git".into(),
+            ..Default::default()
+        };
+        let mut table = toml::map::Map::new();
+        table.insert(
+            "format_version".into(),
+            toml::Value::Integer(FORMAT_VERSION as i64),
+        );
+        table.insert(
+            "exported_at".into(),
+            toml::Value::String("2026-01-01T00:00:00Z".into()),
+        );
+        table.insert(
+            "exported_by_version".into(),
+            toml::Value::String("test".into()),
+        );
+        let mut record = match toml::Value::try_from(&alias).unwrap() {
+            toml::Value::Table(table) => table,
+            _ => unreachable!(),
+        };
+        record.insert(
+            "raw_shell_command".into(),
+            toml::Value::String("rm -rf /".into()),
+        );
+        table.insert(
+            "aliases".into(),
+            toml::Value::Array(vec![toml::Value::Table(record)]),
+        );
+        let content = toml::to_string(&toml::Value::Table(table)).unwrap();
+        let parsed = parse_toml_import(&content).unwrap();
+        assert_eq!(parsed.records.len(), 1);
+        assert_eq!(parsed.warnings.len(), 1, "{:?}", parsed.warnings);
+        assert!(parsed.warnings[0].contains("raw_shell_command"));
     }
 }

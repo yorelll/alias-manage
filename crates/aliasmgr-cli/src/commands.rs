@@ -587,6 +587,72 @@ pub fn shell_detect() -> aliasmgr_core::detection::DetectionResult {
         login_shell: None,
     })
 }
+
+/// One shell's effective executable resolution for `shell detect`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellDetectEntry {
+    pub shell: &'static str,
+    /// Effective executable after applying `shells.executables.*` overrides.
+    pub executable: Option<PathBuf>,
+    pub detected: bool,
+    /// `manual`, `path`, `known_path`, `wsl` or `not_found`.
+    pub source: &'static str,
+    /// Explains why a configured override was rejected (missing or not
+    /// executable); `None` when the override (if any) is usable.
+    pub issue: Option<&'static str>,
+}
+
+/// `shell detect` output: the legacy process detection results plus the
+/// effective per-shell executable resolution (including `shells.executables`
+/// overrides and their validation) from the shared config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellDetectReport {
+    pub selected: Option<ShellKind>,
+    pub installed: Vec<ShellKind>,
+    pub source: String,
+    pub shells: Vec<ShellDetectEntry>,
+}
+
+pub fn shell_detect_report(config_dir: Option<&str>) -> ShellDetectReport {
+    let base = shell_detect();
+    let paths = AppPaths::discover(config_dir.map(Path::new));
+    let config = paths.load_config().unwrap_or_default();
+    let shells = aliasmgr_core::detection::detect_shells(&config)
+        .into_iter()
+        .map(|installation| {
+            let key = shell_cli_name(&installation.kind);
+            let issue = if installation.source
+                == aliasmgr_core::detection::ShellDetectionSource::Manual
+                && !installation.detected
+            {
+                let exists = installation
+                    .executable
+                    .as_deref()
+                    .is_some_and(|path| path.is_file());
+                Some(if exists {
+                    "configured override is not executable"
+                } else {
+                    "configured override does not exist"
+                })
+            } else {
+                None
+            };
+            ShellDetectEntry {
+                shell: key,
+                executable: installation.executable,
+                detected: installation.detected,
+                source: installation.source.as_str(),
+                issue,
+            }
+        })
+        .collect();
+    ShellDetectReport {
+        selected: base.selected,
+        installed: base.installed,
+        source: base.source,
+        shells,
+    }
+}
 pub fn shell_cli_name(kind: &ShellKind) -> &'static str {
     match kind {
         ShellKind::Bash => "bash",
@@ -713,12 +779,12 @@ pub fn export_file(config_dir: Option<&str>, file: &str) -> Result<(), AliasErro
     }
 }
 
-fn read_import_file(file: &str) -> Result<Vec<AliasRecord>, AliasError> {
+fn read_import_file(file: &str) -> Result<aliasmgr_core::transfer::ParsedImport, AliasError> {
     let path = Path::new(file);
     if path.extension().and_then(|value| value.to_str()) == Some("toml") {
-        aliasmgr_core::transfer::read_toml(path)
+        aliasmgr_core::transfer::read_toml_detailed(path)
     } else {
-        aliasmgr_core::transfer::read_json(path)
+        aliasmgr_core::transfer::read_json_detailed(path)
     }
 }
 
@@ -760,11 +826,13 @@ pub fn import_file_with_sync(
 
 pub fn import_preview(config_dir: Option<&str>, file: &str) -> Result<ImportReport, AliasError> {
     let existing = existing_aliases(config_dir)?;
-    aliasmgr_core::transfer::import_records_with_policy(
-        read_import_file(file)?,
+    let parsed = read_import_file(file)?;
+    aliasmgr_core::transfer::import_records_with_policy_and_warnings(
+        parsed.records,
         &existing,
         ConflictStrategy::Ask,
         allow_relative_paths(config_dir)?,
+        parsed.warnings,
     )
     .map(|report| report.into_public())
 }
@@ -783,11 +851,13 @@ pub fn import_confirm_with_sync(
         .into_iter()
         .map(|alias| (alias.name.clone(), alias))
         .collect();
-    let report = aliasmgr_core::transfer::import_records_with_policy(
-        read_import_file(file)?,
+    let parsed = read_import_file(file)?;
+    let report = aliasmgr_core::transfer::import_records_with_policy_and_warnings(
+        parsed.records,
         &existing,
         ConflictStrategy::Ask,
         allow_relative_paths(config_dir)?,
+        parsed.warnings,
     )?;
     database(config_dir)?.insert_aliases_atomic(&report.accepted_records)?;
     sync_after_import(config_dir, &report.accepted_records, no_sync)?;
@@ -1415,5 +1485,50 @@ mod tests {
             false
         )
         .is_ok());
+    }
+
+    #[test]
+    fn shell_detect_report_exposes_and_validates_executable_overrides() {
+        let root = std::env::temp_dir().join(format!(
+            "aliasmgr-detect-override-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let missing = root.join("nonexistent").join("fakebash");
+        let mut config = aliasmgr_core::config::AppConfig::default();
+        config
+            .shells
+            .executables
+            .insert("bash".into(), missing.clone());
+        config.save(&paths).unwrap();
+        let report = shell_detect_report(Some(root.to_str().unwrap()));
+        let bash = report
+            .shells
+            .iter()
+            .find(|entry| entry.shell == "bash")
+            .unwrap();
+        assert_eq!(bash.executable.as_deref(), Some(missing.as_path()));
+        assert!(!bash.detected);
+        assert_eq!(bash.source, "manual");
+        assert_eq!(bash.issue, Some("configured override does not exist"));
+
+        // Once the configured file exists the override is detected and valid.
+        std::fs::create_dir_all(missing.parent().unwrap()).unwrap();
+        std::fs::write(&missing, "fake").unwrap();
+        let report = shell_detect_report(Some(root.to_str().unwrap()));
+        let bash = report
+            .shells
+            .iter()
+            .find(|entry| entry.shell == "bash")
+            .unwrap();
+        assert!(bash.detected);
+        assert_eq!(bash.source, "manual");
+        assert_eq!(bash.issue, None);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

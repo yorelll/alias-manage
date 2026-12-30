@@ -420,6 +420,26 @@ pub(crate) fn detect_shells_in(
         .collect()
 }
 
+/// True when `path` is a regular file the current platform can execute
+/// (on Unix the owner/group/other execute bits must be set; Windows relies on
+/// the file extension and file presence).
+pub fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 fn detect_one(
     config: &AppConfig,
     environment: &DetectionEnvironment,
@@ -428,10 +448,10 @@ fn detect_one(
 ) -> ShellInstallation {
     let key = kind.as_str();
     if let Some(executable) = config.shells.executables.get(key) {
-        // A configured path is authoritative: if it does not exist, report the
-        // shell as not detected instead of silently falling back to another
-        // installation the user did not choose.
-        let detected = executable.is_file();
+        // A configured path is authoritative: if it does not exist or is not
+        // executable, report the shell as not detected instead of silently
+        // falling back to another installation the user did not choose.
+        let detected = is_executable_file(executable);
         let wsl = detected && is_wsl_bash(executable, environment);
         return installation(
             kind,

@@ -127,6 +127,11 @@ pub struct UninstallLoaderTarget {
     /// written under `<profile parent>/backups/rc` with the configured keep).
     pub will_backup: bool,
     pub backup_dir: Option<PathBuf>,
+    /// True for a path that is not a current configured/default target: a
+    /// legacy config-root fallback profile or a previously used profile path
+    /// kept in `shells.previous_profiles`. Missing legacy targets are omitted
+    /// from the plan so previews never list profiles that do not exist.
+    pub legacy_profile: bool,
 }
 
 impl UninstallLoaderTarget {
@@ -306,25 +311,56 @@ pub fn plan_uninstall_with_home(
     home: Option<&Path>,
 ) -> UninstallPlan {
     let mut loaders: Vec<UninstallLoaderTarget> = Vec::new();
-    for shell in SHELLS {
-        for candidate in integration::loader_candidates_with_home(config, paths, shell, home) {
-            if let Some(existing) = loaders
-                .iter_mut()
-                .find(|entry| integration::same_loader_target(&entry.target, &candidate.path))
-            {
-                if !existing.shells.iter().any(|name| name == shell) {
-                    existing.shells.push(shell.to_string());
-                }
-                continue;
+    let mut push_candidate = |shell: &str, path: PathBuf, legacy_profile: bool| {
+        if let Some(existing) = loaders
+            .iter_mut()
+            .find(|entry| integration::same_loader_target(&entry.target, &path))
+        {
+            if !existing.shells.iter().any(|name| name == shell) {
+                existing.shells.push(shell.to_string());
             }
-            loaders.push(UninstallLoaderTarget {
-                shells: vec![shell.to_string()],
-                target: candidate.path,
-                state: UninstallBlockState::Missing,
-                will_remove_block: false,
-                will_backup: false,
-                backup_dir: None,
-            });
+            // A path that is also a current configured/default target is not
+            // treated as legacy, so a present block is never hidden.
+            if !legacy_profile {
+                existing.legacy_profile = false;
+            }
+            return;
+        }
+        loaders.push(UninstallLoaderTarget {
+            shells: vec![shell.to_string()],
+            target: path,
+            state: UninstallBlockState::Missing,
+            will_remove_block: false,
+            will_backup: false,
+            backup_dir: None,
+            legacy_profile,
+        });
+    };
+    for shell in SHELLS {
+        let configured = match shell {
+            "bash" => config.shells.bash_rc_path.as_deref(),
+            "zsh" => config.shells.zsh_rc_path.as_deref(),
+            "powershell5" => config.shells.powershell5_profile_path.as_deref(),
+            "powershell7" => config.shells.powershell7_profile_path.as_deref(),
+            _ => None,
+        };
+        for candidate in integration::loader_candidates_with_home(config, paths, shell, home) {
+            // The config-root fallback is only a legacy target; a candidate
+            // explicitly configured by the user is a current target.
+            let is_fallback = match shell {
+                "bash" => candidate.path == paths.root.join(".bashrc"),
+                "zsh" => candidate.path == paths.root.join(".zshrc"),
+                _ => false,
+            } && configured != Some(candidate.path.as_path());
+            push_candidate(shell, candidate.path, is_fallback);
+        }
+        // Paths where a loader was installed before an override was cleared or
+        // changed stay in `shells.previous_profiles`; visit them so orphaned
+        // marker blocks are reported and removed by uninstall.
+        if let Some(previous) = config.shells.previous_profiles.get(shell) {
+            for path in previous {
+                push_candidate(shell, path.clone(), true);
+            }
         }
     }
 
@@ -390,6 +426,11 @@ pub fn plan_uninstall_with_home(
         loader.will_remove_block = will_remove_block;
         loader.will_backup = will_backup;
     }
+    // Missing legacy fallback/history candidates have nothing to remove and
+    // would only repeat identical "no managed block" rows in previews.
+    loaders.retain(|loader| {
+        !(loader.legacy_profile && matches!(loader.state, UninstallBlockState::Missing))
+    });
 
     let root = paths.root.clone();
     let generated_files = existing_generated_files(&root);
@@ -404,7 +445,17 @@ pub fn plan_uninstall_with_home(
     };
     let config_file = paths.config_file();
     let config_exists = config_file.exists();
-    let retained_backups = existing_backup_dirs(&root);
+    // Retained backups include config-root backup directories and the real
+    // per-profile RC backup directories (`<profile parent>/backups/rc`, e.g.
+    // `$HOME/backups/rc`) that exist next to planned profiles.
+    let mut retained_backups = existing_backup_dirs(&root);
+    for loader in &loaders {
+        if let Some(dir) = &loader.backup_dir {
+            if dir.exists() && !retained_backups.iter().any(|existing| existing == dir) {
+                retained_backups.push(dir.clone());
+            }
+        }
+    }
 
     UninstallPlan {
         mode,
@@ -581,6 +632,23 @@ pub fn apply_uninstall_with_home(
         report.retained_files = existing_managed_data_files(&paths.root);
     }
     report.retained_backups = existing_backup_dirs(&paths.root);
+    // Shell integration was removed: clear the persisted enabled intent so a
+    // subsequent GUI/CLI/TUI launch shows the "not configured" state instead
+    // of reporting enabled shells with missing loaders. config.toml itself is
+    // kept (and an unparseable config is left untouched).
+    if let Ok(mut updated) = paths.load_config() {
+        if !updated.shells.enabled.is_empty() {
+            updated.shells.enabled.clear();
+            if let Err(error) = updated.save(paths) {
+                report.errors.push(issue(
+                    "config_update_failed",
+                    None,
+                    Some(paths.config_file()),
+                    error.to_string(),
+                ));
+            }
+        }
+    }
     Ok(report)
 }
 
@@ -1472,6 +1540,176 @@ mod tests {
         assert!(guard_missing_generated(&root.join("missing.sh")));
         fs::write(root.join("present.sh"), "x").unwrap();
         assert!(!guard_missing_generated(&root.join("present.sh")));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn missing_legacy_fallback_profiles_are_omitted_from_the_plan() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = HomeGuard::new("legacy-fallback");
+        let root = temp_root("legacy-fallback");
+        let _ = home;
+        let config = isolated_config(&root);
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Retain);
+        assert!(
+            plan.loaders
+                .iter()
+                .all(|loader| loader.target != root.join(".bashrc")),
+            "absent config-root fallback must not be listed: {:?}",
+            plan.loaders
+        );
+        assert!(
+            plan.loaders
+                .iter()
+                .all(|loader| loader.target != root.join(".zshrc")),
+            "absent config-root fallback must not be listed: {:?}",
+            plan.loaders
+        );
+        // The real (home) default candidate is still reported as missing.
+        assert!(plan.loaders.iter().any(|loader| loader
+            .shells
+            .iter()
+            .any(|shell| shell == "bash")
+            && loader.state == UninstallBlockState::Missing));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn previous_profile_paths_are_previewed_and_cleaned_by_uninstall() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("previous-profile");
+        let root = temp_root("previous-profile");
+        seed_managed_files(&root);
+        let current = root.join("ps7-current.ps1");
+        let old = root.join("ps7-old.ps1");
+        write_managed_profile(
+            &old,
+            "user before
+",
+            "user after
+",
+        );
+        fs::write(
+            &current, "current
+",
+        )
+        .unwrap();
+        let mut config = isolated_config(&root);
+        config.shells.powershell7_profile_path = Some(current.clone());
+        config
+            .shells
+            .previous_profiles
+            .insert("powershell7".into(), vec![old.clone()]);
+        config.shells.enabled = vec!["powershell7".into()];
+        config.save(&paths(&root)).unwrap();
+
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Retain);
+        let orphan = plan
+            .loaders
+            .iter()
+            .find(|loader| loader.target == old)
+            .expect("previous profile with a marker block must be listed");
+        assert_eq!(orphan.shells, vec!["powershell7".to_string()]);
+        assert_eq!(orphan.state, UninstallBlockState::Present);
+        assert!(orphan.will_remove_block);
+        assert!(orphan.legacy_profile);
+
+        let report = apply_uninstall(&paths(&root), &config, UninstallMode::Retain).unwrap();
+        assert!(report.is_success());
+        assert!(report.removed_loader_blocks.contains(&old));
+        let cleaned = fs::read_to_string(&old).unwrap();
+        assert!(!cleaned.contains(START_MARKER));
+        assert!(cleaned.contains("user before"));
+        assert!(cleaned.contains("user after"));
+        // A missing previous profile is harmless and never listed.
+        let gone = root.join("ps7-gone.ps1");
+        let mut config = paths(&root).load_config().unwrap();
+        config
+            .shells
+            .previous_profiles
+            .insert("powershell7".into(), vec![old.clone(), gone.clone()]);
+        let plan = plan_uninstall(&paths(&root), &config, UninstallMode::Retain);
+        assert!(plan.loaders.iter().all(|loader| loader.target != gone));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn existing_profile_rc_backup_directory_is_reported_as_retained() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = HomeGuard::new("profile-backups");
+        let root = temp_root("profile-backups");
+        let config = AppConfig::default();
+        let rc = home.root.join(".bashrc");
+        write_managed_profile(
+            &rc, "user
+", "",
+        );
+        let backup_dir = home.root.join("backups").join("rc");
+        fs::create_dir_all(&backup_dir).unwrap();
+        fs::write(
+            backup_dir.join("rc-1.bak"),
+            "old
+",
+        )
+        .unwrap();
+        let plan = plan_uninstall_with_home(
+            &paths(&root),
+            &config,
+            UninstallMode::Retain,
+            Some(&home.root),
+        );
+        assert!(
+            plan.retained_backups.contains(&backup_dir),
+            "real RC backup directory must be listed: {:?}",
+            plan.retained_backups
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn apply_uninstall_clears_enabled_shells_and_keeps_other_config() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("clear-enabled");
+        let root = temp_root("clear-enabled");
+        seed_managed_files(&root);
+        let rc = root.join("bashrc");
+        write_managed_profile(
+            &rc, "user
+", "",
+        );
+        let mut config = isolated_config(&root);
+        config.runtime.language = "zh".into();
+        config.shells.enabled = vec!["bash".into(), "powershell7".into()];
+        config.save(&paths(&root)).unwrap();
+
+        let report = apply_uninstall(&paths(&root), &config, UninstallMode::Retain).unwrap();
+        assert!(report.is_success());
+        let reloaded = paths(&root).load_config().unwrap();
+        assert!(
+            reloaded.shells.enabled.is_empty(),
+            "uninstall must clear enabled intent so the app returns to 'not configured'"
+        );
+        assert_eq!(reloaded.runtime.language, "zh");
+        assert_eq!(reloaded.backups.rc_keep, 3);
+        assert!(root.join("config.toml").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn uninstall_leaves_an_unparseable_config_toml_untouched() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("invalid-config-untouched");
+        let root = temp_root("invalid-config-untouched");
+        seed_managed_files(&root);
+        let malformed = "not = [valid toml
+";
+        fs::write(root.join("config.toml"), malformed).unwrap();
+        let report = apply_uninstall_for(&paths(&root), UninstallMode::Retain).unwrap();
+        assert!(report.is_success());
+        assert_eq!(
+            fs::read_to_string(root.join("config.toml")).unwrap(),
+            malformed
+        );
         let _ = fs::remove_dir_all(root);
     }
 }

@@ -6,6 +6,7 @@
 
 use crate::{
     config::AppPaths,
+    detection,
     error::AliasError,
     integration,
     model::{AliasRecord, ShellKind},
@@ -280,6 +281,86 @@ pub fn diagnose(
             findings.push(value);
         }
         Ok(config) => {
+            // `shells.executables.*` overrides are authoritative for detection,
+            // so an override that is missing or not executable must be
+            // reported instead of silently leaving the shell "not detected".
+            for (name, path) in &config.shells.executables {
+                let Some(kind) = ShellKind::parse_supported(name) else {
+                    continue;
+                };
+                if !path.is_file() {
+                    let mut value = finding(
+                        Some(kind.clone()),
+                        "warning",
+                        "executable_override_missing",
+                        format!(
+                            "Shell {} 可执行文件覆盖路径不存在: {}",
+                            shell_label(&kind),
+                            path.display()
+                        ),
+                    );
+                    value.action = Some("修正或清除 shells.executables 覆盖".into());
+                    value.detail = Some(format!("shells.executables.{name} = {}", path.display()));
+                    findings.push(value);
+                } else if !detection::is_executable_file(path) {
+                    let mut value = finding(
+                        Some(kind.clone()),
+                        "warning",
+                        "executable_override_not_executable",
+                        format!(
+                            "Shell {} 可执行文件覆盖路径不可执行: {}",
+                            shell_label(&kind),
+                            path.display()
+                        ),
+                    );
+                    value.action = Some("修正文件权限或清除 shells.executables 覆盖".into());
+                    value.detail = Some(format!("shells.executables.{name} = {}", path.display()));
+                    findings.push(value);
+                }
+            }
+            // Marker blocks left at profiles recorded before an override was
+            // cleared or changed are still removable; surface them so users
+            // know uninstall will clean the old location too.
+            for (name, previous) in &config.shells.previous_profiles {
+                let Some(kind) = ShellKind::parse_supported(name) else {
+                    continue;
+                };
+                let current = integration::loader_target(&config, &paths, kind.as_str())
+                    .ok()
+                    .map(|target| target.path);
+                for path in previous {
+                    if current.as_deref() == Some(path.as_path()) {
+                        continue;
+                    }
+                    let Ok(content) = std::fs::read_to_string(path) else {
+                        continue;
+                    };
+                    match common::loader_position(&content) {
+                        Ok(common::LoaderPosition::Missing) => {}
+                        Ok(_) => {
+                            let mut value = finding(
+                                Some(kind.clone()),
+                                "warning",
+                                "legacy_loader_block",
+                                format!("旧配置位置仍有 Alias Manager 标记块: {}", path.display()),
+                            );
+                            value.action =
+                                Some("运行 aliasmgr uninstall 清理旧位置的标记块".into());
+                            value.detail = Some(format!(
+                                "shell: {}; profile: {}",
+                                kind.as_str(),
+                                path.display()
+                            ));
+                            findings.push(value);
+                        }
+                        Err(_) => {
+                            let mut value = loader_read_finding(&kind, &AliasError::UnsafePath);
+                            value.detail = Some(format!("profile: {}", path.display()));
+                            findings.push(value);
+                        }
+                    }
+                }
+            }
             // Enabled shells are exactly what the startup banner checks: an
             // enabled shell whose loader is invalid or missing must produce a
             // Doctor finding too, even when no alias targets it yet.
@@ -633,5 +714,133 @@ mod tests {
             "该 Shell 已无别名；请手动删除对应生成文件，或创建别名后重新同步"
         );
         assert!(STALE_ACTION_MANUAL.contains("删除"));
+    }
+
+    #[test]
+    fn missing_executable_override_is_reported_by_doctor() {
+        let root = temp_root("exec-missing");
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let missing = root.join("does-not-exist").join("fakebash");
+        let mut config = crate::config::AppConfig::default();
+        config
+            .shells
+            .executables
+            .insert("bash".into(), missing.clone());
+        config.save(&paths).unwrap();
+        let database = Database::open(root.join("aliases.db")).unwrap();
+        let findings = diagnose(&root, true, &database, &[]).unwrap();
+        let finding = findings
+            .iter()
+            .find(|finding| finding.code == "executable_override_missing")
+            .unwrap_or_else(|| {
+                panic!("missing executable override must be reported: {findings:?}")
+            });
+        assert_eq!(finding.severity, "warning");
+        assert_eq!(finding.shell, Some(ShellKind::Bash));
+        assert!(finding.message.contains("fakebash"));
+        assert!(finding
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("shells.executables.bash"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_executable_override_is_reported_and_not_detected() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("exec-no-bit");
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let path = root.join("fakebash");
+        std::fs::write(
+            &path,
+            "#!/bin/sh
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut config = crate::config::AppConfig::default();
+        config
+            .shells
+            .executables
+            .insert("bash".into(), path.clone());
+        config.save(&paths).unwrap();
+        assert!(!detection::is_executable_file(&path));
+        assert!(!detection::detect_shell(&config, &ShellKind::Bash).detected);
+        let database = Database::open(root.join("aliases.db")).unwrap();
+        let findings = diagnose(&root, true, &database, &[]).unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.code == "executable_override_not_executable"),
+            "{findings:?}"
+        );
+        // Making it executable clears the finding and detects the shell.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(detection::is_executable_file(&path));
+        assert!(detection::detect_shell(&config, &ShellKind::Bash).detected);
+        let findings = diagnose(&root, true, &database, &[]).unwrap();
+        assert!(!findings
+            .iter()
+            .any(|finding| finding.code == "executable_override_not_executable"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_loader_block_at_previous_profile_path_is_reported() {
+        let root = temp_root("legacy-block");
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = AppPaths { root: root.clone() };
+        let old = root.join("old-profile.ps1");
+        let new = root.join("new-profile.ps1");
+        let loader = common::render_loader(&paths.generated_path("powershell7"));
+        std::fs::write(
+            &old,
+            common::install_loader(
+                "user
+", &loader,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &new, "user
+",
+        )
+        .unwrap();
+        let mut config = crate::config::AppConfig::default();
+        config.shells.powershell7_profile_path = Some(new.clone());
+        config
+            .shells
+            .previous_profiles
+            .insert("powershell7".into(), vec![old.clone()]);
+        config.save(&paths).unwrap();
+        let database = Database::open(root.join("aliases.db")).unwrap();
+        let findings = diagnose(&root, true, &database, &[]).unwrap();
+        let finding = findings
+            .iter()
+            .find(|finding| finding.code == "legacy_loader_block")
+            .unwrap_or_else(|| panic!("legacy block must be reported: {findings:?}"));
+        assert_eq!(finding.severity, "warning");
+        assert_eq!(finding.shell, Some(ShellKind::PowerShell7));
+        assert!(finding
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("old-profile.ps1"));
+        // Once the block is gone (for example after uninstall), the finding clears.
+        std::fs::write(
+            &old, "user
+",
+        )
+        .unwrap();
+        let findings = diagnose(&root, true, &database, &[]).unwrap();
+        assert!(!findings
+            .iter()
+            .any(|finding| finding.code == "legacy_loader_block"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -24,6 +24,9 @@
 ; - Missing helper or non-zero helper exit shows a warning with residual
 ;   locations in interactive mode (DetailPrint only when silent/passive) and
 ;   the uninstall continues. No user paths or environment values are logged.
+; - Interaction prompts are bilingual: `$LANGUAGE == 2052` (SimpChinese) shows
+;   Simplified Chinese, everything else shows English. The installer declares
+;   `languages: ["English", "SimpChinese"]` so built-in NSIS pages localize too.
 
 !ifndef ALIASMGR_INSTALLER_HOOKS_INCLUDED
 !define ALIASMGR_INSTALLER_HOOKS_INCLUDED
@@ -85,7 +88,13 @@ Var AliasMgrIsUpdate
   ${AndIf} $AliasMgrPurgeOption == "1"
     StrCpy $AliasMgrCleanupMode "purge"
   ${ElseIf} $AliasMgrInteractive == "1"
-    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON1|MB_TOPMOST "Choose how to handle your Alias Manager data.$\r$\n$\r$\nYes - Keep data (recommended, default)$\r$\nRemoves Alias Manager loader blocks from your shell profiles and KEEPS generated files, aliases.db, aliases.db.open.lock, operation.journal, config.toml and backups. Existing shell aliases keep working.$\r$\n$\r$\nNo - Delete alias data (purge)$\r$\nAlso deletes generated definition files, aliases.db, aliases.db.open.lock and operation.journal. Backups, config.toml and all referenced target files are kept.$\r$\n$\r$\nThe Alias Manager application files are uninstalled either way." IDNO aliasmgr_purge_data IDCANCEL aliasmgr_keep_data
+    ; zh-CN (Simplified Chinese, language id 2052) gets a Chinese prompt so the
+    ; Retain/Purge decision is never presented only in English.
+    ${If} $LANGUAGE == 2052
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON1|MB_TOPMOST "选择如何处理 Alias Manager 数据。$\r$\n$\r$\n“是” - 保留数据（推荐，默认）$\r$\n从 Shell 配置文件中移除 Alias Manager 加载器片段，并保留生成文件、aliases.db、aliases.db.open.lock、operation.journal、config.toml 和备份。现有 Shell 别名继续可用。$\r$\n$\r$\n“否” - 删除别名数据（清除）$\r$\n还会删除生成的别名定义文件、aliases.db、aliases.db.open.lock 和 operation.journal。备份、config.toml 以及所有被引用的目标文件都会保留。$\r$\n$\r$\n无论选择哪项，Alias Manager 程序文件都会被卸载。" IDNO aliasmgr_purge_data IDCANCEL aliasmgr_keep_data
+    ${Else}
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON1|MB_TOPMOST "Choose how to handle your Alias Manager data.$\r$\n$\r$\nYes - Keep data (recommended, default)$\r$\nRemoves Alias Manager loader blocks from your shell profiles and KEEPS generated files, aliases.db, aliases.db.open.lock, operation.journal, config.toml and backups. Existing shell aliases keep working.$\r$\n$\r$\nNo - Delete alias data (purge)$\r$\nAlso deletes generated definition files, aliases.db, aliases.db.open.lock and operation.journal. Backups, config.toml and all referenced target files are kept.$\r$\n$\r$\nThe Alias Manager application files are uninstalled either way." IDNO aliasmgr_purge_data IDCANCEL aliasmgr_keep_data
+    ${EndIf}
     ; IDYES (default) and any unexpected return keep data.
     Goto aliasmgr_choose_done
   aliasmgr_purge_data:
@@ -99,7 +108,11 @@ Var AliasMgrIsUpdate
   ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
     DetailPrint "Alias Manager cleanup helper missing: no loader blocks or alias data were changed."
     ${If} $AliasMgrInteractive == "1"
-      MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager cleanup could not run because the installed helper ($INSTDIR\${MAINBINARYNAME}.exe) is missing.$\r$\n$\r$\nNo loader blocks or alias data were changed. Check your shell profiles for Alias Manager markers and review %LOCALAPPDATA%\alias-manager (aliases.db, aliases.db.open.lock, generated\, operation.journal). config.toml, backups\ and referenced target files were not touched."
+      ${If} $LANGUAGE == 2052
+        MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager 清理无法运行，因为已安装的清理程序（$INSTDIR\${MAINBINARYNAME}.exe）缺失。$\r$\n$\r$\n未更改任何加载器片段或别名数据。请检查 Shell 配置文件是否残留 Alias Manager 标记，并查看 %LOCALAPPDATA%\alias-manager（aliases.db、aliases.db.open.lock、generated\、operation.journal）。config.toml、backups\ 和被引用的目标文件未被改动。"
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager cleanup could not run because the installed helper ($INSTDIR\${MAINBINARYNAME}.exe) is missing.$\r$\n$\r$\nNo loader blocks or alias data were changed. Check your shell profiles for Alias Manager markers and review %LOCALAPPDATA%\alias-manager (aliases.db, aliases.db.open.lock, generated\, operation.journal). config.toml, backups\ and referenced target files were not touched."
+      ${EndIf}
     ${EndIf}
     Goto aliasmgr_cleanup_done
   ${EndIf}
@@ -115,7 +128,11 @@ Var AliasMgrIsUpdate
   StrCmp $AliasMgrCleanupExit "0" aliasmgr_cleanup_ok
     DetailPrint "Alias Manager cleanup failed (exit code $AliasMgrCleanupExit); application files will still be removed."
     ${If} $AliasMgrInteractive == "1"
-      MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager cleanup did not finish (exit code $AliasMgrCleanupExit).$\r$\n$\r$\nThe Alias Manager application files will still be removed, but some cleanup may be incomplete:$\r$\n- shell profiles: check Bash/Zsh/PowerShell profile files for leftover Alias Manager markers$\r$\n- alias data: %LOCALAPPDATA%\alias-manager (aliases.db, aliases.db.open.lock, generated\, operation.journal)$\r$\n- kept on purpose: config.toml, backups\ and every referenced target file$\r$\n$\r$\nFix the problem (for example an unreadable or malformed profile) and run the cleanup again, or reinstall Alias Manager and use its Uninstall screen. A summary log may be at %TEMP%\aliasmgr-uninstall.log."
+      ${If} $LANGUAGE == 2052
+        MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager 清理未完成（退出代码 $AliasMgrCleanupExit）。$\r$\n$\r$\nAlias Manager 程序文件仍会被移除，但部分清理可能不完整：$\r$\n- Shell 配置文件：检查 Bash/Zsh/PowerShell 配置文件中是否有残留的 Alias Manager 标记$\r$\n- 别名数据：%LOCALAPPDATA%\alias-manager（aliases.db、aliases.db.open.lock、generated\、operation.journal）$\r$\n- 有意保留：config.toml、backups\ 和所有被引用的目标文件$\r$\n$\r$\n修复问题（例如配置文件不可读或格式错误）后重新运行清理，或重新安装 Alias Manager 并使用其卸载界面。摘要日志可能位于 %TEMP%\aliasmgr-uninstall.log。"
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager cleanup did not finish (exit code $AliasMgrCleanupExit).$\r$\n$\r$\nThe Alias Manager application files will still be removed, but some cleanup may be incomplete:$\r$\n- shell profiles: check Bash/Zsh/PowerShell profile files for leftover Alias Manager markers$\r$\n- alias data: %LOCALAPPDATA%\alias-manager (aliases.db, aliases.db.open.lock, generated\, operation.journal)$\r$\n- kept on purpose: config.toml, backups\ and every referenced target file$\r$\n$\r$\nFix the problem (for example an unreadable or malformed profile) and run the cleanup again, or reinstall Alias Manager and use its Uninstall screen. A summary log may be at %TEMP%\aliasmgr-uninstall.log."
+      ${EndIf}
     ${EndIf}
     Goto aliasmgr_cleanup_done
 
