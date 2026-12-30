@@ -4988,6 +4988,18 @@ test("M-07/M-08: import report counts only independent warnings and separates co
     "Security-sensitive field ignored: raw_shell_command (record #1 (a)); raw shell commands are never imported",
   ]);
   assert.equal(unknown.counts.warnings, 2);
+  // Nit fix: unknown top-level envelope keys are localized in EN and ZH.
+  const topLevel = normalizeImportReport({
+    imported: [],
+    warnings: ["unknown top-level field ignored: future_top_level"],
+  });
+  assert.deepEqual(importReportView(topLevel, "en").warnings, [
+    "Unknown top-level field ignored: future_top_level",
+  ]);
+  assert.deepEqual(importReportView(topLevel, "zh").warnings, [
+    "已忽略未知顶层字段：future_top_level",
+  ]);
+  assert.equal(importReportView(topLevel, "zh").counts.warnings, 1);
   // Raw-command target records explain why they were skipped too.
   const raw = importReportView(normalizeImportReport({
     unsupported: ["raw"],
@@ -5046,6 +5058,22 @@ test("M-07/M-08: import report counts only independent warnings and separates co
       { name: "a", reason: "advanced shell mode is not supported" },
     ],
   );
+
+  // Nit fix: skipped-name matching mirrors backend sanitized_name (no trim,
+  // control characters stripped) while the row keeps its trimmed display name.
+  for (const [rawName, warning] of [
+    [" bad", "invalid alias rejected:  bad (invalid alias name)"],
+    [" bad", "invalid alias rejected:  bad (invalid alias name)"],
+  ] as const) {
+    const display = rawName.trim();
+    const report = normalizeImportReport({ skipped: [rawName], warnings: [warning] });
+    const view = importReportView(report, "en");
+    assert.deepEqual(view.entries, [{ name: display, reason: `invalid alias name: '${display}'` }], rawName);
+    assert.deepEqual(view.warnings, [], `warning must not be duplicated as independent: ${rawName}`);
+    const zh = importReportView(report, "zh");
+    assert.deepEqual(zh.entries, [{ name: display, reason: `别名名称无效：'${display}'` }], rawName);
+    assert.deepEqual(zh.warnings, [], rawName);
+  }
 
   // All-conflict file: Skipped list explains everything, Warnings is empty.
   const allConflict = normalizeImportReport({

@@ -248,7 +248,9 @@ fn sanitize_serde_detail(detail: &str) -> String {
     for marker in ["invalid type: ", "invalid value: "] {
         if let Some(pos) = out.find(marker) {
             let rest = &out[pos + marker.len()..];
-            if let Some(comma) = rest.find(", expected ") {
+            // The rejected value may itself contain ", expected " (for example
+            // a quoted string); the genuine separator is the last one.
+            if let Some(comma) = rest.rfind(", expected ") {
                 let before = &rest[..comma];
                 const KINDS: [&str; 12] = [
                     "floating point",
@@ -1933,6 +1935,20 @@ mod tests {
         );
         assert!(!error.contains("hunter2"), "secret leaked: {error}");
         assert!(!error.contains("PASSWORD="), "secret leaked: {error}");
+
+        // A rejected value that itself contains `, expected ` must not leak its
+        // tail after the first (inner) separator.
+        let mut tricky = full_record_json("tricky");
+        tricky["environment"] = serde_json::json!("TOKEN=foo, expected a map HUNTER2");
+        let error = parse_json_import(&envelope_with_records_json(serde_json::json!([tricky])))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("invalid type: string, expected a map"),
+            "{error}"
+        );
+        assert!(!error.contains("HUNTER2"), "secret tail leaked: {error}");
+        assert!(!error.contains("TOKEN="), "secret leaked: {error}");
 
         // Unknown enum variants must not echo their literal.
         let mut shells_bad = full_record_json("shellbad");

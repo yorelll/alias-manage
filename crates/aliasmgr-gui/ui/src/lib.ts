@@ -2263,29 +2263,34 @@ function escapeRegExp(value: string): string {
  * whole prefix + name (instead of substring matching) prevents a short name
  * such as `gs` from consuming a warning that belongs to `gst`.
  */
-function importWarningReasonForName(warning: string, name: string, language: Language): string | null {
+function importWarningReasonForName(
+  warning: string,
+  matchName: string,
+  language: Language,
+  displayName: string = matchName,
+): string | null {
   const conflict = "name conflict skipped: ";
-  if (warning === `${conflict}${name}`) return t(language, "import.skipNameConflict");
+  if (warning === `${conflict}${matchName}`) return t(language, "import.skipNameConflict");
   const invalid = "invalid alias rejected: ";
-  if (warning === `${invalid}${name}`) return t(language, "import.skipInvalidAlias");
-  if (warning.startsWith(`${invalid}${name} (`) && warning.endsWith(")")) {
+  if (warning === `${invalid}${matchName}`) return t(language, "import.skipInvalidAlias");
+  if (warning.startsWith(`${invalid}${matchName} (`) && warning.endsWith(")")) {
     // The parenthesized detail is backend text; map the common validation
     // reasons to localized copy and keep anything else as the fallback.
-    const detail = warning.slice(`${invalid}${name} (`.length, -1).trim();
+    const detail = warning.slice(`${invalid}${matchName} (`.length, -1).trim();
     if (detail === "invalid alias name") {
-      return t(language, "import.skipInvalidAliasName", { name });
+      return t(language, "import.skipInvalidAliasName", { name: displayName });
     }
     const localizedDetail = detail === "invalid alias record";
     return localizedDetail || !detail ? t(language, "import.skipInvalidAlias") : detail;
   }
   const relative = "relative path requires a selected base directory: ";
-  if (warning === `${relative}${name}`) return t(language, "import.skipRelativeBase");
+  if (warning === `${relative}${matchName}`) return t(language, "import.skipRelativeBase");
   const relativeWorkingDirectory = "relative working directory requires allow_relative_paths: ";
-  if (warning === `${relativeWorkingDirectory}${name}`) {
+  if (warning === `${relativeWorkingDirectory}${matchName}`) {
     return t(language, "import.skipRelativeWorkingDirectory");
   }
   const platform = "target path cannot run on this platform: ";
-  if (warning.startsWith(`${platform}${name} (`) && warning.endsWith(")")) {
+  if (warning.startsWith(`${platform}${matchName} (`) && warning.endsWith(")")) {
     return t(language, "import.skipPlatformTarget");
   }
   return null;
@@ -2304,16 +2309,22 @@ export function importSkipEntries(report: ImportReport, language: Language = DEF
       inlineReason = trimmed.slice(separator + 2).trim() || null;
     }
     if (inlineReason) return { name, reason: inlineReason };
+    // Backend warnings quote the sanitized record name, not the raw skipped
+    // value (which may carry leading spaces or control characters).
+    const matchName = normalizeImportWarningName(value);
     let index = warnings.findIndex((warning, position) => (
-      !used.has(position) && importWarningReasonForName(warning, name, language) !== null
+      !used.has(position) && importWarningReasonForName(warning, matchName, language, name) !== null
     ));
     if (index < 0) {
-      const matcher = new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(name)}([^A-Za-z0-9_-]|$)`, "i");
+      const matcher = new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(matchName)}([^A-Za-z0-9_-]|$)`, "i");
       index = warnings.findIndex((warning, position) => !used.has(position) && matcher.test(warning));
     }
     if (index >= 0) {
       used.add(index);
-      return { name, reason: importWarningReasonForName(warnings[index], name, language) ?? warnings[index] };
+      return {
+        name,
+        reason: importWarningReasonForName(warnings[index], matchName, language, name) ?? warnings[index],
+      };
     }
     return { name, reason: null };
   });
@@ -2365,7 +2376,8 @@ function importSkippedWarning(warning: string, skippedNames: string[], unsupport
   if (unsupportedNames.some((name) => importUnsupportedReasonCode(warning, normalizeImportWarningName(name)) !== null)) {
     return true;
   }
-  return skippedNames.some((name) => {
+  // Backend warnings use sanitized names while report.skipped keeps raw names.
+  return skippedNames.map(normalizeImportWarningName).some((name) => {
     if (prefixes.some((prefix) => warning === `${prefix}${name}`)) return true;
     const invalid = "invalid alias rejected: ";
     if (warning.startsWith(`${invalid}${name} (`) && warning.endsWith(")")) return true;
@@ -2400,7 +2412,7 @@ export function importUnsupportedEntries(report: ImportReport, language: Languag
  * warnings (omitted secrets, renamed records, platform targets) stand out.
  */
 export function importIndependentWarnings(report: ImportReport, language: Language = DEFAULT_LANGUAGE): string[] {
-  const skippedNames = report.skipped.map((value) => value.trim());
+  const skippedNames = report.skipped;
   const unsupportedNames = report.unsupported;
   const platform = "target path cannot run on this platform: ";
   const sensitive = "sensitive environment variable omitted: ";
@@ -2409,6 +2421,10 @@ export function importIndependentWarnings(report: ImportReport, language: Langua
     .map((warning) => warning.trim())
     .filter((warning) => warning.length > 0 && !importSkippedWarning(warning, skippedNames, unsupportedNames))
     .map((warning) => {
+      const topLevelUnknown = /^unknown top-level field ignored: (.+)$/.exec(warning);
+      if (topLevelUnknown) {
+        return t(language, "import.warnUnknownTopLevel", { field: topLevelUnknown[1] });
+      }
       const unknown = /^unknown field ignored: (.+) on (record #\d+(?: \(.*\))?)$/.exec(warning);
       if (unknown) {
         return t(language, "import.warnUnknownField", { field: unknown[1], record: unknown[2] });
