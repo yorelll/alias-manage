@@ -1227,14 +1227,9 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    #[test]
-    fn long_preview_paths_wrap_with_hanging_indentation() {
-        let _home = crate::test_support::HomeGuard::new("uninstall-ui-wrap");
-        let root = isolated_root("wrap-hanging");
-        seed(&root);
-        let state = UninstallState::new(&root, Language::En);
-        let lines = uninstall_lines(&state, Theme::mono(), 48);
-        let texts: Vec<String> = lines
+    /// Collects rendered lines as plain strings.
+    fn rendered_texts(state: &UninstallState, width: usize, theme: Theme) -> Vec<String> {
+        uninstall_lines(state, theme, width)
             .iter()
             .map(|line| {
                 line.spans
@@ -1242,29 +1237,108 @@ mod tests {
                     .map(|span| span.content.as_ref())
                     .collect::<String>()
             })
-            .collect();
-        for line in &texts {
+            .collect()
+    }
+
+    /// Asserts the wrapped bash loader entry keeps its first-row indent and
+    /// continues with hanging-indented rows while preserving the backup note
+    /// across line breaks (wrap positions differ between Linux and Windows
+    /// temp paths, so match on the joined entry text, not a single row).
+    fn assert_bash_entry_wrapped(texts: &[String], width: usize) {
+        for line in texts {
             assert!(
-                crate::text::display_width(line) <= 48,
-                "wrapped line exceeds width: {line:?}"
+                crate::text::display_width(line) <= width,
+                "wrapped line exceeds width {width}: {line:?}"
             );
         }
-        let backup = texts
+        let start = texts
             .iter()
-            .position(|line| line.contains("backup before rewrite"))
-            .expect("backup note is rendered");
-        let continuation = &texts[backup + 1];
+            .position(|line| line.contains("bash:"))
+            .expect("bash loader row is rendered");
         assert!(
-            continuation.starts_with("    "),
-            "M-17: continuation must keep a hanging indent instead of column 0: {continuation:?}"
+            texts[start].starts_with("  bash:") && !texts[start].trim().is_empty(),
+            "first row keeps the entry's 2-space prefix and is not blank: {:?}",
+            texts[start]
         );
-        let joined = texts[backup..texts.len().min(backup + 5)].join(" ");
+        let continuation: Vec<&String> = texts[start + 1..]
+            .iter()
+            .take_while(|line| line.starts_with("    "))
+            .collect();
         assert!(
-            joined.contains("keep 10"),
-            "backup detail survives wrapping: {joined:?}"
+            !continuation.is_empty(),
+            "M-17: long loader entry must wrap into hanging-indented rows: {:?}",
+            &texts[start..texts.len().min(start + 4)]
         );
-        let loaders = texts.iter().filter(|line| line.contains("bash:")).count();
-        assert!(loaders >= 1, "{texts:?}");
+        for line in &continuation {
+            assert!(
+                !line.trim().is_empty(),
+                "continuation rows must not be blank: {line:?}"
+            );
+        }
+        let entry = std::iter::once(&texts[start])
+            .chain(continuation.iter().copied())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        // Continuation rows prepend spaces, so collapse whitespace before
+        // matching prose that may be split at different points per platform.
+        let normalized = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            normalized.contains("backup before rewrite:"),
+            "backup note survives wrapping: {entry:?}"
+        );
+        assert!(
+            normalized.contains("(keep 10)"),
+            "backup retention detail survives wrapping: {entry:?}"
+        );
+    }
+
+    #[test]
+    fn long_preview_paths_wrap_with_hanging_indentation() {
+        let _home = crate::test_support::HomeGuard::new("uninstall-ui-wrap");
+        let root = isolated_root("wrap-hanging");
+        seed(&root);
+        let state = UninstallState::new(&root, Language::En);
+        let texts = rendered_texts(&state, 48, Theme::mono());
+        assert_bash_entry_wrapped(&texts, 48);
+
+        // Platform-independent controlled path: a long, space-free POSIX-style
+        // path yields the same wrapping on Linux and Windows.
+        let mut controlled = UninstallState::new(&root, Language::En);
+        controlled.plan.loaders = vec![UninstallLoaderTarget {
+            shells: vec!["bash".into()],
+            target: std::path::PathBuf::from(
+                "/tmp/checkout/with/a/very/long/path/that/has/no/spaces/bashrc",
+            ),
+            state: UninstallBlockState::Present,
+            will_remove_block: true,
+            will_backup: true,
+            backup_dir: Some(std::path::PathBuf::from(
+                "/tmp/checkout/with/a/very/long/path/backups/rc",
+            )),
+            legacy_profile: false,
+        }];
+        let controlled_texts = rendered_texts(&controlled, 48, Theme::mono());
+        assert_bash_entry_wrapped(&controlled_texts, 48);
+
+        // A typical shorter Linux temp path wraps at different word boundaries
+        // (the backup phrase can split across rows), so keep a fixed case too.
+        let mut linux_like = UninstallState::new(&root, Language::En);
+        linux_like.plan.loaders = vec![UninstallLoaderTarget {
+            shells: vec!["bash".into()],
+            target: std::path::PathBuf::from(
+                "/tmp/aliasmgr-tui-uninstall-wrap-hanging-123-1798633458359653800/bashrc",
+            ),
+            state: UninstallBlockState::Present,
+            will_remove_block: true,
+            will_backup: true,
+            backup_dir: Some(std::path::PathBuf::from(
+                "/tmp/aliasmgr-tui-uninstall-wrap-hanging-123-1798633458359653800/backups/rc",
+            )),
+            legacy_profile: false,
+        }];
+        let linux_like_texts = rendered_texts(&linux_like, 48, Theme::mono());
+        assert_bash_entry_wrapped(&linux_like_texts, 48);
         let _ = fs::remove_dir_all(root);
     }
 }
