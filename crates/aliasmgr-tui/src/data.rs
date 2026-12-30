@@ -329,9 +329,21 @@ pub fn four_layer_lines_in(
     lines
 }
 
-/// Renders a shell's generated body from the supplied records. Environment
-/// values are replaced with `***` before rendering so a preview cannot leak a
-/// secret; the title shown by the UI states that values are masked.
+/// Reads `runtime.auto_sync` from the shared config for render-time copy.
+/// Missing or unreadable config keeps the documented default (`true`).
+pub fn auto_sync_enabled(root: &Path) -> bool {
+    AppPaths {
+        root: root.to_path_buf(),
+    }
+    .load_config()
+    .map(|config| config.runtime.auto_sync)
+    .unwrap_or(true)
+}
+
+/// Renders a shell's generated body from the supplied records. Sensitive
+/// environment values (shared CLI rule) are replaced with `***` before
+/// rendering so a preview cannot leak a secret; non-sensitive values remain
+/// visible like CLI `get`/`list`.
 pub fn preview_shell(
     root: &Path,
     snapshot: &Snapshot,
@@ -362,13 +374,13 @@ pub fn preview_shell(
 }
 
 /// Renders just one alias's definition through the existing Shell adapter, with
-/// every environment value masked before rendering. Unrelated aliases cannot
-/// make this preview fail.
+/// sensitive environment values masked before rendering (same rule as CLI
+/// `get`/`list`/export). Unrelated aliases cannot make this preview fail.
 pub fn preview_alias(alias: &AliasRecord, shell: &ShellKind) -> Result<String, AliasError> {
     let mut redacted = alias.clone();
-    for value in redacted.environment.values_mut() {
-        *value = "***".to_string();
-    }
+    redacted.environment = crate::text::redact_environment(alias.environment.iter())
+        .into_iter()
+        .collect();
     shells::render_alias(&redacted, shell)
 }
 
@@ -437,11 +449,11 @@ pub fn transfer_format(path: &Path) -> &'static str {
     }
 }
 
-fn parse_import_records(path: &Path, content: &str) -> Result<Vec<AliasRecord>, AliasError> {
+fn parse_import_records(path: &Path, content: &str) -> Result<transfer::ParsedImport, AliasError> {
     if transfer_format(path) == "TOML" {
-        transfer::read_toml_str(content)
+        transfer::parse_toml_import(content)
     } else {
-        transfer::read_json_str(content)
+        transfer::parse_json_import(content)
     }
 }
 
@@ -576,7 +588,7 @@ fn read_checked_import_records(
     path: &Path,
     expected: Option<&FileFingerprint>,
     before_read: impl FnOnce(),
-) -> Result<(Vec<AliasRecord>, FileFingerprint), String> {
+) -> Result<(transfer::ParsedImport, FileFingerprint), String> {
     read_checked_import_records_in(Language::En, path, expected, before_read)
 }
 
@@ -585,7 +597,7 @@ fn read_checked_import_records_in(
     path: &Path,
     expected: Option<&FileFingerprint>,
     before_read: impl FnOnce(),
-) -> Result<(Vec<AliasRecord>, FileFingerprint), String> {
+) -> Result<(transfer::ParsedImport, FileFingerprint), String> {
     if path.is_dir() {
         return Err(tr!(
             language,
@@ -646,14 +658,15 @@ pub fn import_preview_in(
     path: &Path,
     strategy: ConflictStrategy,
 ) -> Result<ImportReportSummary, String> {
-    let (records, fingerprint) = read_checked_import_records_in(language, path, None, || {})?;
+    let (parsed, fingerprint) = read_checked_import_records_in(language, path, None, || {})?;
     let existing = existing_aliases_for_preview(root)
         .map_err(|error| import_error_in(language, &error, path))?;
-    transfer::import_records_with_policy(
-        records,
+    transfer::import_records_with_policy_and_warnings(
+        parsed.records,
         &existing,
         strategy,
         import_allow_relative_paths(root),
+        parsed.warnings,
     )
     .map(|mut report| {
         let overwrite_existing = if strategy == ConflictStrategy::Overwrite {
@@ -745,7 +758,7 @@ fn import_confirm_after_read_in(
     preview_fingerprint: &FileFingerprint,
     after_read: impl FnOnce(),
 ) -> Result<ImportReportSummary, String> {
-    let (records, verified) =
+    let (parsed, verified) =
         read_checked_import_records_in(language, path, Some(preview_fingerprint), || {})?;
     after_read();
     // Check before any writable open: a changed file must not create an empty
@@ -761,11 +774,12 @@ fn import_confirm_after_read_in(
         .into_iter()
         .map(|alias| (alias.name.clone(), alias))
         .collect::<BTreeMap<_, _>>();
-    let mut report = transfer::import_records_with_policy(
-        records,
+    let mut report = transfer::import_records_with_policy_and_warnings(
+        parsed.records,
         &existing,
         strategy,
         import_allow_relative_paths(root),
+        parsed.warnings,
     )
     .map_err(|error| import_error_in(language, &error, path))?;
     let overwrite = strategy == ConflictStrategy::Overwrite;
@@ -1624,6 +1638,9 @@ mod tests {
             ..Default::default()
         };
         alias.environment.insert("TOKEN".into(), "hunter2".into());
+        alias
+            .environment
+            .insert("FOO".into(), "visible-value".into());
         let alias = insert(&database, alias);
         let snapshot = load_snapshot(&database, &root).unwrap();
         let body = preview_shell(
@@ -1636,6 +1653,16 @@ mod tests {
         assert!(body.contains("secret"));
         assert!(body.contains("***"));
         assert!(!body.contains("hunter2"));
+        assert!(
+            body.contains("visible-value"),
+            "non-sensitive value stays visible: {body}"
+        );
+        let single = preview_alias(&alias, &ShellKind::Bash).unwrap();
+        assert!(
+            single.contains("***") && !single.contains("hunter2"),
+            "{single}"
+        );
+        assert!(single.contains("visible-value"), "{single}");
         drop(database);
         let _ = std::fs::remove_dir_all(root);
     }

@@ -597,9 +597,11 @@ impl Editor {
                         key
                     },
                     if value.is_empty() {
-                        Key::EmptyEntry.text(language)
+                        Key::EmptyEntry.text(language).to_string()
+                    } else if crate::text::is_sensitive_key(key) {
+                        "***".to_string()
                     } else {
-                        "***"
+                        crate::text::one_line(value)
                     }
                 )
             })
@@ -1389,9 +1391,12 @@ mod tests {
 
     #[test]
     fn environment_values_are_masked_in_the_editor_list() {
-        let editor = Editor::new(Some(&sample_record()));
+        let mut editor = Editor::new(Some(&sample_record()));
         let lines = editor.env_display();
         assert_eq!(lines, vec!["TOKEN=***".to_string()]);
+        // Non-sensitive values stay visible (M-21 shared sensitivity rule).
+        editor.draft.environment.push(("FOO".into(), "bar".into()));
+        assert!(editor.env_display().contains(&"FOO=bar".to_string()));
         assert!(!lines.join("\n").contains("hunter2"));
     }
 

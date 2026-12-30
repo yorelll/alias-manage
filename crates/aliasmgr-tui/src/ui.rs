@@ -225,8 +225,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             crate::shell_setup_ui::prepare_scroll_metrics(state, body, true);
         }
         Screen::Settings(state) => {
-            let (lines, field_lines, _) = settings_lines(language, state, theme);
             let (inner_width, inner_height) = pane_inner(body);
+            let (lines, field_lines, _) = settings_lines(language, state, theme, inner_width);
             let rows = wrapped_rows(&lines, inner_width);
             let max_scroll = rows.saturating_sub(inner_height);
             let mut field_rows = Vec::with_capacity(field_lines.len());
@@ -273,7 +273,12 @@ pub fn render(frame: &mut Frame, app: &mut App) {
                 }
             }
             editor.scroll = scroll.min(u16::MAX as usize) as u16;
-            let side_lines = editor_side_lines(editor, language, theme);
+            let side_lines = editor_side_lines(
+                editor,
+                language,
+                theme,
+                crate::data::auto_sync_enabled(&app.root),
+            );
             let side_metrics = scroll_metrics(&side_lines, side);
             let status_key = editor_side_status_key(editor, language);
             if editor.side_status_key.as_deref() != Some(status_key.as_str()) {
@@ -523,7 +528,7 @@ fn screen_cursor_cell(
                 return None;
             }
             let (inner_width, inner_height) = pane_inner(body);
-            let (lines, field_lines, _) = settings_lines(app.lang, state, app.theme);
+            let (lines, field_lines, _) = settings_lines(app.lang, state, app.theme, inner_width);
             let index = SettingsField::ALL
                 .iter()
                 .position(|field| *field == state.field)?;
@@ -1316,6 +1321,18 @@ fn env_masked_value(language: Language, value: &str) -> String {
     }
 }
 
+/// Display value for an environment entry: sensitive keys are always `***`
+/// (never their length), non-sensitive values are shown sanitized.
+fn env_display_value(language: Language, key: &str, value: &str) -> String {
+    if crate::text::is_sensitive_key(key) {
+        env_masked_value(language, value)
+    } else if value.is_empty() {
+        Key::EmptyEntry.text(language).to_string()
+    } else {
+        text::one_line(value)
+    }
+}
+
 fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
     let language = app.lang;
     let theme = app.theme;
@@ -1478,10 +1495,19 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
         tr!(language, Key::EnvironmentDetail, alias.environment.len()),
         theme.label(),
     )]));
-    for key in alias.environment.keys() {
+    for (key, value) in &alias.environment {
+        // M-21: only sensitive keys are masked (shared CLI rule); other values
+        // stay visible like CLI `get`/`list`.
         lines.push(line(vec![
             span(format!("  {}=", text::one_line(key)), Style::default()),
-            span("***", theme.muted()),
+            span(
+                env_display_value(language, key, value),
+                if crate::text::is_sensitive_key(key) {
+                    theme.muted()
+                } else {
+                    Style::default()
+                },
+            ),
         ]));
     }
     lines.push(line(vec![span(
@@ -1506,8 +1532,13 @@ fn detail_lines(app: &App, alias: &AliasRecord) -> Vec<Line<'static>> {
             ),
         ]));
     }
+    let saving_note = if crate::data::auto_sync_enabled(&app.root) {
+        Key::SavingNoteAuto
+    } else {
+        Key::SavingNote
+    };
     lines.push(line(vec![span(
-        tr!(language, Key::SavingNote),
+        tr!(language, saving_note),
         theme.warning(),
     )]));
     lines.push(line(vec![span(
@@ -1571,7 +1602,12 @@ fn render_editor(frame: &mut Frame, area: Rect, app: &App, editor: &Editor) {
             .scroll((editor.scroll, 0)),
         fields,
     );
-    let info = editor_side_lines(editor, language, app.theme);
+    let info = editor_side_lines(
+        editor,
+        language,
+        app.theme,
+        crate::data::auto_sync_enabled(&app.root),
+    );
     let side_title = format!("{}  PgUp/PgDn", tr!(language, Key::DraftChecksTitle));
     frame.render_widget(
         Paragraph::new(Text::from(info))
@@ -1836,7 +1872,7 @@ fn editor_lines(
                                 } else {
                                     text::one_line(key)
                                 },
-                                env_masked_value(language, value)
+                                env_display_value(language, key, value)
                             ),
                             style,
                         ),
@@ -1942,7 +1978,12 @@ fn editor_side_status_key(editor: &Editor, language: Language) -> String {
     format!("{validation}|{:?}", editor.conflict_revision)
 }
 
-fn editor_side_lines(editor: &Editor, language: Language, theme: Theme) -> Vec<Line<'static>> {
+fn editor_side_lines(
+    editor: &Editor,
+    language: Language,
+    theme: Theme,
+    auto_sync: bool,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     // Validation first: in a narrow 80x24 frame the side pane is only a few
     // rows tall, and the live core validation result plus any conflict must
@@ -2012,14 +2053,27 @@ fn editor_side_lines(editor: &Editor, language: Language, theme: Theme) -> Vec<L
         }
     }
     lines.push(Line::default());
-    lines.push(line(vec![span(
-        tr!(language, Key::CtrlSWritesNote),
-        theme.muted(),
-    )]));
-    lines.push(line(vec![span(
-        tr!(language, Key::SyncReloadNote),
-        theme.muted(),
-    )]));
+    // M-05: copy follows the effective runtime.auto_sync setting instead of
+    // always claiming Sync is a separate manual step.
+    if auto_sync {
+        lines.push(line(vec![span(
+            tr!(language, Key::CtrlSWritesNoteAuto),
+            theme.muted(),
+        )]));
+        lines.push(line(vec![span(
+            tr!(language, Key::SyncReloadNoteAuto),
+            theme.muted(),
+        )]));
+    } else {
+        lines.push(line(vec![span(
+            tr!(language, Key::CtrlSWritesNote),
+            theme.muted(),
+        )]));
+        lines.push(line(vec![span(
+            tr!(language, Key::SyncReloadNote),
+            theme.muted(),
+        )]));
+    }
     lines
 }
 
@@ -2321,6 +2375,7 @@ fn settings_lines(
     language: Language,
     state: &SettingsState,
     theme: Theme,
+    width: usize,
 ) -> (Vec<Line<'static>>, Vec<usize>, Option<usize>) {
     let mut lines = vec![
         line(vec![
@@ -2381,15 +2436,25 @@ fn settings_lines(
         tr!(language, Key::SettingsEffectsHeading),
         theme.title(),
     )]));
+    let auto_sync_effect = if state.draft.auto_sync {
+        Key::EffectAutoSync
+    } else {
+        Key::EffectAutoSyncOff
+    };
     for effect in [
         Key::EffectBackups,
         Key::EffectDefaultShell,
         Key::EffectLanguage,
         Key::EffectAllowRelative,
-        Key::EffectAutoSync,
+        auto_sync_effect,
         Key::EffectShellPanel,
     ] {
-        lines.push(line(vec![span(effect.text(language), theme.muted())]));
+        // M-17: long Effects paragraphs wrap with a hanging indent instead of
+        // starting continuation rows at column 0.
+        lines.extend(crate::text::wrap_hanging(
+            line(vec![span(effect.text(language), theme.muted())]),
+            width.max(1),
+        ));
     }
     (lines, field_lines, error_line)
 }
@@ -2397,7 +2462,8 @@ fn settings_lines(
 fn render_settings(frame: &mut Frame, area: Rect, app: &App, state: &SettingsState) {
     let language = app.lang;
     let title = tr!(language, Key::SettingsTitle, state.field.label_in(language));
-    let (lines, _, _) = settings_lines(language, state, app.theme);
+    let width = area.width.saturating_sub(2).max(1) as usize;
+    let (lines, _, _) = settings_lines(language, state, app.theme, width);
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .block(block(&title, app.theme))
@@ -6431,7 +6497,7 @@ mod tests {
         let preview = render_string(&mut app, 120, 40);
         for expected in [
             "预览 [bash] 别名定义",
-            "（环境变量已隐藏）",
+            "（敏感环境变量已隐藏）",
             "行 1-",
             "f 模式",
             "j/k 滚动",
@@ -10678,6 +10744,142 @@ mod tests {
         }
         assert!(matches!(app.screen, Screen::ShellSetup(_)));
         drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn auto_sync_copy_and_sensitive_masking_follow_shared_state() {
+        let (root, mut app) = test_app("autosync-copy");
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut config = paths.load_config().unwrap();
+        config.runtime.auto_sync = true;
+        config.save(&paths).unwrap();
+        let mut alias = AliasRecord {
+            name: "env".into(),
+            executable: "git".into(),
+            shells: vec![ShellKind::Bash],
+            ..Default::default()
+        };
+        alias.environment.insert("TOKEN".into(), "hunter2".into());
+        alias
+            .environment
+            .insert("FOO".into(), "visible-value".into());
+        AliasService::new(&app.database).create(alias).unwrap();
+        app.reload();
+
+        // auto_sync = true: detail/editor copy describes the automatic sync.
+        // Tall frame so the whole detail pane (including the saving note) fits.
+        let browse = render_string(&mut app, 120, 90);
+        let browse_text = normalized_screen(&browse);
+        assert!(
+            browse_text.contains("Saving writes the database and auto-syncs affected shells when enabled. Reload is never automatic."),
+            "{browse}"
+        );
+        assert!(
+            browse_text.contains("FOO=visible-value"),
+            "non-sensitive env stays visible: {browse}"
+        );
+        assert!(browse_text.contains("TOKEN=***"), "{browse}");
+        assert!(!browse.contains("hunter2"));
+
+        press(&mut app, crossterm::event::KeyCode::Char('e'));
+        let editor = render_string(&mut app, 120, 80);
+        assert!(
+            editor.contains("Ctrl+S saves; auto-sync when auto_sync is on."),
+            "{editor}"
+        );
+        assert!(editor.contains("Reload is never automatic."), "{editor}");
+        assert!(
+            !editor.contains("Ctrl+S writes the database only."),
+            "{editor}"
+        );
+
+        // auto_sync = false: both surfaces switch back to the manual wording.
+        let mut config = paths.load_config().unwrap();
+        config.runtime.auto_sync = false;
+        config.save(&paths).unwrap();
+        let editor_off_raw = render_string(&mut app, 120, 80);
+        assert!(
+            editor_off_raw.contains("Ctrl+S writes the database only."),
+            "{editor_off_raw}"
+        );
+        assert!(
+            editor_off_raw.contains("Sync and reload are separate, explicit steps."),
+            "{editor_off_raw}"
+        );
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        let browse_off = normalized_screen(&render_string(&mut app, 120, 90));
+        assert!(
+            browse_off.contains(
+                "Saving writes the database only. Press s to sync; reload is never automatic."
+            ),
+            "{browse_off}"
+        );
+
+        // Preview masks only sensitive values and says so in the title.
+        press(&mut app, crossterm::event::KeyCode::Char('p'));
+        let preview = normalized_screen(&render_string(&mut app, 120, 40));
+        assert!(preview.contains("sensitive env masked"), "{preview}");
+        assert!(preview.contains("visible-value"), "{preview}");
+        assert!(preview.contains("***"), "{preview}");
+        assert!(!preview.contains("hunter2"), "{preview}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_effects_wrap_with_hanging_indent_and_follow_auto_sync() {
+        let root = temp_root("settings-wrap");
+        let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
+        let mut config = paths.load_config().unwrap();
+        config.runtime.auto_sync = true;
+        config.save(&paths).unwrap();
+        let mut state = crate::settings::SettingsState::new(&root).unwrap();
+        let texts = |state: &crate::settings::SettingsState| -> Vec<String> {
+            let (lines, _, _) = super::settings_lines(Language::En, state, Theme::mono(), 60);
+            lines
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect()
+        };
+        let on = texts(&state);
+        let heading = on
+            .iter()
+            .position(|line| line.trim() == "Effects")
+            .expect("effects heading");
+        for line in &on[heading..] {
+            assert!(
+                text::display_width(line) <= 60,
+                "effect line too wide: {line:?}"
+            );
+        }
+        let idx = on
+            .iter()
+            .position(|line| line.contains("runtime.language is the shared"))
+            .expect("language effect line");
+        assert!(
+            on[idx + 1].starts_with("    "),
+            "M-17: continuation keeps a hanging indent: {:?}",
+            on[idx + 1]
+        );
+        assert!(on
+            .iter()
+            .any(|line| line.contains("runtime.auto_sync runs one background sync")));
+        assert!(!on
+            .iter()
+            .any(|line| line.contains("runtime.auto_sync is off")));
+        state.draft.auto_sync = false;
+        let off = texts(&state);
+        assert!(
+            off.iter()
+                .any(|line| line.contains("runtime.auto_sync is off")),
+            "{off:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

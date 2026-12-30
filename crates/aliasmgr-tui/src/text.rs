@@ -5,6 +5,10 @@
 //! a single row goes through [`one_line`] and [`truncate_display`] so a crafted
 //! value cannot break the layout or inject terminal control sequences.
 
+use ratatui::{
+    style::Style,
+    text::{Line, Span},
+};
 use unicode_width::UnicodeWidthChar;
 
 /// Collapses CR/LF/tab to a single space and sanitizes the rest.
@@ -123,16 +127,148 @@ pub fn mask_value(value: &str) -> String {
     }
 }
 
-/// Explicit masking for text that may embed an environment value. Used for
-/// previews: every configured value is replaced with `***` before the shell
-/// renderer sees it, so the generated text cannot leak it.
+/// Mask sensitive environment values for previews/detail panes. Uses the
+/// shared core rule (`PASSWORD`/`TOKEN`/`SECRET`/`API_KEY`/`APIKEY`
+/// substrings, case-insensitive), matching CLI `get`/`list`/export: only
+/// sensitive keys become `***`; non-sensitive values stay visible so the
+/// preview shows what would actually be generated.
 pub fn redact_environment<'a>(
     environment: impl IntoIterator<Item = (&'a String, &'a String)>,
 ) -> Vec<(String, String)> {
     environment
         .into_iter()
-        .map(|(key, _value)| (key.clone(), "***".to_string()))
+        .map(|(key, value)| {
+            let displayed = if aliasmgr_core::transfer::is_sensitive_environment_key(key) {
+                "***".to_string()
+            } else {
+                value.clone()
+            };
+            (key.clone(), displayed)
+        })
         .collect()
+}
+
+/// True when a key is sensitive per the shared core rule.
+pub fn is_sensitive_key(key: &str) -> bool {
+    aliasmgr_core::transfer::is_sensitive_environment_key(key)
+}
+
+/// Soft-wrap one logical line to `width` display cells, keeping the line's
+/// leading indentation (plus two spaces of hanging indent when the body text
+/// itself is indented) on every continuation row. Used by Settings Effects
+/// and the Uninstall preview so long paths/paragraphs never start at column 0.
+pub fn wrap_hanging(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+    if width == 0 {
+        return vec![line];
+    }
+    let chars: Vec<(char, Style)> = line
+        .spans
+        .iter()
+        .flat_map(|span| {
+            span.content
+                .chars()
+                .map(move |character| (character, span.style))
+        })
+        .collect();
+    if chars.is_empty() {
+        return vec![Line::default()];
+    }
+    let total: usize = chars
+        .iter()
+        .map(|(character, _)| {
+            if character.is_control() {
+                0
+            } else {
+                UnicodeWidthChar::width(*character).unwrap_or(0)
+            }
+        })
+        .sum();
+    let leading = chars.iter().take_while(|(c, _)| *c == ' ').count();
+    if total <= width {
+        return vec![line];
+    }
+    let continuation = " ".repeat(leading.min(width.saturating_sub(1)) + 2);
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    let mut rest: &[(char, Style)] = &chars;
+    let mut first = true;
+    while !rest.is_empty() {
+        let prefix: Vec<(char, Style)> = if first || leading == 0 || rows.is_empty() {
+            Vec::new()
+        } else {
+            continuation
+                .chars()
+                .take_while(|_| !rest.is_empty())
+                .map(|c| (c, Style::default()))
+                .collect()
+        };
+        let indent_width = if first { 0 } else { continuation.len() };
+        let available = width.saturating_sub(indent_width).max(1);
+        let mut used = 0;
+        let mut fit = 0;
+        for (index, (character, _)) in rest.iter().enumerate() {
+            let cell = if character.is_control() {
+                0
+            } else {
+                UnicodeWidthChar::width(*character).unwrap_or(0)
+            };
+            if used + cell > available {
+                break;
+            }
+            used += cell;
+            fit = index + 1;
+        }
+        if fit == rest.len() {
+            let mut row = prefix;
+            row.extend_from_slice(rest);
+            rows.push(build_line(row));
+            break;
+        }
+        // Break at the last whitespace that fits; otherwise hard-split.
+        let mut split = fit.max(1);
+        let space = rest[..split]
+            .iter()
+            .rposition(|(character, _)| *character == ' ');
+        if let Some(position) = space {
+            if position > 0 {
+                split = position;
+            }
+        }
+        let mut row = prefix;
+        row.extend_from_slice(&rest[..split]);
+        rows.push(build_line(row));
+        let mut next = split;
+        while next < rest.len() && rest[next].0 == ' ' {
+            next += 1;
+        }
+        if next == rest.len() {
+            break;
+        }
+        rest = &rest[next..];
+        first = false;
+    }
+    if rows.is_empty() {
+        rows.push(Line::default());
+    }
+    rows
+}
+
+fn build_line(chars: Vec<(char, Style)>) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut current = String::new();
+    let mut style = Style::default();
+    for (character, character_style) in chars {
+        if !current.is_empty() && character_style != style {
+            spans.push(Span::styled(std::mem::take(&mut current), style));
+        }
+        if current.is_empty() {
+            style = character_style;
+        }
+        current.push(character);
+    }
+    if !current.is_empty() {
+        spans.push(Span::styled(current, style));
+    }
+    Line::from(spans)
 }
 
 #[cfg(test)]
@@ -205,11 +341,53 @@ mod tests {
         let environment = std::collections::BTreeMap::from([
             ("TOKEN".to_string(), "hunter2".to_string()),
             ("EMPTY".to_string(), String::new()),
+            ("FOO".to_string(), "bar".to_string()),
         ]);
         let redacted: std::collections::BTreeMap<_, _> =
             redact_environment(environment.iter()).into_iter().collect();
         assert_eq!(redacted.get("TOKEN").map(String::as_str), Some("***"));
-        assert_eq!(redacted.get("EMPTY").map(String::as_str), Some("***"));
+        assert_eq!(redacted.get("EMPTY").map(String::as_str), Some(""));
+        assert_eq!(redacted.get("FOO").map(String::as_str), Some("bar"));
         assert!(!format!("{redacted:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn wrap_hanging_keeps_continuation_indentation() {
+        let content = "  runtime.language is the shared language mode (default en, en/zh). L toggles it here; changing Settings persists it immediately for CLI, GUI and this TUI.";
+        let wrapped = wrap_hanging(Line::from(content.to_string()), 80);
+        assert!(wrapped.len() >= 3, "{wrapped:?}");
+        for row in &wrapped {
+            let text: String = row.spans.iter().map(|span| span.content.as_ref()).collect();
+            assert!(text.chars().count() <= 80, "{text}");
+        }
+        let second: String = wrapped[1]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            second.starts_with("    "),
+            "continuation keeps hanging indent: {second:?}"
+        );
+        // Short lines are returned unchanged.
+        let short = wrap_hanging(Line::from("  short".to_string()), 80);
+        assert_eq!(short.len(), 1);
+        // A long unbreakable path is hard-split without losing text style.
+        let long = wrap_hanging(
+            Line::from(Span::styled(
+                format!("    backup: /tmp/{}", "a".repeat(120)),
+                Style::default(),
+            )),
+            60,
+        );
+        assert!(long.len() >= 3, "{long:?}");
+        for row in &long {
+            let width: usize = row
+                .spans
+                .iter()
+                .map(|span| display_width(&span.content))
+                .sum();
+            assert!(width <= 60, "{width}");
+        }
     }
 }

@@ -2049,6 +2049,13 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, emb
                             .map(|version| tr!(app.lang, Key::SetupVersionSuffix, version))
                             .unwrap_or_default()
                     )
+                } else if plan.is_some_and(|plan| {
+                    plan.loader_status == shell_setup::LoaderStatus::Unavailable
+                }) {
+                    // M-22: a shell with no profile target on this OS (for
+                    // example PowerShell 5.1 on Linux) says so explicitly
+                    // instead of mixing `[unavailable]`/`[missing]` labels.
+                    tr!(app.lang, Key::SetupPlatformUnavailableRow).to_string()
                 } else {
                     tr!(app.lang, Key::SetupNotFoundRow, loader)
                 };
@@ -4303,6 +4310,20 @@ mod tests {
         );
         assert!(rendered.contains("loader:"), "{rendered}");
         assert!(rendered.contains("..."), "{rendered}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn platform_unavailable_shell_row_is_labeled_on_unix() {
+        let root = ui_root("ps5-unavailable");
+        let app = bash_app(&root, SetupOrigin::FirstRun);
+        let rendered = render_setup_string(&app, 100, 30, Theme::mono());
+        assert!(rendered.contains("PowerShell 5.1"), "{rendered}");
+        assert!(
+            rendered.contains("not available on this OS"),
+            "M-22: PS 5.1 has no profile target on Unix and must say so: {rendered}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

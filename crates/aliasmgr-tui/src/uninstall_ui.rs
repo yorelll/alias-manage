@@ -815,18 +815,24 @@ fn report_lines(state: &UninstallState, theme: Theme) -> Vec<Line<'static>> {
     lines
 }
 
-fn uninstall_lines(state: &UninstallState, theme: Theme) -> Vec<Line<'static>> {
-    match state.phase {
+fn uninstall_lines(state: &UninstallState, theme: Theme, width: usize) -> Vec<Line<'static>> {
+    let logical = match state.phase {
         UninstallPhase::Result => report_lines(state, theme),
         _ => plan_lines(state, theme),
-    }
+    };
+    // M-17: long paths wrap with hanging indentation so continuation rows do
+    // not look like new list entries.
+    logical
+        .into_iter()
+        .flat_map(|line| text::wrap_hanging(line, width.max(1)))
+        .collect()
 }
 
 /// Computes wrapped-row scroll bounds for the uninstall pane (impact preview,
 /// confirmations and result) so key handling clamps to real content.
 pub(crate) fn prepare_metrics(state: &mut UninstallState, area: Rect, theme: Theme) {
-    let lines = uninstall_lines(state, theme);
     let inner_width = area.width.saturating_sub(2).max(1) as usize;
+    let lines = uninstall_lines(state, theme, inner_width);
     let inner_height = area.height.saturating_sub(2).max(1) as usize;
     let rows = crate::ui::wrapped_rows(&lines, inner_width);
     state.height = inner_height;
@@ -844,7 +850,8 @@ pub(crate) fn render_in(frame: &mut Frame, area: Rect, state: &UninstallState, t
         UninstallPhase::Running => Key::UninstallTitleRunning,
         UninstallPhase::Result => Key::UninstallTitleResult,
     };
-    let lines = uninstall_lines(state, theme);
+    let inner_width = area.width.saturating_sub(2).max(1) as usize;
+    let lines = uninstall_lines(state, theme, inner_width);
     let scroll = state.scroll.min(state.max_scroll);
     let base_title = title_key.text(language);
     let title = if state.max_scroll > 0 {
@@ -1217,6 +1224,47 @@ mod tests {
             )),
             "{bottom}"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn long_preview_paths_wrap_with_hanging_indentation() {
+        let _home = crate::test_support::HomeGuard::new("uninstall-ui-wrap");
+        let root = isolated_root("wrap-hanging");
+        seed(&root);
+        let state = UninstallState::new(&root, Language::En);
+        let lines = uninstall_lines(&state, Theme::mono(), 48);
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+        for line in &texts {
+            assert!(
+                crate::text::display_width(line) <= 48,
+                "wrapped line exceeds width: {line:?}"
+            );
+        }
+        let backup = texts
+            .iter()
+            .position(|line| line.contains("backup before rewrite"))
+            .expect("backup note is rendered");
+        let continuation = &texts[backup + 1];
+        assert!(
+            continuation.starts_with("    "),
+            "M-17: continuation must keep a hanging indent instead of column 0: {continuation:?}"
+        );
+        let joined = texts[backup..texts.len().min(backup + 5)].join(" ");
+        assert!(
+            joined.contains("keep 10"),
+            "backup detail survives wrapping: {joined:?}"
+        );
+        let loaders = texts.iter().filter(|line| line.contains("bash:")).count();
+        assert!(loaders >= 1, "{texts:?}");
         let _ = fs::remove_dir_all(root);
     }
 }
