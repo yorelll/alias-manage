@@ -1517,9 +1517,28 @@ mod tests {
         assert_eq!(bash.source, "manual");
         assert_eq!(bash.issue, Some("configured override does not exist"));
 
-        // Once the configured file exists the override is detected and valid.
+        // Once the configured file exists: on Unix a file without execute
+        // permission is still rejected, and only becomes valid after chmod;
+        // Windows only checks file presence.
         std::fs::create_dir_all(missing.parent().unwrap()).unwrap();
         std::fs::write(&missing, "fake").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let report = shell_detect_report(Some(root.to_str().unwrap()));
+            let bash = report
+                .shells
+                .iter()
+                .find(|entry| entry.shell == "bash")
+                .unwrap();
+            assert!(
+                !bash.detected,
+                "non-executable override must not be detected"
+            );
+            assert_eq!(bash.source, "manual");
+            assert_eq!(bash.issue, Some("configured override is not executable"));
+            std::fs::set_permissions(&missing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let report = shell_detect_report(Some(root.to_str().unwrap()));
         let bash = report
             .shells
