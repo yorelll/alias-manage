@@ -596,10 +596,10 @@ impl Editor {
                     } else {
                         key
                     },
-                    if value.is_empty() {
-                        Key::EmptyEntry.text(language).to_string()
-                    } else if crate::text::is_sensitive_key(key) {
+                    if crate::text::is_sensitive_key(key) {
                         "***".to_string()
+                    } else if value.is_empty() {
+                        Key::EmptyEntry.text(language).to_string()
                     } else {
                         crate::text::one_line(value)
                     }
@@ -1397,6 +1397,34 @@ mod tests {
         // Non-sensitive values stay visible (M-21 shared sensitivity rule).
         editor.draft.environment.push(("FOO".into(), "bar".into()));
         assert!(editor.env_display().contains(&"FOO=bar".to_string()));
+        // Sensitive values are masked even when empty or with a suffixed key.
+        editor
+            .draft
+            .environment
+            .push(("PASSWORD".into(), String::new()));
+        editor
+            .draft
+            .environment
+            .push(("DB_TOKEN_FILE".into(), "suffix".into()));
+        editor
+            .draft
+            .environment
+            .push(("EMPTY_PLAIN".into(), String::new()));
+        let displayed = editor.env_display();
+        assert!(
+            displayed.contains(&"PASSWORD=***".to_string()),
+            "{displayed:?}"
+        );
+        assert!(
+            displayed.contains(&"DB_TOKEN_FILE=***".to_string()),
+            "{displayed:?}"
+        );
+        assert!(
+            displayed
+                .iter()
+                .any(|line| line.starts_with("EMPTY_PLAIN=")),
+            "{displayed:?}"
+        );
         assert!(!lines.join("\n").contains("hunter2"));
     }
 

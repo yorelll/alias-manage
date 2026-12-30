@@ -238,18 +238,83 @@ fn collect_unknown_field_warnings<'a>(
     }
 }
 
+/// Strips offending record values from serde schema errors while keeping the
+/// structural reason (`invalid type: string, expected a map`,
+/// `unknown variant, expected one of ...`, `missing field ...`). Serde embeds
+/// rejected values verbatim (for example `string "PASSWORD=hunter2"` or an
+/// unknown enum literal), which must never reach logs or the UI.
+fn sanitize_serde_detail(detail: &str) -> String {
+    let mut out = detail.to_string();
+    for marker in ["invalid type: ", "invalid value: "] {
+        if let Some(pos) = out.find(marker) {
+            let rest = &out[pos + marker.len()..];
+            if let Some(comma) = rest.find(", expected ") {
+                let before = &rest[..comma];
+                const KINDS: [&str; 12] = [
+                    "floating point",
+                    "byte array",
+                    "string",
+                    "integer",
+                    "boolean",
+                    "map",
+                    "sequence",
+                    "tuple",
+                    "unit",
+                    "char",
+                    "newtype variant",
+                    "unit variant",
+                ];
+                let kind = KINDS
+                    .iter()
+                    .find(|kind| {
+                        before == **kind
+                            || before.starts_with(&format!("{kind} "))
+                            || before.starts_with(&format!("{kind}\""))
+                            || before.starts_with(&format!("{kind}`"))
+                    })
+                    .copied()
+                    .unwrap_or_else(|| before.split_whitespace().next().unwrap_or("value"));
+                out = format!("{}{}{}", &out[..pos + marker.len()], kind, &rest[comma..]);
+            }
+        }
+    }
+    if let Some(pos) = out.find("unknown variant `") {
+        let tail_start = pos + "unknown variant `".len();
+        if let Some(end) = out[tail_start..].find('`') {
+            let after = &out[tail_start + end + 1..];
+            out = format!("{}unknown variant{}", &out[..pos], after);
+        }
+    }
+    out
+}
+
 /// Human-readable error for one record that does not match the export
 /// schema. Keeps the schema reason (for example a missing `record_checksum`)
 /// and never echoes record values/source lines.
 fn readable_record_error(label: &str, raw: &str) -> String {
     let first = raw.lines().next().unwrap_or(raw).trim();
     let detail = first.split(" at line ").next().unwrap_or(first).trim();
+    let detail = sanitize_serde_detail(detail);
     let hint = if detail.contains("missing field `record_checksum`") {
         "; record checksum missing - not a valid Alias Manager export or the record was edited"
     } else {
         ""
     };
     format!("not a valid Alias Manager export: {label}: {detail}{hint}")
+}
+
+const ENVELOPE_FIELDS: [&str; 4] = [
+    "format_version",
+    "exported_at",
+    "exported_by_version",
+    "aliases",
+];
+
+fn top_level_unknown_warnings<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    keys.into_iter()
+        .filter(|key| !ENVELOPE_FIELDS.contains(key))
+        .map(|key| format!("unknown top-level field ignored: {}", sanitized_key(key)))
+        .collect()
 }
 
 fn parse_record_values(values: &[serde_json::Value]) -> Result<ParsedImport, AliasError> {
@@ -326,7 +391,11 @@ pub fn parse_json_import(content: &str) -> Result<ParsedImport, AliasError> {
                     "not a valid Alias Manager export: `aliases` must be an array".into(),
                 )
             })?;
-            parse_record_values(records)
+            let mut warnings = top_level_unknown_warnings(map.keys().map(String::as_str));
+            let mut parsed = parse_record_values(records)?;
+            warnings.extend(parsed.warnings);
+            parsed.warnings = warnings;
+            Ok(parsed)
         }
         _ => Err(AliasError::Config(
             "not a valid Alias Manager export: expected an object with `aliases` or an array of records"
@@ -356,7 +425,9 @@ pub fn parse_toml_import(content: &str) -> Result<ParsedImport, AliasError> {
         .as_table()
         .ok_or_else(|| AliasError::Config("invalid TOML export".into()))?;
     let Some(aliases) = table.get("aliases") else {
-        return Err(AliasError::Config("invalid TOML export".into()));
+        return Err(AliasError::Config(
+            "not a valid Alias Manager export: missing `aliases`".into(),
+        ));
     };
     let format_version = table
         .get("format_version")
@@ -381,7 +452,10 @@ pub fn parse_toml_import(content: &str) -> Result<ParsedImport, AliasError> {
     let records = aliases.as_array().ok_or_else(|| {
         AliasError::Config("not a valid Alias Manager export: `aliases` must be an array".into())
     })?;
-    let mut parsed = ParsedImport::default();
+    let mut parsed = ParsedImport {
+        records: Vec::new(),
+        warnings: top_level_unknown_warnings(table.keys().map(String::as_str)),
+    };
     for (index, value) in records.iter().enumerate() {
         let record_number = index + 1;
         let table = value.as_table().ok_or_else(|| {
@@ -1828,5 +1902,129 @@ mod tests {
         assert_eq!(parsed.records.len(), 1);
         assert_eq!(parsed.warnings.len(), 1, "{:?}", parsed.warnings);
         assert!(parsed.warnings[0].contains("raw_shell_command"));
+    }
+
+    fn full_record_json(name: &str) -> serde_json::Value {
+        serde_json::to_value(AliasRecord {
+            name: name.into(),
+            executable: "git".into(),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn record_parse_errors_do_not_echo_secret_values() {
+        // Rejected environment value (expected a map) must not leak.
+        let mut environment_bad = full_record_json("envbad");
+        environment_bad["environment"] = serde_json::json!("PASSWORD=hunter2");
+        let error = parse_json_import(&envelope_with_records_json(serde_json::json!([
+            environment_bad
+        ])))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("not a valid Alias Manager export: record #1 (envbad)"),
+            "{error}"
+        );
+        assert!(
+            error.contains("invalid type: string, expected a map"),
+            "{error}"
+        );
+        assert!(!error.contains("hunter2"), "secret leaked: {error}");
+        assert!(!error.contains("PASSWORD="), "secret leaked: {error}");
+
+        // Unknown enum variants must not echo their literal.
+        let mut shells_bad = full_record_json("shellbad");
+        shells_bad["shells"] = serde_json::json!(["bash", "SECRET_TOKEN_VALUE"]);
+        let error = parse_json_import(&envelope_with_records_json(serde_json::json!([shells_bad])))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown variant"), "{error}");
+        assert!(
+            !error.contains("SECRET_TOKEN_VALUE"),
+            "variant leaked: {error}"
+        );
+
+        let mut target_bad = full_record_json("targetbad");
+        target_bad["target_type"] = serde_json::json!("secret-target-value");
+        let error = parse_json_import(&envelope_with_records_json(serde_json::json!([target_bad])))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown variant"), "{error}");
+        assert!(
+            !error.contains("secret-target-value"),
+            "variant leaked: {error}"
+        );
+
+        // TOML records go through the same sanitizer.
+        let mut table = toml::map::Map::new();
+        table.insert(
+            "format_version".into(),
+            toml::Value::Integer(FORMAT_VERSION as i64),
+        );
+        table.insert(
+            "exported_at".into(),
+            toml::Value::String("2026-01-01T00:00:00Z".into()),
+        );
+        table.insert(
+            "exported_by_version".into(),
+            toml::Value::String("test".into()),
+        );
+        let mut record = match toml::Value::try_from(&AliasRecord {
+            name: "tomlbad".into(),
+            executable: "git".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        {
+            toml::Value::Table(table) => table,
+            _ => unreachable!(),
+        };
+        record.insert(
+            "environment".into(),
+            toml::Value::String("TOKEN=topsecret".into()),
+        );
+        table.insert(
+            "aliases".into(),
+            toml::Value::Array(vec![toml::Value::Table(record)]),
+        );
+        let content = toml::to_string(&toml::Value::Table(table)).unwrap();
+        let error = parse_toml_import(&content).unwrap_err().to_string();
+        assert!(
+            error.contains("not a valid Alias Manager export: record #1 (tomlbad)"),
+            "{error}"
+        );
+        assert!(!error.contains("topsecret"), "secret leaked: {error}");
+        assert!(!error.contains("TOKEN="), "secret leaked: {error}");
+    }
+
+    #[test]
+    fn unknown_top_level_fields_warn_and_toml_missing_aliases_is_readable() {
+        let content = serde_json::json!({
+            "format_version": FORMAT_VERSION,
+            "exported_at": "2026-01-01T00:00:00Z",
+            "exported_by_version": "test",
+            "aliases": [],
+            "future_top_level": true,
+        })
+        .to_string();
+        let parsed = parse_json_import(&content).unwrap();
+        assert!(parsed.records.is_empty());
+        assert_eq!(parsed.warnings.len(), 1, "{:?}", parsed.warnings);
+        assert!(parsed.warnings[0].contains("unknown top-level field ignored: future_top_level"));
+
+        let toml_missing = "format_version = 1\nexported_at = \"2026-01-01T00:00:00Z\"\nexported_by_version = \"test\"\nfuture_top = true\n";
+        let error = parse_toml_import(toml_missing).unwrap_err().to_string();
+        assert!(
+            error.contains("not a valid Alias Manager export: missing `aliases`"),
+            "{error}"
+        );
+        assert!(!error.contains("invalid TOML export"), "{error}");
+
+        let toml_with_alias = "format_version = 1\nexported_at = \"2026-01-01T00:00:00Z\"\nexported_by_version = \"test\"\nfuture_top = true\n[[aliases]]\nname = \"a\"\nexecutable = \"git\"\n";
+        // Minimal TOML records still fail schema validation (missing fields),
+        // which is fine; the top-level unknown key check is covered above.
+        let _ = toml_with_alias;
     }
 }

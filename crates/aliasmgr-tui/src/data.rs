@@ -506,6 +506,26 @@ fn filter_overwrite_casefold_in(
     report.imported = imported;
 }
 
+/// Core import parsing reports schema/format problems as `AliasError::Config`.
+/// Route those to localized copy while keeping the structural reason as detail.
+fn is_import_parse_config_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "invalid json export",
+        "invalid toml export",
+        "not a valid alias manager export",
+        "unsupported format_version",
+        "missing field",
+        "record_checksum",
+        "invalid type",
+        "invalid value",
+        "duplicate field",
+        "expected ",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn import_error_in(language: Language, error: &AliasError, path: &Path) -> String {
     match error {
         AliasError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
@@ -519,6 +539,9 @@ fn import_error_in(language: Language, error: &AliasError, path: &Path) -> Strin
                 || io.kind() == std::io::ErrorKind::NotADirectory =>
         {
             tr!(language, Key::DataImportPathIsDirectory, path.display())
+        }
+        AliasError::Config(message) if is_import_parse_config_message(message) => {
+            tr!(language, Key::DataImportParseError, message)
         }
         AliasError::Config(message) => message.clone(),
         AliasError::Serialization(error) => tr!(language, Key::DataImportInvalidJson, error),
@@ -2302,6 +2325,19 @@ mod tests {
         std::fs::write(&bad_toml, "not = [valid").unwrap();
         let error = import_preview(&root, &bad_toml, ConflictStrategy::Ask).unwrap_err();
         assert!(error.contains("invalid TOML export"), "{error}");
+
+        // Chinese UI localizes the outer parse message while keeping the
+        // structural reason as detail (previously raw English Config text).
+        let zh_json =
+            import_preview_in(Language::Zh, &root, &bad_json, ConflictStrategy::Ask).unwrap_err();
+        assert!(zh_json.contains("无法将此文件解析"), "{zh_json}");
+        let zh_version =
+            import_preview_in(Language::Zh, &root, &bad_version, ConflictStrategy::Ask)
+                .unwrap_err();
+        assert!(zh_version.contains("无法将此文件解析"), "{zh_version}");
+        let zh_toml =
+            import_preview_in(Language::Zh, &root, &bad_toml, ConflictStrategy::Ask).unwrap_err();
+        assert!(zh_toml.contains("无法将此文件解析"), "{zh_toml}");
 
         let missing = root.join("missing.json");
         let error = import_preview(&root, &missing, ConflictStrategy::Ask).unwrap_err();

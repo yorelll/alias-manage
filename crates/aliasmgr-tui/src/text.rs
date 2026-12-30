@@ -201,7 +201,11 @@ pub fn wrap_hanging(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
                 .map(|c| (c, Style::default()))
                 .collect()
         };
-        let indent_width = if first { 0 } else { continuation.len() };
+        let indent_width = if first || leading == 0 {
+            0
+        } else {
+            continuation.len()
+        };
         let available = width.saturating_sub(indent_width).max(1);
         let mut used = 0;
         let mut fit = 0;
@@ -229,7 +233,14 @@ pub fn wrap_hanging(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
             .iter()
             .rposition(|(character, _)| *character == ' ');
         if let Some(position) = space {
-            if position > 0 {
+            // On the first row the leading indentation itself contains spaces;
+            // breaking inside it would emit a blank/whitespace-only row.
+            let minimum = if first && leading > 0 {
+                leading.max(1)
+            } else {
+                1
+            };
+            if position >= minimum {
                 split = position;
             }
         }
@@ -372,6 +383,50 @@ mod tests {
         // Short lines are returned unchanged.
         let short = wrap_hanging(Line::from("  short".to_string()), 80);
         assert_eq!(short.len(), 1);
+        // Indented long token without inner spaces must not produce a blank
+        // first row by breaking inside the leading indentation.
+        let indented = wrap_hanging(Line::from(format!("  {}", "x".repeat(70))), 30);
+        let first_text: String = indented[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            !first_text.trim().is_empty(),
+            "blank first row: {indented:?}"
+        );
+        assert!(first_text.starts_with("  xxx"), "{first_text:?}");
+        // Without leading indentation no prefix is emitted, so the full width
+        // is available on continuation rows (no phantom 2-cell indent).
+        let no_indent = wrap_hanging(Line::from("y".repeat(60)), 20);
+        assert!(no_indent.len() >= 3, "{no_indent:?}");
+        for row in &no_indent {
+            let width: usize = row
+                .spans
+                .iter()
+                .map(|span| display_width(&span.content))
+                .sum();
+            assert_eq!(width, 20, "row must use the full width: {row:?}");
+        }
+        for row in &indented {
+            let width: usize = row
+                .spans
+                .iter()
+                .map(|span| display_width(&span.content))
+                .sum();
+            assert!(width <= 30, "{width}");
+        }
+        let joined: String = indented
+            .iter()
+            .map(|row| {
+                row.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(joined.matches('x').count(), 70, "{joined:?}");
         // A long unbreakable path is hard-split without losing text style.
         let long = wrap_hanging(
             Line::from(Span::styled(

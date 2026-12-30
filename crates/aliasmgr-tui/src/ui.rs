@@ -1313,19 +1313,12 @@ fn restriction_text_in(
     }
 }
 
-fn env_masked_value(language: Language, value: &str) -> String {
-    if value.is_empty() {
-        Key::EmptyEntry.text(language).to_string()
-    } else {
-        "***".to_string()
-    }
-}
-
 /// Display value for an environment entry: sensitive keys are always `***`
-/// (never their length), non-sensitive values are shown sanitized.
+/// (even when empty, and never their length); non-sensitive values are shown
+/// sanitized with an explicit empty marker.
 fn env_display_value(language: Language, key: &str, value: &str) -> String {
     if crate::text::is_sensitive_key(key) {
-        env_masked_value(language, value)
+        "***".to_string()
     } else if value.is_empty() {
         Key::EmptyEntry.text(language).to_string()
     } else {
@@ -10764,6 +10757,13 @@ mod tests {
         alias
             .environment
             .insert("FOO".into(), "visible-value".into());
+        alias.environment.insert("PASSWORD".into(), String::new());
+        alias
+            .environment
+            .insert("EMPTY_PLAIN".into(), String::new());
+        alias
+            .environment
+            .insert("DB_TOKEN_FILE".into(), "suffix-secret".into());
         AliasService::new(&app.database).create(alias).unwrap();
         app.reload();
 
@@ -10780,7 +10780,17 @@ mod tests {
             "non-sensitive env stays visible: {browse}"
         );
         assert!(browse_text.contains("TOKEN=***"), "{browse}");
+        assert!(
+            browse_text.contains("PASSWORD=***"),
+            "empty sensitive values still render as ***: {browse}"
+        );
+        assert!(
+            browse_text.contains("DB_TOKEN_FILE=***"),
+            "suffixed sensitive keys render as ***: {browse}"
+        );
+        assert!(browse_text.contains("EMPTY_PLAIN=(empty)"), "{browse}");
         assert!(!browse.contains("hunter2"));
+        assert!(!browse.contains("suffix-secret"));
 
         press(&mut app, crossterm::event::KeyCode::Char('e'));
         let editor = render_string(&mut app, 120, 80);

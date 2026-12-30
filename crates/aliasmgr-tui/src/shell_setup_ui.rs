@@ -1982,6 +1982,51 @@ pub(crate) fn prepare_scroll_metrics(app: &mut SetupApp, area: Rect, embedded: b
     }
 }
 
+/// One list row's detail text. A shell whose profile target does not exist on
+/// this OS (for example PowerShell 5.1 on Linux) is labeled as unavailable
+/// whether or not an executable was detected (M-22).
+fn shell_row_detail(
+    language: Language,
+    row: &ShellInstallation,
+    plan: Option<&ShellSetupPlan>,
+    loader: &str,
+) -> String {
+    if row.wsl {
+        return tr!(language, Key::SetupWslRowDetail).to_string();
+    }
+    let unavailable =
+        plan.is_some_and(|plan| plan.loader_status == shell_setup::LoaderStatus::Unavailable);
+    let executable = || {
+        row.executable
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| tr!(language, Key::SetupUnknownPath).to_string())
+    };
+    if unavailable {
+        if row.detected {
+            return format!(
+                "{} [{}]",
+                executable(),
+                tr!(language, Key::SetupPlatformUnavailableRow)
+            );
+        }
+        return tr!(language, Key::SetupPlatformUnavailableRow).to_string();
+    }
+    if row.detected {
+        format!(
+            "{} [{}]{}",
+            executable(),
+            loader,
+            row.version
+                .as_ref()
+                .map(|version| tr!(language, Key::SetupVersionSuffix, version))
+                .unwrap_or_default()
+        )
+    } else {
+        tr!(language, Key::SetupNotFoundRow, loader).to_string()
+    }
+}
+
 fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, embedded: bool) {
     let list_mode = matches!(app.mode, Mode::List);
     // Embedded: title + content only; the app footer carries the mode keys and
@@ -2034,31 +2079,7 @@ fn render_inner(frame: &mut Frame, area: Rect, app: &SetupApp, theme: Theme, emb
                 let loader = plan
                     .map(|plan| loader_status_label(app.lang, plan.loader_status.as_str()))
                     .unwrap_or("...");
-                let detail = if row.wsl {
-                    tr!(app.lang, Key::SetupWslRowDetail).to_string()
-                } else if row.detected {
-                    format!(
-                        "{} [{}]{}",
-                        row.executable
-                            .as_ref()
-                            .map(|path| path.display().to_string())
-                            .unwrap_or_else(|| tr!(app.lang, Key::SetupUnknownPath).to_string()),
-                        loader,
-                        row.version
-                            .as_ref()
-                            .map(|version| tr!(app.lang, Key::SetupVersionSuffix, version))
-                            .unwrap_or_default()
-                    )
-                } else if plan.is_some_and(|plan| {
-                    plan.loader_status == shell_setup::LoaderStatus::Unavailable
-                }) {
-                    // M-22: a shell with no profile target on this OS (for
-                    // example PowerShell 5.1 on Linux) says so explicitly
-                    // instead of mixing `[unavailable]`/`[missing]` labels.
-                    tr!(app.lang, Key::SetupPlatformUnavailableRow).to_string()
-                } else {
-                    tr!(app.lang, Key::SetupNotFoundRow, loader)
-                };
+                let detail = shell_row_detail(app.lang, row, plan, loader);
                 let mut lines = vec![Line::from(format!(
                     "[{marker}] {:<16} {detail}",
                     row.kind.label()
@@ -4325,5 +4346,35 @@ mod tests {
             "M-22: PS 5.1 has no profile target on Unix and must say so: {rendered}"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detected_row_with_unavailable_loader_status_is_labeled_not_available() {
+        let row = row(
+            ShellKind::PowerShell5,
+            Some(std::path::PathBuf::from("/opt/pwsh")),
+        );
+        let plan = ShellSetupPlan {
+            kind: ShellKind::PowerShell5,
+            detected: true,
+            executable: Some(std::path::PathBuf::from("/opt/pwsh")),
+            source: detection::ShellDetectionSource::Manual,
+            wsl: false,
+            enabled: false,
+            loader_target: None,
+            loader_status: shell_setup::LoaderStatus::Unavailable,
+            action: SetupAction::InstallLoader,
+        };
+        let en = shell_row_detail(Language::En, &row, Some(&plan), "unavailable");
+        assert!(en.contains("not available on this OS"), "{en}");
+        assert!(!en.contains("[unavailable]"), "{en}");
+        let zh = shell_row_detail(Language::Zh, &row, Some(&plan), "不可用");
+        assert!(zh.contains("此操作系统不可用"), "{zh}");
+        // A detected shell with a normal loader status still shows its path.
+        let mut normal = plan.clone();
+        normal.loader_status = shell_setup::LoaderStatus::Missing;
+        let detail = shell_row_detail(Language::En, &row, Some(&normal), "missing");
+        assert_eq!(detail, "/opt/pwsh [missing]");
+        let _ = row;
     }
 }

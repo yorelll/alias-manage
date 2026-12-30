@@ -815,6 +815,7 @@ text_keys! {
     DataImportPermissionDenied => ("permission denied reading {}", "读取 {} 时权限被拒绝"),
     DataImportPathIsDirectory => ("path is a directory: {}", "路径是目录：{}"),
     DataImportInvalidJson => ("invalid JSON export: {}", "无效的 JSON 导出：{}"),
+    DataImportParseError => ("could not parse this file as an Alias Manager export: {}", "无法将此文件解析为 Alias Manager 导出文件：{}"),
     DataImportCouldNot => ("could not import {}: {}", "无法导入 {}：{}"),
     DataExportTargetDirMissing => ("target directory does not exist: {}", "目标目录不存在：{}"),
     DataExportPermissionDenied => ("permission denied writing {}", "写入 {} 时权限被拒绝"),
