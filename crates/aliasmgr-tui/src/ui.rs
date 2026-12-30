@@ -5598,6 +5598,7 @@ mod tests {
         let paths = aliasmgr_core::config::AppPaths { root: root.clone() };
         let bash = root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
         std::fs::write(&bash, b"").unwrap();
+        crate::test_support::mark_executable(&bash);
         let mut config = paths.load_config().unwrap();
         config.shells.bash_rc_path = Some(root.join("bashrc"));
         config

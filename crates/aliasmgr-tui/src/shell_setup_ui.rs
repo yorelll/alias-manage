@@ -2341,6 +2341,7 @@ mod tests {
         config.save(&paths).unwrap();
         let executable = root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
         std::fs::write(&executable, b"").unwrap();
+        crate::test_support::mark_executable(&executable);
         let profile = root.join("bashrc");
         let plan = ShellSetupPlan {
             kind: ShellKind::Bash,
@@ -2433,6 +2434,8 @@ mod tests {
         let ps7_exe = root.join(if cfg!(windows) { "pwsh.exe" } else { "pwsh" });
         std::fs::write(&ps5_exe, b"").unwrap();
         std::fs::write(&ps7_exe, b"").unwrap();
+        crate::test_support::mark_executable(&ps5_exe);
+        crate::test_support::mark_executable(&ps7_exe);
         let mut config = aliasmgr_core::config::AppConfig::default();
         config.shells.powershell5_profile_path = Some(ps5_profile.clone());
         config.shells.powershell7_profile_path = Some(ps7_profile.clone());
@@ -2705,6 +2708,7 @@ mod tests {
         };
         let executable = root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
         std::fs::write(&executable, b"").unwrap();
+        crate::test_support::mark_executable(&executable);
         let mut config = aliasmgr_core::config::AppConfig::default();
         config.shells.bash_rc_path = Some(root.join("bashrc"));
         config
@@ -2907,6 +2911,7 @@ mod tests {
             .unwrap();
         let executable = root.join(if cfg!(windows) { "zsh.exe" } else { "zsh" });
         std::fs::write(&executable, b"").unwrap();
+        crate::test_support::mark_executable(&executable);
         let profile = root.join("zshrc");
         let mut app = SetupApp::new_with_origin(paths, SetupOrigin::FirstRun, &[]).unwrap();
         app.inject_rows_for_test(vec![
@@ -3042,6 +3047,7 @@ mod tests {
             .unwrap();
         let executable = root.join(if cfg!(windows) { "zsh.exe" } else { "zsh" });
         std::fs::write(&executable, b"").unwrap();
+        crate::test_support::mark_executable(&executable);
         let profile = root.join("zshrc");
         let mut app = SetupApp::new_with_origin(paths, SetupOrigin::FirstRun, &[]).unwrap();
         app.inject_rows_for_test(vec![row(ShellKind::Zsh, None)]);
@@ -3088,6 +3094,7 @@ mod tests {
             "git-bash"
         });
         std::fs::write(&native, b"").unwrap();
+        crate::test_support::mark_executable(&native);
         let profile = root.join("bashrc");
         let mut app = SetupApp::new_with_origin(paths, SetupOrigin::FirstRun, &[]).unwrap();
         app.inject_rows_for_test(vec![ShellInstallation {
@@ -3154,6 +3161,7 @@ mod tests {
             "git-bash"
         });
         std::fs::write(&native, b"").unwrap();
+        crate::test_support::mark_executable(&native);
         let mut app = SetupApp::new_with_origin(paths, SetupOrigin::Settings, &[]).unwrap();
         app.inject_rows_for_test(vec![ShellInstallation {
             kind: ShellKind::Bash,
@@ -3734,6 +3742,7 @@ mod tests {
         zh_config.shells.bash_rc_path = Some(zh_root.join("bashrc"));
         let zh_executable = zh_root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
         std::fs::write(&zh_executable, b"").unwrap();
+        crate::test_support::mark_executable(&zh_executable);
         zh_config
             .shells
             .executables

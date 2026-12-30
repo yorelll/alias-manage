@@ -1150,14 +1150,42 @@ mod tests {
     fn probe_failure_only_marks_the_version_unknown() {
         let root = temp_detection_root("probe-failure");
         let executable = root.join(executable_name_for_test(&ShellKind::Bash));
-        // A non-executable/empty file is still a detected path.
-        fs::write(&executable, b"").unwrap();
+        // An executable empty file is still a detected path; only the version
+        // probe fails (Unix requires the execute bit, see the test below).
+        write_fake_executable(&executable, "");
         let mut config = AppConfig::default();
         config.shells.executables.insert("bash".into(), executable);
         let rows = detect_shells_in(&config, &empty_environment(), Duration::from_millis(200));
         let bash = rows.iter().find(|row| row.kind == ShellKind::Bash).unwrap();
         assert!(bash.detected);
         assert_eq!(bash.version, None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_non_executable_manual_override_is_not_detected_until_chmod() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_detection_root("non-exec-override");
+        let executable = root.join("fakebash");
+        fs::write(&executable, b"#!/bin/sh\nexit 0\n").unwrap();
+        let mut config = AppConfig::default();
+        config
+            .shells
+            .executables
+            .insert("bash".into(), executable.clone());
+        let rows = detect_shells_in(&config, &empty_environment(), Duration::from_millis(50));
+        let bash = rows.iter().find(|row| row.kind == ShellKind::Bash).unwrap();
+        assert!(
+            !bash.detected,
+            "override without execute bits must not be detected"
+        );
+        assert_eq!(bash.source, ShellDetectionSource::Manual);
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        let rows = detect_shells_in(&config, &empty_environment(), Duration::from_millis(50));
+        let bash = rows.iter().find(|row| row.kind == ShellKind::Bash).unwrap();
+        assert!(bash.detected);
+        assert_eq!(bash.source, ShellDetectionSource::Manual);
         let _ = fs::remove_dir_all(root);
     }
 

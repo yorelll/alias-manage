@@ -107,6 +107,20 @@ pub(crate) mod test_support {
 
     pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+    /// Marks a fake shell executable runnable on Unix (detection checks the
+    /// execute bits there; Windows only checks file presence).
+    pub(crate) fn mark_executable(path: &std::path::Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+        }
+    }
+
     pub(crate) struct HomeGuard {
         root: PathBuf,
         userprofile: Option<OsString>,

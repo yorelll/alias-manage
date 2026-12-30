@@ -5070,6 +5070,20 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
 
     // ── R2.0 GUI shell setup, startup, preflight and auto-sync ─────
 
+    /// Marks a fake shell executable runnable on Unix (detection checks the
+    /// execute bits there; Windows only checks file presence).
+    fn mark_executable(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+        }
+    }
+
     fn fake_shell(root: &Path, name: &str) -> PathBuf {
         let path = root.join(if cfg!(windows) {
             format!("{name}.exe")
@@ -5077,6 +5091,7 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
             name.to_owned()
         });
         std::fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+        mark_executable(&path);
         path
     }
 
@@ -5836,6 +5851,7 @@ demo() {{ ( command env 'FOO=bar' '{executable}' 'PASSWORD=literal-arg' ); }}
         // Reinstalling at a different executable prompts once again.
         let replacement = temp.root.join("bash-reinstalled");
         std::fs::write(&replacement, b"#!/bin/sh\nexit 0\n").unwrap();
+        mark_executable(&replacement);
         let mut changed = paths.load_config().unwrap();
         changed
             .shells

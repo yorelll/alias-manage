@@ -1058,9 +1058,23 @@ mod tests {
         root
     }
 
+    /// Marks a fake executable runnable on Unix (detection requires 0o111).
+    fn mark_executable(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+        }
+    }
+
     fn fake_executable(root: &Path) -> PathBuf {
         let path = root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
         fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+        mark_executable(&path);
         path
     }
 
@@ -1610,6 +1624,7 @@ mod tests {
         // A different executable path is a genuinely new install and prompts.
         let replacement = root.join("bash-new");
         fs::write(&replacement, b"#!/bin/sh\nexit 0\n").unwrap();
+        mark_executable(&replacement);
         let mut changed = saved.clone();
         changed
             .shells
@@ -2177,6 +2192,7 @@ mod tests {
         let bash_exe = fake_executable(&root);
         let zsh_exe = root.join(if cfg!(windows) { "zsh.exe" } else { "zsh" });
         fs::write(&zsh_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        mark_executable(&zsh_exe);
         let paths = AppPaths { root: root.clone() };
         let mut config = AppConfig::default();
         config.shells.bash_rc_path = Some(shared_profile.clone());
@@ -2568,6 +2584,7 @@ mod tests {
         let bash_exe = fake_executable(&root);
         let zsh_exe = root.join(if cfg!(windows) { "zsh.exe" } else { "zsh" });
         fs::write(&zsh_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        mark_executable(&zsh_exe);
         let paths = AppPaths { root: root.clone() };
         let mut config = AppConfig::default();
         config.backups.rc_keep = 2;
@@ -2678,6 +2695,7 @@ mod tests {
         let bash_exe = fake_executable(&root);
         let zsh_exe = root.join(if cfg!(windows) { "zsh.exe" } else { "zsh" });
         fs::write(&zsh_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        mark_executable(&zsh_exe);
         let mut config = AppConfig::default();
         config.shells.bash_rc_path = Some(shared_file.clone());
         config.shells.zsh_rc_path = Some(real_dir.join(".").join("shared.rc"));

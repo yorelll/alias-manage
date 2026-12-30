@@ -6768,6 +6768,7 @@ mod tests {
             name.to_string()
         });
         std::fs::write(&path, b"").unwrap();
+        crate::test_support::mark_executable(&path);
         path
     }
 
@@ -7292,6 +7293,7 @@ mod tests {
         }
         let executable = root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
         std::fs::write(&executable, b"").unwrap();
+        crate::test_support::mark_executable(&executable);
         // Enter on the checked Bash row -> option 2 -> manual paths. The
         // profile is prefilled from config, so only the executable is typed.
         app.handle_key(key(KeyCode::Enter));
@@ -7466,6 +7468,7 @@ mod tests {
         assert!(matches!(app.screen, Screen::ShellSetup(_)));
         let executable = root.join(if cfg!(windows) { "bash.exe" } else { "bash" });
         std::fs::write(&executable, b"").unwrap();
+        crate::test_support::mark_executable(&executable);
         if let Screen::ShellSetup(state) = &mut app.screen {
             state.inject_rows_for_test(vec![detected_row(ShellKind::Bash, Some(executable))]);
         }
