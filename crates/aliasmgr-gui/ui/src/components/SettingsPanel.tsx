@@ -13,6 +13,7 @@ import {
   normalizeSettings,
   parseKeepCountInput,
   resolveBusyTrigger,
+  rebaseDraftAfterLanguageSave,
   settingsDirty,
   settingsPatch,
   settingsValidation,
@@ -258,6 +259,10 @@ export function SettingsPanel({
     // Language is marked "Applies immediately": switch the live UI at once and
     // persist only the language against the loaded baseline, so other draft
     // edits stay unsaved and a language-only change never shows the dirty bar.
+    // Capture the other dirty fields first: the language save re-reads
+    // config.toml, and its response must rebase the draft so external changes
+    // to untouched fields are not later re-submitted from stale draft values.
+    const dirtyBeforeLanguageSave = draft ? settingsPatch(loaded, draft) : {};
     setPendingDiscard(null);
     // Optimistically move both the baseline and the draft so a language-only
     // change never becomes dirty (no unsaved bar flash) while it persists.
@@ -271,7 +276,7 @@ export function SettingsPanel({
       // config.toml, preserving every other field (including external edits).
       const stored = normalizeSettings(await tauriInvoke("config_save", { settings: { language: next } }));
       setLoaded({ ...stored });
-      setDraft((current) => (current ? { ...current, language: stored.language } : current));
+      setDraft(rebaseDraftAfterLanguageSave(stored, dirtyBeforeLanguageSave));
       setLanguage(stored.language);
       onSettingsSaved?.({ ...stored });
       toast.push({ tone: "info", message: localized((_lang, translateFn) => translateFn("settings.languageChanged")) });

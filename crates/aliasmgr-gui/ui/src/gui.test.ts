@@ -110,6 +110,9 @@ import {
   setAliasEnabledArgs,
   aliasSaveErrorMessage,
   isAliasConflictError,
+  importUnsupportedEntries,
+  normalizeImportWarningName,
+  rebaseDraftAfterLanguageSave,
   openConfigDirErrorMessage,
   warningCountLabel,
   cwdPlaceholder,
@@ -707,6 +710,35 @@ test("M-01: settingsPatch submits only dirty fields so external config edits sur
   );
   // The read-only config directory is never part of a save patch.
   assert.deepEqual(settingsPatch(loaded, { ...loaded, config_directory: "/elsewhere" }), {});
+});
+
+test("M-01 fix: language-only save rebases the draft onto the returned config", async () => {
+  const loaded = normalizeSettings({
+    config_directory: "/tmp", default_shell: "bash", backup_keep: 3, log_keep: 4, language: "zh", auto_sync: true,
+  });
+  const draft = { ...loaded, auto_sync: false };
+  // The language save re-reads config.toml and sees an external log_keep edit.
+  // On-disk auto_sync is still true (the draft change is unsaved); the
+  // returned config carries the external log_keep and the new language.
+  const stored = normalizeSettings({ ...loaded, language: "en", log_keep: 9 });
+  const dirtyBefore = settingsPatch(loaded, draft);
+  assert.deepEqual(dirtyBefore, { auto_sync: false });
+  const rebased = rebaseDraftAfterLanguageSave(stored, dirtyBefore);
+  assert.equal(rebased.language, "en", "language follows the stored config");
+  assert.equal(rebased.log_keep, 9, "untouched fields adopt the external value");
+  assert.equal(rebased.auto_sync, false, "dirty fields survive the rebase");
+  // After rebasing, the next save patch contains only the user's dirty field;
+  // the external log_keep/language changes are not re-sent.
+  assert.deepEqual(settingsPatch(stored, rebased), { auto_sync: false });
+
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes("const dirtyBeforeLanguageSave = draft ? settingsPatch(loaded, draft) : {};"));
+  assert.ok(settings.includes("setLoaded({ ...stored });"));
+  assert.ok(settings.includes("setDraft(rebaseDraftAfterLanguageSave(stored, dirtyBeforeLanguageSave));"));
+  assert.equal(settings.includes("setDraft((current) => (current ? { ...current, language: stored.language } : current))"), false,
+    "the old language-only draft merge left stale untouched fields dirty");
+  const externalLocalized = await source("SettingsPanel");
+  assert.ok(externalLocalized.includes("rebaseDraftAfterLanguageSave"));
 });
 
 test("settings language applies immediately and persists without marking the editor dirty", async () => {
@@ -2605,6 +2637,34 @@ test("B7: in-progress copy stays on the primary action", async () => {
   assert.equal(importer.includes('{busy === "confirm" ? t("import.importingShort") : t("common.cancel")}'), false,
     "Cancel must keep its label while importing");
   assert.match(importer, /onClick=\{\(\) => void confirm\(\)\}[^>]*aria-busy=\{busy === "confirm"\}[^>]*>\s*\{busy === "confirm"\s*\?\s*t\("import\.importingShort"\)\s*:\s*t\("import\.importButton", \{ count: counts\?\.imported \?\? 0 \}\)\}/);
+});
+
+test("M-12 fix: Reload latest propagates the fresh revision so the next save succeeds", () => {
+  const original = { ...baseAlias(), revision: 1, description: "dialog snapshot" };
+  const reloaded = { ...original, revision: 3, description: "changed by CLI" };
+  // The user edits after reloading; the payload must use the reloaded revision.
+  const edited = { ...reloaded, description: "my edit" };
+  const payload = mergeEditedAlias(reloaded, edited);
+  assert.equal(payload.revision, 3, "reload latest must save with the fresh revision");
+  assert.equal(payload.description, "my edit");
+  // Using the stale dialog snapshot is what caused the second conflict.
+  assert.equal(mergeEditedAlias(original, edited).revision, 1);
+});
+
+test("M-12 fix: AliasWizard reports reloaded records and App refreshes its wizard snapshot", async () => {
+  const wizard = await source("AliasWizard");
+  assert.ok(wizard.includes("onReloaded?: (alias: AliasDto) => void;"));
+  assert.ok(wizard.includes("onReloaded?.(next);"));
+  assert.ok(
+    wizard.indexOf("onReloaded?.(next);") < wizard.indexOf("setDraft(next);"),
+    "the owner must receive the fresh record before the draft is replaced",
+  );
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const aliases = app.slice(app.indexOf("export function AliasesPage"), app.indexOf("export function PlaceholderPage"));
+  assert.ok(aliases.includes("onReloaded={(reloaded) => setWizard((current) => ("));
+  assert.ok(aliases.includes("{ mode: \"edit\", alias: reloaded }"));
+  assert.ok(aliases.includes("mergeEditedAlias(wizard.alias, draft)"),
+    "save still merges against the owner snapshot, now refreshed by onReloaded");
 });
 
 test("B3 follow-up: failed saves focus the error or blocking preflight summary", async () => {
@@ -4938,6 +4998,55 @@ test("M-07/M-08: import report counts only independent warnings and separates co
   ]);
   assert.deepEqual(raw.warnings, []);
 
+  // M-11 fix: duplicate unsupported records consume matching warnings in order,
+  // and the reason comes from the exact trailing `(<code>)` suffix (a record
+  // name containing advanced_shell_mode must not misclassify a raw-command skip).
+  const duplicates = importReportView(normalizeImportReport({
+    unsupported: ["same", "same"],
+    warnings: [
+      "unsupported record skipped: same (advanced_shell_mode is not supported)",
+      "unsupported record skipped: same (raw shell commands are not supported)",
+    ],
+  }), "en");
+  assert.deepEqual(duplicates.unsupportedEntries, [
+    { name: "same", reason: "advanced shell mode is not supported" },
+    { name: "same", reason: "raw shell commands are not supported" },
+  ]);
+  assert.deepEqual(duplicates.warnings, [], "unsupported warnings are never repeated as independent warnings");
+  const trickyName = importReportView(normalizeImportReport({
+    unsupported: ["advanced_shell_mode_alias"],
+    warnings: ["unsupported record skipped: advanced_shell_mode_alias (raw shell commands are not supported)"],
+  }), "en");
+  assert.deepEqual(trickyName.unsupportedEntries, [
+    { name: "advanced_shell_mode_alias", reason: "raw shell commands are not supported" },
+  ]);
+  // Backend sanitized_name parity: control chars are stripped and long names
+  // are capped at 128 chars with an ellipsis, so warning matching still works.
+  assert.equal(normalizeImportWarningName("bad\u0007name"), "badname");
+  assert.equal(normalizeImportWarningName(""), "<unnamed>");
+  const longName = "x".repeat(130);
+  assert.equal(normalizeImportWarningName(longName), `${"x".repeat(128)}\u2026`);
+  const longReport = importReportView(normalizeImportReport({
+    unsupported: [longName],
+    warnings: [`unsupported record skipped: ${"x".repeat(128)}\u2026 (raw shell commands are not supported)`],
+  }), "zh");
+  assert.deepEqual(longReport.unsupportedEntries, [
+    { name: longName, reason: "不支持原始 Shell 命令" },
+  ]);
+  assert.deepEqual(
+    importUnsupportedEntries(normalizeImportReport({
+      unsupported: ["b", "a"],
+      warnings: [
+        "unsupported record skipped: a (advanced_shell_mode is not supported)",
+        "unsupported record skipped: b (raw shell commands are not supported)",
+      ],
+    }), "en"),
+    [
+      { name: "b", reason: "raw shell commands are not supported" },
+      { name: "a", reason: "advanced shell mode is not supported" },
+    ],
+  );
+
   // All-conflict file: Skipped list explains everything, Warnings is empty.
   const allConflict = normalizeImportReport({
     imported: [],
@@ -4984,6 +5093,27 @@ test("m-05: malformed import files show actionable copy with raw serde text in t
   assert.equal(zh.text, t("zh", "import.parseError"));
   assert.match(zh.text, /解析/);
   assert.deepEqual(importFailureMessage("boom", "en"), { text: "boom", detail: null });
+
+  // M-11 fix: real backend AliasError::Config strings (prefixed with
+  // "configuration error: ") must also map to localized copy in EN and ZH,
+  // never rendering raw English parse text as the primary message.
+  for (const backend of [
+    "configuration error: invalid JSON export",
+    "configuration error: invalid TOML export",
+    "configuration error: not a valid Alias Manager export: expected an object with `aliases` or an array of records",
+    "configuration error: not a valid Alias Manager export: missing or invalid `format_version`",
+    "configuration error: unsupported format_version: 99",
+    "configuration error: not a valid Alias Manager export: record #2 (second): missing field `record_checksum`; record checksum missing - not a valid Alias Manager export or the record was edited",
+  ]) {
+    const enResult = importFailureMessage(backend, "en");
+    assert.equal(enResult.text, t("en", "import.parseError"), backend);
+    assert.equal(enResult.detail, backend);
+    assert.doesNotMatch(enResult.text, /configuration error|not a valid/i, backend);
+    const zhResult = importFailureMessage(backend, "zh");
+    assert.equal(zhResult.text, t("zh", "import.parseError"), backend);
+    assert.match(zhResult.text, /解析/, backend);
+    assert.equal(zhResult.detail, backend);
+  }
   const importer = await source("ImportPanel");
   for (const fragment of [
     "importFailureMessage",

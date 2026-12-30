@@ -66,6 +66,8 @@ interface AliasWizardProps {
   tags: string[];
   onCancel: () => void;
   onSave: (alias: AliasDto) => Promise<SaveAliasOutcome>;
+  /** Reports the stored record after Reload latest so the owner saves with its new revision. */
+  onReloaded?: (alias: AliasDto) => void;
   /** Navigate to the shared shell setup flow, keeping this wizard mounted. */
   onOpenShellSetup?: () => void;
   /** Status rows already loaded by App; avoids a second detection probe. */
@@ -84,6 +86,7 @@ export function AliasWizard({
   tags,
   onCancel,
   onSave,
+  onReloaded,
   onOpenShellSetup,
   shellStatuses: initialShellStatuses = [],
   allowRelativePaths = false,
@@ -304,6 +307,10 @@ export function AliasWizard({
         shells: found.shells ?? [],
         tags: found.tags ?? [],
       };
+      // M-12: propagate the fresh record (including its revision) to the
+      // owner; saveAlias merges against the owner's snapshot, so without this
+      // the next save would resend the stale revision and conflict again.
+      onReloaded?.(next);
       setDraft(next);
       setEnvRows(environmentToRows(next.environment));
       setAdvanced(Boolean(next.fixed_args.length > 0 || Object.keys(next.environment).length > 0));

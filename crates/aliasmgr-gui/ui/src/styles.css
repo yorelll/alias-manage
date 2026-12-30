@@ -816,10 +816,10 @@ label.check-row { flex-direction: row; }
 /* M-18: the Settings page owns its scroll region so the save bar occupies a
    real bottom row instead of overlaying the last form row. */
 .page-area:has(> [data-page="settings"]:not([hidden])) { display: flex; flex-direction: column; min-height: 0; }
-.page-area > [data-page="settings"]:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.page-area > [data-page="settings"]:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; box-sizing: border-box; }
 .page-area > [data-page="settings"]:not([hidden]) > .page-header { flex: 0 0 auto; }
 .settings-layout { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 220px minmax(0, 760px); grid-template-rows: minmax(0, 1fr); gap: var(--space-6); align-items: stretch; justify-content: start; }
-.settings-nav { position: sticky; top: var(--space-4); display: flex; flex-direction: column; gap: 2px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-raised); }
+.settings-nav { position: sticky; top: var(--space-4); align-self: start; display: flex; flex-direction: column; gap: 2px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-raised); }
 .settings-nav-item { display: flex; align-items: center; gap: var(--space-2-5); width: 100%; min-height: 36px; padding: var(--space-1-5) var(--space-2-5); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-subtle); font-size: var(--font-sm); font-weight: 500; text-align: left; cursor: pointer; }
 .settings-nav-item.active { color: var(--accent-strong); background: var(--accent-soft); font-weight: 600; }
 .settings-nav-item.is-danger { color: var(--danger); }
@@ -999,7 +999,6 @@ label.check-row { flex-direction: row; }
   .page-area > .shell-startup-banners { padding: var(--space-3) 0 0; }
   .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; overflow-x: auto; }
-  .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }
   .settings-nav-item { width: auto; }
   .modal-backdrop { padding: var(--space-2); }
   .modal { max-height: calc(100vh - 16px); }

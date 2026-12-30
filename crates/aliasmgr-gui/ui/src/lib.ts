@@ -2319,6 +2319,40 @@ export function importSkipEntries(report: ImportReport, language: Language = DEF
   });
 }
 
+/**
+ * M-11: mirror the backend `sanitized_name` rule (strip Unicode control
+ * characters, cap at 128 chars with an ellipsis, `<unnamed>` when empty) so
+ * GUI matching against backend warnings uses exactly the same names.
+ */
+export function normalizeImportWarningName(value: string): string {
+  let filtered = "";
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    filtered += character;
+  }
+  const chars = Array.from(filtered);
+  if (chars.length === 0) return "<unnamed>";
+  const capped = chars.slice(0, 128).join("");
+  return chars.length > 128 ? `${capped}\u2026` : capped;
+}
+
+/** Extract the exact `(<reason code>)` suffix for a normalized unsupported name. */
+function importUnsupportedReasonCode(warning: string, normalizedName: string): string | null {
+  const prefix = "unsupported record skipped: ";
+  if (!warning.startsWith(prefix)) return null;
+  const rest = warning.slice(prefix.length);
+  const head = `${normalizedName} (`;
+  if (!rest.startsWith(head) || !rest.endsWith(")")) return null;
+  return rest.slice(head.length, -1);
+}
+
+function importUnsupportedReasonText(code: string, language: Language): string | null {
+  if (code === "advanced_shell_mode is not supported") return t(language, "import.skipUnsupportedAdvanced");
+  if (code === "raw shell commands are not supported") return t(language, "import.skipUnsupportedRaw");
+  return null;
+}
+
 /** True for a backend warning that only repeats a skipped/unsupported item's reason. */
 function importSkippedWarning(warning: string, skippedNames: string[], unsupportedNames: string[] = []): boolean {
   const prefixes = [
@@ -2328,7 +2362,7 @@ function importSkippedWarning(warning: string, skippedNames: string[], unsupport
     "relative working directory requires allow_relative_paths: ",
     "target path cannot run on this platform: ",
   ];
-  if (unsupportedNames.some((name) => warning.startsWith(`unsupported record skipped: ${name} (`) && warning.endsWith(")"))) {
+  if (unsupportedNames.some((name) => importUnsupportedReasonCode(warning, normalizeImportWarningName(name)) !== null)) {
     return true;
   }
   return skippedNames.some((name) => {
@@ -2343,15 +2377,18 @@ function importSkippedWarning(warning: string, skippedNames: string[], unsupport
 /** Per-record reasons for records skipped as unsupported (advanced/raw). */
 export function importUnsupportedEntries(report: ImportReport, language: Language = DEFAULT_LANGUAGE): ImportSkipEntry[] {
   const warnings = report.warnings.map((warning) => warning.trim());
+  const used = new Set<number>();
   return report.unsupported.map((value) => {
     const name = value.trim();
-    const prefix = `unsupported record skipped: ${name} (`;
-    const warning = warnings.find((entry) => entry.startsWith(prefix) && entry.endsWith(")"));
+    const normalized = normalizeImportWarningName(value);
     let reason: string | null = t(language, "import.skipUnsupported");
-    if (warning?.includes("advanced_shell_mode")) {
-      reason = t(language, "import.skipUnsupportedAdvanced");
-    } else if (warning?.includes("raw shell commands")) {
-      reason = t(language, "import.skipUnsupportedRaw");
+    for (let index = 0; index < warnings.length; index += 1) {
+      if (used.has(index)) continue;
+      const code = importUnsupportedReasonCode(warnings[index], normalized);
+      if (code === null) continue;
+      used.add(index);
+      reason = importUnsupportedReasonText(code, language) ?? reason;
+      break;
     }
     return { name, reason };
   });
@@ -2364,7 +2401,7 @@ export function importUnsupportedEntries(report: ImportReport, language: Languag
  */
 export function importIndependentWarnings(report: ImportReport, language: Language = DEFAULT_LANGUAGE): string[] {
   const skippedNames = report.skipped.map((value) => value.trim());
-  const unsupportedNames = report.unsupported.map((value) => value.trim());
+  const unsupportedNames = report.unsupported;
   const platform = "target path cannot run on this platform: ";
   const sensitive = "sensitive environment variable omitted: ";
   const renamed = "renamed due to name conflict: ";
@@ -2434,7 +2471,7 @@ export function importReportView(report: ImportReport, language: Language = DEFA
 /** Localized import preview/confirm failure; parse errors get actionable copy. */
 export function importFailureMessage(reason: unknown, language: Language = DEFAULT_LANGUAGE): { text: string; detail: string | null } {
   const raw = typeof reason === "string" ? reason : String(reason);
-  const looksLikeParseError = /serialization error|invalid type|invalid value|expected .* at line|TOML parse|expected a sequence|missing field|invalid TOML/i.test(raw);
+  const looksLikeParseError = /serialization error|invalid type|invalid value|expected .* at line|TOML parse|expected a sequence|missing field|invalid TOML|invalid JSON|not a valid Alias Manager export|unsupported format_version|configuration error|record_checksum|duplicate field/i.test(raw);
   if (looksLikeParseError) {
     return { text: t(language, "import.parseError"), detail: raw };
   }
@@ -2726,6 +2763,18 @@ export function settingsPatch(loaded: Settings, draft: Settings): SettingsPatch 
   if (loaded.language !== draft.language) patch.language = draft.language;
   if (loaded.auto_sync !== draft.auto_sync) patch.auto_sync = draft.auto_sync;
   return patch;
+}
+
+/**
+ * Rebase a draft onto the full settings returned by a language-only save.
+ * The language save re-reads `config.toml`, so untouched fields in `stored`
+ * may be newer than the old baseline; keeping the draft's dirty fields on top
+ * prevents a later save patch from overwriting those external changes.
+ */
+export function rebaseDraftAfterLanguageSave(stored: Settings, dirty: SettingsPatch): Settings {
+  const rest: SettingsPatch = { ...dirty };
+  delete rest.language;
+  return { ...stored, ...rest, language: stored.language };
 }
 
 /**

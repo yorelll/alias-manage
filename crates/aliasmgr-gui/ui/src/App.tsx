@@ -685,6 +685,9 @@ export function AliasesPage({ refreshToken = 0, externalRefreshToken = 0, onOpen
           tags={Object.keys(tagCounts)}
           onCancel={() => setWizard(null)}
           onSave={saveAlias}
+          onReloaded={(reloaded) => setWizard((current) => (
+            current && current.mode === "edit" ? { mode: "edit", alias: reloaded } : current
+          ))}
           // Close the modal before leaving for Settings: its Modal makes every
           // sibling (including the page we are about to show) inert, so it
           // must unmount before navigation.

@@ -1376,4 +1376,11 @@ test("M-18: Settings save bar is an in-flow footer under the scrolling sections"
   assert.match(ruleBody(css, ".settings-sections {"), /overflow-y:\s*auto;/);
   assert.match(ruleBody(css, ".settings-save-bar {"), /position:\s*static;/);
   assert.equal(ruleBody(css, ".settings-save-bar {").includes("sticky"), false);
+  // Review fix: flex page with auto inline margins must not shrink-to-fit;
+  // the nav column must not stretch to the full row height; no duplicate
+  // narrow-nav rule.
+  assert.match(ruleBody(css, ".page-area > [data-page=\"settings\"]:not([hidden]) {"), /width:\s*100%;/);
+  assert.match(ruleBody(css, ".settings-nav {"), /align-self:\s*start;/);
+  assert.equal((css.match(/\.settings-nav \{ position: static/g) ?? []).length, 1,
+    "only one narrow-layout settings-nav override should exist");
 });
