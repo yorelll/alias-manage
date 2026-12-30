@@ -456,8 +456,14 @@ test("Settings IA: two-level navigation, General with Language first, Data dialo
   assert.ok(general.indexOf('name="language"') < general.indexOf('name="default-shell"'));
   assert.ok(general.indexOf('name="default-shell"') < general.indexOf('name="allow-relative-paths"'));
   assert.ok(general.indexOf('name="allow-relative-paths"') < general.indexOf('name="auto-sync"'));
-  assert.ok(general.indexOf('name="auto-sync"') < general.indexOf('name="backup-keep"'));
-  assert.ok(general.indexOf('name="backup-keep"') < general.indexOf('name="log-keep"'));
+  // M-24: General ends at Auto-sync; retention fields moved to Data & backup.
+  assert.equal(general.includes('name="backup-keep"'), false);
+  assert.equal(general.includes('name="log-keep"'), false);
+  const dataSection = settings.slice(settings.indexOf('data-settings-section="data"'), settings.indexOf('data-settings-section="advanced"'));
+  assert.ok(dataSection.includes('id="settings-data-title"'));
+  assert.ok(dataSection.includes("data-testid=\"settings-data-retention\""));
+  assert.ok(dataSection.indexOf('name="backup-keep"') > 0 && dataSection.indexOf('name="log-keep"') > dataSection.indexOf('name="backup-keep"'));
+  assert.ok(dataSection.indexOf('name="config-directory"') > dataSection.indexOf('name="log-keep"'));
   const shellSection = settings.slice(settings.indexOf('data-settings-section="shell"'), settings.indexOf('data-settings-section="data"'));
   assert.ok(shellSection.includes("<ShellSettingsPanel"));
   const danger = settings.slice(settings.indexOf('data-settings-section="danger"'));
@@ -468,7 +474,8 @@ test("Settings IA: two-level navigation, General with Language first, Data dialo
   const css = await styles();
   assert.equal(css.includes(".page-section-nav"), false);
   assert.match(ruleBody(css, ".settings-layout {"), /grid-template-columns:\s*220px minmax\(0, 760px\);/);
-  assert.match(ruleBody(css, ".settings-save-bar {"), /position:\s*sticky;/);
+  assert.match(ruleBody(css, ".settings-save-bar {"), /position:\s*static;/);
+  assert.match(ruleBody(css, ".settings-sections {"), /overflow-y:\s*auto;/);
   assert.match(ruleBody(css, "input[type=\"checkbox\"], input[type=\"radio\"] {"), /accent-color:\s*var\(--accent\);/);
 });
 
@@ -599,7 +606,7 @@ test("Responsive layout: compact top bar and table at 900px, single-column repor
   const css = await styles();
   const compact = css.slice(css.indexOf("@media (max-width: 900px)"));
   assert.match(compact, /\.app-layout \{ flex-direction: column; \}/);
-  assert.match(compact, /\.settings-layout \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+  assert.match(compact, /\.settings-layout \{ grid-template-columns: minmax\(0, 1fr\); grid-template-rows: auto minmax\(0, 1fr\); \}/);
   assert.match(compact, /\.settings-nav \{[^}]*flex-direction: row;/);
   assert.match(compact, /\.alias-table \{ min-width: 0; table-layout: fixed; \}/);
   assert.match(compact, /\.alias-table colgroup \{ display: none; \}/);
@@ -631,10 +638,12 @@ test("Regression: dialog-adjacent navigation, errors, focus and Escape ownership
   assert.equal(/draft stays here/i.test(t("en", "wizard.noEnabledShellBody")), false,
     "copy must not claim the draft survives closing the dialog");
   assert.equal(/draft is kept/i.test(t("en", "preflight.draftKept")), false);
-  assert.match(t("en", "preflight.draftKept"), /create the alias again/);
-  assert.match(t("zh", "preflight.draftKept"), /重新创建别名/);
+  assert.equal(/create the alias again/i.test(t("en", "preflight.draftKept")), false,
+    "M-15: the save-blocked copy must not repeat the enable/open-setup instruction");
   assert.equal(/save again/i.test(t("en", "preflight.draftKept")), false,
     "the preflight copy must not imply the closed dialog's draft can be saved again");
+  assert.match(t("en", "preflight.draftKept"), /nothing was written/i);
+  assert.match(t("zh", "preflight.draftKept"), /未向别名数据库写入/);
   assert.equal(/草稿会保留|草稿已保留|重新保存/.test(t("zh", "wizard.noEnabledShellBody") + t("zh", "preflight.draftKept")), false);
 
   // 2. Delete failures surface inside the AlertDialog (background is inert).
@@ -860,11 +869,11 @@ test("Round 3 N-07/N-13: single toast, sanitized copy and immediately persisted 
   const [languageSavingLine] = settings.split("\n").filter((line) => line.includes("const [languageSaving"));
   assert.ok(languageSavingLine && languageSavingLine.includes("useState(false)"));
   assert.ok(settings.includes("setLoaded({ ...loaded, language: next });"));
-  assert.ok(settings.includes('tauriInvoke("config_save", { settings: { ...loaded, language: next } })'));
+  assert.ok(settings.includes('tauriInvoke("config_save", { settings: { language: next } })'));
   assert.equal(settings.includes("edit({ language: next })"), false);
   assert.ok(settings.includes('"settings.languageChangedFailed"'));
   const css = await styles();
-  assert.match(ruleBody(css, ".settings-content {"), /padding-bottom:\s*var\(--space-6\);/);
+  assert.match(ruleBody(css, ".settings-sections {"), /padding-bottom:\s*var\(--space-6\);/);
   assert.equal(css.includes(".settings-save-bar"), true);
 });
 
@@ -956,7 +965,17 @@ test("Round 3 N-08/N-09/N-10/N-14/N-15/N-16/N-18: details, Doctor header, errors
   ]) {
     assert.ok(banner.includes(fragment), `ShellStartupBanner is missing ${fragment}`);
   }
-  assert.equal(banner.includes("shellSetup.disableShell"), false);
+  for (const fragment of [
+    "disableInvalid",
+    "shell_set_shell_enabled",
+    "shellSetShellEnabledArgs(shell, false)",
+    "shellSetup.disableShell",
+    "shellSetup.disableShellAria",
+    "shellSetup.disableShellBusyAria",
+    "shellSetup.ignoreVsDisableHint",
+  ]) {
+    assert.ok(banner.includes(fragment), `M-03: attention banner is missing ${fragment}`);
+  }
   assert.equal((banner.match(/shell-banner-warning/g) ?? []).length >= 2, true);
 
   // N-16 export secrets note shown once.
@@ -1064,8 +1083,9 @@ test("Follow-up: language/save concurrency, toast layer, import totals, reload h
 
   const guide = await readNormalized(new URL("../../../../docs/user-guide.md", import.meta.url));
   assert.ok(guide.includes("暂时忽略（仅本次会话）"));
-  assert.equal(guide.includes("禁用（持久化）"), false, "stale banner action list is removed");
-  assert.ok(guide.includes("Settings → Shell integration"));
+  assert.ok(guide.includes("禁用（持久化）"), "M-03: banner documents the persistent Disable action");
+  assert.ok(guide.includes("“不再提示”"));
+  assert.ok(guide.includes("Not configured / 未配置"));
 });
 
 test("Docs and language list: user guide covers the redesigned GUI flows", async () => {
@@ -1118,7 +1138,7 @@ test("Round 4 N-22: shell cards shrink inside the panel column and long paths el
   // The full loader path stays reachable via title and Details while the
   // default row shows a compact home-relative path.
   assert.ok(settings.includes('title={status.loader_target}'));
-  assert.ok(settings.includes('t("shellSetup.loaderTarget", { path: displayHomePath(status.loader_target) })'));
+  assert.ok(settings.includes('t("shellSetup.loaderTarget", { path: displayHomePath(status.loader_target, status.shell) })'));
   assert.ok(settings.includes('status.loader_target ? ` — ${status.loader_target}` : ""'));
 });
 
@@ -1263,9 +1283,14 @@ test("Round 4 nits: Reset filters, Setup cards, terminology, Repair copy, banner
   assert.equal(displayHomePath("/Users/alice/.zshrc"), "~/.zshrc");
   assert.equal(displayHomePath("/home/alice"), "~");
   assert.equal(displayHomePath("C:\\Users\\Alice\\Documents\\PowerShell\\profile.ps1"), "~\\Documents\\PowerShell\\profile.ps1");
-  assert.equal(displayHomePath("c:\\users\\alice\\.bashrc"), "~\\.bashrc");
-  assert.equal(displayHomePath("c:/users/Alice/.zshrc"), "~\\.zshrc");
-  assert.equal(displayHomePath("C:/Users/Alice/.bashrc"), "~\\.bashrc");
+  assert.equal(displayHomePath("C:\\Users\\Alice\\Documents\\PowerShell\\profile.ps1", "powershell7"), "~\\Documents\\PowerShell\\profile.ps1");
+  // M-19: POSIX shells format home paths with `/`, never `~\.bashrc`.
+  assert.equal(displayHomePath("C:\\Users\\Alice\\Documents\\PowerShell\\profile.ps1", "bash"), "~/Documents/PowerShell/profile.ps1");
+  assert.equal(displayHomePath("c:\\users\\alice\\.bashrc"), "~/.bashrc");
+  assert.equal(displayHomePath("c:\\users\\alice\\.bashrc", "bash"), "~/.bashrc");
+  assert.equal(displayHomePath("c:/users/Alice/.zshrc", "zsh"), "~/.zshrc");
+  assert.equal(displayHomePath("C:/Users/Alice/.bashrc", "bash"), "~/.bashrc");
+  assert.equal(displayHomePath("C:/Users/Alice/Documents/PowerShell/profile.ps1", "powershell7"), "~\\Documents\\PowerShell\\profile.ps1");
   assert.equal(displayHomePath("/HOME/Alice/.bashrc"), "~/.bashrc");
   assert.equal(displayHomePath("/USERS/alice/.zshrc"), "~/.zshrc");
   assert.equal(displayHomePath("/opt/custom/profile"), "/opt/custom/profile");
@@ -1276,11 +1301,12 @@ test("Round 4 nits: Reset filters, Setup cards, terminology, Repair copy, banner
   const choose = wizard.slice(chooseStart, chooseEnd);
   assert.ok(chooseStart > 0 && chooseEnd > chooseStart);
   assert.ok(choose.includes("(detected || status.wsl) && ("));
-  assert.ok(choose.includes('displayHomePath(status.loader_target ?? status.executable ?? "—")'));
-  assert.equal(choose.includes(': t("shellSetup.notDetectedBadge")'), false,
+  assert.ok(choose.includes('displayHomePath(status.loader_target ?? status.executable ?? "—", status.shell)'));
+  const targetLine = choose.slice(choose.indexOf("</Badge>"));
+  assert.equal(targetLine.includes("shellSetup.notDetectedBadge"), false,
     "the not-detected badge is not repeated as a second line");
   const preview = wizard.slice(chooseEnd, wizard.indexOf('step === "result" && (', chooseEnd));
-  assert.ok(preview.includes('displayHomePath(plan.previewTarget)'));
+  assert.ok(preview.includes('displayHomePath(plan.previewTarget, plan.shell)'));
 
   // R-2/D-25: Chinese General terminology is unified between nav and card.
   assert.equal(t("zh", "settings.navGeneral"), "通用");
@@ -1323,3 +1349,31 @@ test("Round 4 nits: Reset filters, Setup cards, terminology, Repair copy, banner
   assert.ok(generated.includes('t("generated.showReload")'));
 });
 
+test("M-20/M-22: compact two-column shell pickers and OS-unavailable label", async () => {
+  const css = await styles();
+  assert.match(ruleBody(css, ".shell-choice-chips {"), /display:\s*grid;/);
+  assert.match(ruleBody(css, ".shell-choice-chips {"), /grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.match(ruleBody(css, ".shell-setup-wizard .shell-list {"), /grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.match(ruleBody(css, ".alias-wizard-body {"), /gap:\s*var\(--space-4\);/);
+  assert.match(ruleBody(css, ".alias-wizard-body .form-section {"), /gap:\s*var\(--space-2-5\);/);
+  const settings = await source("ShellSettingsPanel");
+  const setup = await source("ShellSetupWizard");
+  assert.ok(settings.includes('status.loader_status === "unavailable"') && settings.includes("shellSetup.notAvailableOnOs"));
+  assert.ok(setup.includes('status.loader_status === "unavailable"') && setup.includes("shellSetup.notAvailableOnOs"));
+  assert.equal(t("en", "shellSetup.notAvailableOnOs"), "Not available on this OS");
+  assert.equal(t("zh", "shellSetup.notAvailableOnOs"), "此操作系统不可用");
+});
+
+test("M-18: Settings save bar is an in-flow footer under the scrolling sections", async () => {
+  const settings = await source("SettingsPanel");
+  assert.ok(settings.includes('className="settings-sections"'));
+  assert.ok(
+    settings.indexOf('className="settings-sections"') < settings.indexOf('className="settings-save-bar"'),
+    "sections scroll above the save bar row",
+  );
+  const css = await styles();
+  assert.match(ruleBody(css, ".settings-content {"), /flex:\s*1 1 auto;/);
+  assert.match(ruleBody(css, ".settings-sections {"), /overflow-y:\s*auto;/);
+  assert.match(ruleBody(css, ".settings-save-bar {"), /position:\s*static;/);
+  assert.equal(ruleBody(css, ".settings-save-bar {").includes("sticky"), false);
+});

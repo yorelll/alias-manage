@@ -65,6 +65,12 @@ export function warningCountLabel(count: number, language: Language = DEFAULT_LA
   return t(language, count === 1 ? "count.warningOne" : "count.warningMany", { count });
 }
 
+/** True when an edit failed because another writer changed the same alias. */
+export function isAliasConflictError(reason: unknown): boolean {
+  const raw = typeof reason === "string" ? reason : String(reason);
+  return raw.startsWith("alias conflict: ");
+}
+
 /** True when a save failure is a duplicate alias name (case-sensitive or PowerShell case-fold). */
 export function isAliasNameConflictError(reason: unknown): boolean {
   const raw = typeof reason === "string" ? reason : String(reason);
@@ -79,8 +85,7 @@ export function aliasSaveErrorMessage(reason: unknown, language: Language = DEFA
   if (raw.startsWith(exact)) return t(language, "aliasError.nameConflict", { name: raw.slice(exact.length).trim() });
   const caseFold = "PowerShell case-fold alias conflict: ";
   if (raw.startsWith(caseFold)) return t(language, "aliasError.caseFold", { name: raw.slice(caseFold.length).trim() });
-  const conflict = "alias conflict: ";
-  if (raw.startsWith(conflict)) return t(language, "aliasError.conflict", { detail: raw.slice(conflict.length).trim() });
+  if (isAliasConflictError(raw)) return t(language, "aliasError.conflict");
   if (raw === "invalid alias name") return t(language, "aliasError.invalidName");
   if (raw === "name is reserved") return t(language, "aliasError.reservedName");
   if (raw.startsWith("working directory must be an absolute path")
@@ -144,12 +149,20 @@ export function fileNameFromPath(path: string): string {
  * stays available in tooltips and Details; paths outside a standard home
  * layout are returned unchanged.
  */
-export function displayHomePath(path: string): string {
+export function displayHomePath(path: string, shell?: string): string {
   if (!path) return path;
   const unix = path.match(/^\/(?:home|Users)\/[^/]+(?:\/(.*))?$/i);
   if (unix) return unix[1] ? `~/${unix[1]}` : "~";
   const windows = path.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?:[\\/](.*))?$/i);
-  if (windows) return windows[1] ? `~\\${windows[1].replace(/\//g, "\\")}` : "~";
+  if (windows) {
+    if (!windows[1]) return "~";
+    const posixRest = windows[1].replace(/\\/g, "/");
+    // POSIX shells (Git Bash, MSYS2, Cygwin) use forward slashes: `~/.bashrc`.
+    if (shell === "bash" || shell === "zsh") return `~/${posixRest}`;
+    // Dotfiles are POSIX profile names even when the shell is unknown.
+    if (!shell && posixRest.startsWith(".") && !posixRest.includes("/")) return `~/${posixRest}`;
+    return `~\\${windows[1].replace(/\//g, "\\")}`;
+  }
   return path;
 }
 
@@ -330,6 +343,8 @@ export function focusIsLost(
 /** Clearance below the sticky Settings section nav, measured into CSS by App. */
 export function stickySectionOffset(element: HTMLElement | null): number {
   if (!element) return 64;
+  const nearest = scrollContainerFor(element);
+  if (nearest && !nearest.classList.contains("main-scroll")) return 16;
   const scroller = element.closest<HTMLElement>(".main-scroll");
   if (!scroller) return 64;
   const nav = scroller.querySelector<HTMLElement>(".page-section-nav");
@@ -344,9 +359,29 @@ export function stickySectionOffset(element: HTMLElement | null): number {
   return Number.isFinite(value) && value > 0 ? value : 64;
 }
 
+/** Nearest vertically scrollable ancestor inside the main pane. */
+export function scrollContainerFor(element: HTMLElement | null): HTMLElement | null {
+  if (!element) return null;
+  let current: HTMLElement | null = element.parentElement;
+  let mainScroll: HTMLElement | null = null;
+  while (current) {
+    if (current.classList.contains("main-scroll")) {
+      mainScroll = current;
+      break;
+    }
+    const style = typeof getComputedStyle === "function" ? getComputedStyle(current) : null;
+    const overflowY = style?.overflowY ?? "";
+    if ((overflowY === "auto" || overflowY === "scroll") && current.scrollHeight > current.clientHeight) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return mainScroll ?? element.closest<HTMLElement>(".main-scroll");
+}
+
 export function revealInMainScroll(element: HTMLElement | null, inset = 0): void {
   if (!element) return;
-  const scroller = element.closest<HTMLElement>(".main-scroll");
+  const scroller = scrollContainerFor(element);
   if (!scroller) {
     element.scrollIntoView?.({ block: "start" });
     return;
@@ -832,6 +867,28 @@ export function normalizeShellStartupState(value: unknown): ShellStartupState {
     invalidEnabled,
     newlyDetected,
   };
+}
+
+/** Footer status derived from the same shared startup probe as the banners. */
+export type FooterShellHealth =
+  | { state: "ready" }
+  | { state: "not-configured" }
+  | { state: "issues"; count: number };
+
+export function footerShellHealth(shellState: ShellStartupState | null): FooterShellHealth | null {
+  if (!shellState) return null;
+  if (shellState.firstRun) return { state: "not-configured" };
+  if (shellState.invalidEnabled.length > 0) return { state: "issues", count: shellState.invalidEnabled.length };
+  if (shellState.shells.length > 0 && shellState.shells.every((status) => !status.enabled)) {
+    return { state: "not-configured" };
+  }
+  return { state: "ready" };
+}
+
+export function footerShellHealthLabel(health: FooterShellHealth, language: Language = DEFAULT_LANGUAGE): string {
+  if (health.state === "ready") return t(language, "status.footerReady");
+  if (health.state === "not-configured") return t(language, "status.footerNotConfigured");
+  return t(language, health.count === 1 ? "status.footerIssueOne" : "status.footerIssueMany", { count: health.count });
 }
 
 export type ShellOptionState = "enabled" | "loader-invalid" | "disabled" | "not-installed" | "wsl";
@@ -2215,7 +2272,10 @@ function importWarningReasonForName(warning: string, name: string, language: Lan
     // The parenthesized detail is backend text; map the common validation
     // reasons to localized copy and keep anything else as the fallback.
     const detail = warning.slice(`${invalid}${name} (`.length, -1).trim();
-    const localizedDetail = detail === "invalid alias name" || detail === "invalid alias record";
+    if (detail === "invalid alias name") {
+      return t(language, "import.skipInvalidAliasName", { name });
+    }
+    const localizedDetail = detail === "invalid alias record";
     return localizedDetail || !detail ? t(language, "import.skipInvalidAlias") : detail;
   }
   const relative = "relative path requires a selected base directory: ";
@@ -2259,8 +2319,8 @@ export function importSkipEntries(report: ImportReport, language: Language = DEF
   });
 }
 
-/** True for a backend warning that only repeats a skipped item's reason. */
-function importSkippedWarning(warning: string, skippedNames: string[]): boolean {
+/** True for a backend warning that only repeats a skipped/unsupported item's reason. */
+function importSkippedWarning(warning: string, skippedNames: string[], unsupportedNames: string[] = []): boolean {
   const prefixes = [
     "name conflict skipped: ",
     "invalid alias rejected: ",
@@ -2268,12 +2328,32 @@ function importSkippedWarning(warning: string, skippedNames: string[]): boolean 
     "relative working directory requires allow_relative_paths: ",
     "target path cannot run on this platform: ",
   ];
+  if (unsupportedNames.some((name) => warning.startsWith(`unsupported record skipped: ${name} (`) && warning.endsWith(")"))) {
+    return true;
+  }
   return skippedNames.some((name) => {
     if (prefixes.some((prefix) => warning === `${prefix}${name}`)) return true;
     const invalid = "invalid alias rejected: ";
     if (warning.startsWith(`${invalid}${name} (`) && warning.endsWith(")")) return true;
     const platform = "target path cannot run on this platform: ";
     return warning.startsWith(`${platform}${name} (`) && warning.endsWith(")");
+  });
+}
+
+/** Per-record reasons for records skipped as unsupported (advanced/raw). */
+export function importUnsupportedEntries(report: ImportReport, language: Language = DEFAULT_LANGUAGE): ImportSkipEntry[] {
+  const warnings = report.warnings.map((warning) => warning.trim());
+  return report.unsupported.map((value) => {
+    const name = value.trim();
+    const prefix = `unsupported record skipped: ${name} (`;
+    const warning = warnings.find((entry) => entry.startsWith(prefix) && entry.endsWith(")"));
+    let reason: string | null = t(language, "import.skipUnsupported");
+    if (warning?.includes("advanced_shell_mode")) {
+      reason = t(language, "import.skipUnsupportedAdvanced");
+    } else if (warning?.includes("raw shell commands")) {
+      reason = t(language, "import.skipUnsupportedRaw");
+    }
+    return { name, reason };
   });
 }
 
@@ -2284,13 +2364,22 @@ function importSkippedWarning(warning: string, skippedNames: string[]): boolean 
  */
 export function importIndependentWarnings(report: ImportReport, language: Language = DEFAULT_LANGUAGE): string[] {
   const skippedNames = report.skipped.map((value) => value.trim());
+  const unsupportedNames = report.unsupported.map((value) => value.trim());
   const platform = "target path cannot run on this platform: ";
   const sensitive = "sensitive environment variable omitted: ";
   const renamed = "renamed due to name conflict: ";
   return report.warnings
     .map((warning) => warning.trim())
-    .filter((warning) => warning.length > 0 && !importSkippedWarning(warning, skippedNames))
+    .filter((warning) => warning.length > 0 && !importSkippedWarning(warning, skippedNames, unsupportedNames))
     .map((warning) => {
+      const unknown = /^unknown field ignored: (.+) on (record #\d+(?: \(.*\))?)$/.exec(warning);
+      if (unknown) {
+        return t(language, "import.warnUnknownField", { field: unknown[1], record: unknown[2] });
+      }
+      const sensitiveField = /^unsupported security-sensitive field ignored: (.+) on (record #\d+(?: \(.*\))?) \(raw shell commands are never imported\)$/.exec(warning);
+      if (sensitiveField) {
+        return t(language, "import.warnSensitiveField", { field: sensitiveField[1], record: sensitiveField[2] });
+      }
       if (warning.startsWith(sensitive)) {
         return t(language, "import.warnSensitive", { key: warning.slice(sensitive.length) });
       }
@@ -2322,13 +2411,16 @@ export function importIndependentWarnings(report: ImportReport, language: Langua
 /** Derived report counts/list used by the UI: skipped reasons are not warnings. */
 export function importReportView(report: ImportReport, language: Language = DEFAULT_LANGUAGE): {
   entries: ImportSkipEntry[];
+  unsupportedEntries: ImportSkipEntry[];
   warnings: string[];
   counts: { imported: number; skipped: number; warnings: number; unsupported: number };
 } {
   const entries = importSkipEntries(report, language);
+  const unsupportedEntries = importUnsupportedEntries(report, language);
   const warnings = importIndependentWarnings(report, language);
   return {
     entries,
+    unsupportedEntries,
     warnings,
     counts: {
       imported: report.imported.length,
@@ -2611,6 +2703,32 @@ export function settingsDirty(loaded: Settings, draft: Settings): boolean {
 }
 
 /**
+ * Fields edited in the Settings draft. `config_directory` is read-only and
+ * never part of a save request.
+ */
+export type SettingsPatch = Partial<Pick<
+  Settings,
+  "default_shell" | "backup_keep" | "log_keep" | "allow_relative_paths" | "language" | "auto_sync"
+>>;
+
+/**
+ * Dirty-field patch for saving Settings. Only fields that differ from the
+ * persisted baseline are sent, so saving a draft never rewrites unrelated
+ * fields that another entry point (CLI, TUI or another window) changed while
+ * this editor held a stale copy of `config.toml`.
+ */
+export function settingsPatch(loaded: Settings, draft: Settings): SettingsPatch {
+  const patch: SettingsPatch = {};
+  if (loaded.default_shell !== draft.default_shell) patch.default_shell = draft.default_shell;
+  if (loaded.backup_keep !== draft.backup_keep) patch.backup_keep = draft.backup_keep;
+  if (loaded.log_keep !== draft.log_keep) patch.log_keep = draft.log_keep;
+  if (loaded.allow_relative_paths !== draft.allow_relative_paths) patch.allow_relative_paths = draft.allow_relative_paths;
+  if (loaded.language !== draft.language) patch.language = draft.language;
+  if (loaded.auto_sync !== draft.auto_sync) patch.auto_sync = draft.auto_sync;
+  return patch;
+}
+
+/**
  * External config/language updates (window focus or visibilitychange) may only
  * be adopted when the Settings editor is not busy and has no unsaved draft.
  */
@@ -2745,6 +2863,22 @@ export function normalizeUninstallPreview(value: unknown): UninstallPreview {
 }
 
 /** Localized shell names for one loader row; raw backend shell ids never show. */
+/**
+ * M-06: user-facing "Loader blocks" rows use a language summary without
+ * paths, so two profiles for the same shell in the same state render as
+ * identical duplicates. Collapse them; the Technical details list keeps every
+ * path.
+ */
+export function dedupeUninstallLoaderSummaries(loaders: UninstallLoaderTarget[]): UninstallLoaderTarget[] {
+  const seen = new Set<string>();
+  return loaders.filter((loader) => {
+    const key = `${loader.shells.join(",")}|${loader.state}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function uninstallLoaderShellsText(shells: string[], language: Language = DEFAULT_LANGUAGE): string {
   return shells.map((shell) => shellLabel(shell, language)).join(", ");
 }
@@ -2796,7 +2930,11 @@ export function uninstallRiskSummary(purge: boolean, language: Language = DEFAUL
   const loader = t(language, "uninstall.risk.loader");
   if (purge) {
     return {
-      kept: [t(language, "uninstall.risk.referencedTargets"), t(language, "uninstall.risk.unrelatedProfile")],
+      kept: [
+        t(language, "uninstall.risk.settingsAndBackups"),
+        t(language, "uninstall.risk.referencedTargets"),
+        t(language, "uninstall.risk.unrelatedProfile"),
+      ],
       removed: [
         database,
         generated,

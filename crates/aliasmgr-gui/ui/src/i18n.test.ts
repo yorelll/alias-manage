@@ -429,7 +429,7 @@ test("tier B context labels keep the visible label prefix and differ per target"
   }
   assert.equal(t("en", "shellSetup.enableAria", { shell: "Bash" }), "Enable Bash");
   assert.equal(t("zh", "shellSetup.enableAria", { shell: "Bash" }), "启用 Bash");
-  assert.equal(t("en", "shellSetup.disableShellAria", { shell: "Bash" }), "Disable Bash (startup notice)");
+  assert.equal(t("en", "shellSetup.disableShellAria", { shell: "Bash" }), "Disable Bash (startup notice, persistent)");
   assert.equal(t("en", "doctor.copySuggestionAria", { index: 1, title: "Stale" }), "Copy suggestion: 1 — Stale");
   assert.equal(t("zh", "doctor.copyMetadataAria", { summary: "old (Bash)" }), "复制元数据：old (Bash)");
   // WCAG 2.5.3 Label in Name: the banner Copy button's accessible name must

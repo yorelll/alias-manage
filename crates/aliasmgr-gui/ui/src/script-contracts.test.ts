@@ -1958,3 +1958,29 @@ test("prerelease.yml: Linux GUI apt-get update failure marks environment-blocked
   );
 });
 
+
+test("M-09: deb postrm is hint-only and injected into packaged .deb files", async () => {
+  const postrm = await readFile(resolve(SCRIPTS_DIR, "../packaging/deb/postrm"), "utf8");
+  assert.match(postrm, /^#!\/bin\/sh/);
+  assert.match(postrm, /case "\$1" in/);
+  assert.match(postrm, /remove\|purge\)/);
+  assert.match(postrm, /aliasmgr uninstall/);
+  assert.match(postrm, /NOT deleted/);
+  // Hint-only: it must never delete profiles, config or aliases itself.
+  assert.equal(/^\s*(rm|mv|cp|sed|perl|python)\b/m.test(postrm), false,
+    "postrm must only print a hint, never modify files");
+
+  const injector = await readScript("add-deb-postrm.sh");
+  assert.match(injector, /dpkg-deb -R/);
+  assert.match(injector, /DEBIAN\/postrm/);
+  assert.match(injector, /dpkg-deb --build/);
+  assert.match(injector, /set -euo pipefail/);
+  assert.match(injector, /trap 'rm -rf "\$WORK"' EXIT/);
+
+  const workflow = await readWorkflow("prerelease.yml");
+  assert.match(workflow, /scripts\/add-deb-postrm\.sh/);
+  const injectAt = workflow.indexOf("add-deb-postrm.sh");
+  const tail = workflow.slice(injectAt, injectAt + 600);
+  assert.match(tail, /sha256sum "\$DEST" >> dist-gui-linux\/SHA256SUMS-gui/,
+    "the postrm must be injected before the final deb checksum is recorded");
+});

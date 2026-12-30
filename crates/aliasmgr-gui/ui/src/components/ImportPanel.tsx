@@ -264,7 +264,7 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
         ...report.imported.map((name, index) => ({ key: `imported-${index}`, name, status: "imported" as const, reason: "" })),
         ...(reportView.entries ?? []).map((entry, index) => ({ key: `skipped-${index}`, name: entry.name, status: "skipped" as const, reason: entry.reason ?? "" })),
         ...(reportView.warnings ?? []).map((warning, index) => ({ key: `warning-${index}`, name: warning, status: "warning" as const, reason: "" })),
-        ...report.unsupported.map((name, index) => ({ key: `unsupported-${index}`, name, status: "unsupported" as const, reason: "" })),
+        ...(reportView.unsupportedEntries ?? []).map((entry, index) => ({ key: `unsupported-${index}`, name: entry.name, status: "unsupported" as const, reason: entry.reason ?? "" })),
       ]
     : [];
   const itemRows = rows.filter((row) => row.status !== "warning");

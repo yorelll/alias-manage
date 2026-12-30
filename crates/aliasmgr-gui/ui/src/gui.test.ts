@@ -10,6 +10,7 @@ import {
   aliasFiltersActive,
   aliasSaveFocusTarget,
   claimAliasBusy,
+  dedupeUninstallLoaderSummaries,
   clearAliasFilters,
   configDirExampleCommand,
   configDirExplanation,
@@ -26,6 +27,8 @@ import {
   findingCodeLabel,
   fixedArgsPlaceholderHint,
   focusIsLost,
+  footerShellHealth,
+  footerShellHealthLabel,
   foldRestrictionPath,
   formatCapturedAt,
   generatedPreviewErrorMessage,
@@ -55,6 +58,7 @@ import {
   normalizeRestriction,
   normalizeSettings,
   normalizeShells,
+  normalizeShellStatuses,
   normalizeShellValue,
   normalizeSyncRun,
   normalizeUninstallPreview,
@@ -76,6 +80,7 @@ import {
   restrictionModeLabel,
   rowsToEnvironment,
   settingsDirty,
+  settingsPatch,
   settingsValidation,
   severityCounts,
   shellInstallArgs,
@@ -104,6 +109,7 @@ import {
   aliasCountLabel,
   setAliasEnabledArgs,
   aliasSaveErrorMessage,
+  isAliasConflictError,
   openConfigDirErrorMessage,
   warningCountLabel,
   cwdPlaceholder,
@@ -640,13 +646,76 @@ test("settingsDirty detects changes field by field", () => {
   assert.equal(settingsDirty(loaded, { ...loaded, language: "zh" }), true);
 });
 
+test("M-06: uninstall summary rows collapse identical duplicate loader lines", async () => {
+  const loaders = [
+    { shells: ["bash"], target: "/home/u/.bashrc", state: "missing", willRemoveBlock: false, willBackup: false, backupDir: "/home/u/backups/rc" },
+    { shells: ["bash"], target: "/cfg/.bashrc", state: "missing", willRemoveBlock: false, willBackup: false, backupDir: "/cfg/backups/rc" },
+    { shells: ["bash"], target: "/home/u/.bashrc", state: "present", willRemoveBlock: true, willBackup: true, backupDir: "/home/u/backups/rc" },
+    { shells: ["zsh"], target: "/home/u/.zshrc", state: "missing", willRemoveBlock: false, willBackup: false, backupDir: "/home/u/backups/rc" },
+  ];
+  assert.deepEqual(
+    dedupeUninstallLoaderSummaries(loaders).map((loader) => `${loader.shells.join(",")}:${loader.state}`),
+    ["bash:missing", "bash:present", "zsh:missing"],
+  );
+  const uninstall = await source("UninstallPanel");
+  assert.ok(uninstall.includes("dedupeUninstallLoaderSummaries(impact.loaders)"));
+  assert.ok(uninstall.includes("impact.loaders.map((loader, index) => ("),
+    "Technical details still lists every profile path");
+  assert.equal(t("en", "uninstall.retainedBackups.empty"), "No backup directories found; existing backups are never deleted.");
+  assert.equal(t("zh", "uninstall.retainedBackups.empty"), "未找到备份目录；现有备份永远不会被删除。");
+});
+
+test("M-04: footer health mirrors the startup banner state", () => {
+  assert.equal(footerShellHealth(null), null);
+  const base = { firstRun: false, autoSync: true, shells: [], invalidEnabled: [], newlyDetected: [] };
+  assert.deepEqual(footerShellHealth(base), { state: "ready" });
+  assert.deepEqual(footerShellHealth({ ...base, firstRun: true }), { state: "not-configured" });
+  assert.deepEqual(footerShellHealth({ ...base, invalidEnabled: ["bash"] }), { state: "issues", count: 1 });
+  assert.deepEqual(footerShellHealth({ ...base, invalidEnabled: ["bash", "zsh"] }), { state: "issues", count: 2 });
+  const disabled = normalizeShellStatuses([
+    { shell: "bash", detected: true, enabled: false, loader_status: "missing", source: "path", wsl: false },
+  ]);
+  assert.deepEqual(footerShellHealth({ ...base, shells: disabled }), { state: "not-configured" });
+  const enabled = normalizeShellStatuses([
+    { shell: "bash", detected: true, enabled: true, loader_status: "installed", source: "path", wsl: false },
+  ]);
+  assert.deepEqual(footerShellHealth({ ...base, shells: enabled }), { state: "ready" });
+  // An issue outranks the "all disabled" check so a broken enabled shell is visible.
+  assert.deepEqual(
+    footerShellHealth({ ...base, shells: disabled, invalidEnabled: ["bash"] }),
+    { state: "issues", count: 1 },
+  );
+  assert.equal(footerShellHealthLabel({ state: "ready" }, "en"), "Shells ready");
+  assert.equal(footerShellHealthLabel({ state: "not-configured" }, "en"), "Not configured");
+  assert.equal(footerShellHealthLabel({ state: "issues", count: 1 }, "en"), "1 issue");
+  assert.equal(footerShellHealthLabel({ state: "issues", count: 2 }, "en"), "2 issues");
+  assert.equal(footerShellHealthLabel({ state: "issues", count: 3 }, "zh"), "3 个问题");
+});
+
+test("M-01: settingsPatch submits only dirty fields so external config edits survive", () => {
+  const loaded = normalizeSettings({ config_directory: "/tmp", default_shell: "bash", backup_keep: 3, log_keep: 4, language: "zh", auto_sync: true });
+  assert.deepEqual(settingsPatch(loaded, { ...loaded }), {});
+  // Simulates the X-02 scenario: the draft only changed auto_sync while the
+  // CLI changed language to en; language must not be part of the save request.
+  const externalLanguage = normalizeSettings({ ...loaded, language: "en" });
+  assert.deepEqual(settingsPatch(loaded, { ...loaded, auto_sync: false }), { auto_sync: false });
+  assert.deepEqual(settingsPatch(externalLanguage, { ...externalLanguage, auto_sync: false }), { auto_sync: false });
+  // Editing several fields includes exactly those fields.
+  assert.deepEqual(
+    settingsPatch(loaded, { ...loaded, default_shell: "zsh", backup_keep: 5, allow_relative_paths: true }),
+    { default_shell: "zsh", backup_keep: 5, allow_relative_paths: true },
+  );
+  // The read-only config directory is never part of a save patch.
+  assert.deepEqual(settingsPatch(loaded, { ...loaded, config_directory: "/elsewhere" }), {});
+});
+
 test("settings language applies immediately and persists without marking the editor dirty", async () => {
   const settings = await source("SettingsPanel");
   assert.match(settings, /const changeLanguage = async \(value: string\) => \{/);
   // The live UI switches at once and only the language is persisted against the loaded baseline.
   assert.match(settings, /setDraft\(\(current\) => \(current \? \{ \.\.\.current, language: next \} : current\)\)/);
   assert.match(settings, /setLanguage\(next\)/);
-  assert.match(settings, /tauriInvoke\("config_save", \{ settings: \{ \.\.\.loaded, language: next \} \}\)/);
+  assert.match(settings, /tauriInvoke\("config_save", \{ settings: \{ language: next \} \}\)/);
   assert.match(settings, /setLoaded\(\{ \.\.\.stored \}\)/);
   // Cancel restores the persisted language; a failed language save reverts and reports.
   assert.match(settings, /setLanguage\(loaded\.language\)/);
@@ -664,6 +733,8 @@ test("uninstall risk summaries distinguish retain and purge while protecting tar
   assert.ok(retain.removed.some((item) => /Alias Manager block/.test(item)));
   assert.ok(purge.removed.some((item) => /Your aliases/.test(item)));
   assert.ok(purge.removed.some((item) => /Generated shell files/.test(item)));
+  assert.ok(purge.kept.some((item) => /Settings and backups/.test(item)),
+    "M-16: purge impact must list settings/backups as kept like the result page");
   assert.ok(![...retain.kept, ...retain.removed, ...purge.kept, ...purge.removed].some((item) => /aliases\.db|operation\.journal|\.lock/.test(item)),
     "risk lists use user language, never implementation file names");
   assert.ok(retain.protected.join(" ").includes("never deleted"));
@@ -671,6 +742,7 @@ test("uninstall risk summaries distinguish retain and purge while protecting tar
   assert.notDeepEqual(retain, purge);
   const retainZh = uninstallRiskSummary(false, "zh");
   const purgeZh = uninstallRiskSummary(true, "zh");
+  assert.ok(purgeZh.kept.some((item) => /设置和备份/.test(item)));
   assert.ok(retainZh.kept.some((item) => /你的别名/.test(item)));
   assert.ok(retainZh.removed.some((item) => /加载器片段/.test(item)));
   assert.ok(purgeZh.protected.join(" ").includes("绝不会被删除"));
@@ -910,7 +982,7 @@ test("ImportDialog uses a real file picker and content commands without persiste
 test("SettingsPanel keeps a draft, resets on cancel, and calls config_save with settings", async () => {
   const settings = await source("SettingsPanel");
   for (const fragment of [
-    "config_get", "config_save", "{ settings: draft }", "common.cancel", "settings.reload",
+    "config_get", "config_save", "settingsPatch(loaded, draft)", "{ settings: patch }", "common.cancel", "settings.reload",
     "setDraft({ ...loaded })", "setDraft({ ...stored })", "allow_relative_paths", "backup_keep", "log_keep",
     "readOnly", "parseKeepCountInput", "settings.configDirHintBefore", "disabled={busy}", "settings.language",
   ]) {
@@ -2556,7 +2628,12 @@ test("B3 follow-up: failed saves focus the error or blocking preflight summary",
     'role="alert"',
     'data-testid="alias-preflight-block"',
     'const [errorFocusTarget, setErrorFocusTarget] = useState<AliasSaveFocusTarget>("error")',
-    'const summary = errorFocusTarget === "preflight" ? preflightRef.current : errorSummaryRef.current',
+    'const summary = conflict',
+    '? conflictRef.current',
+    ': errorFocusTarget === "preflight"',
+    'data-testid="wizard-conflict-banner"',
+    'reloadLatest',
+    'list_aliases',
     'setErrorFocusTarget("error")',
     "const focusTarget = aliasSaveFocusTarget(result);",
     "setErrorFocusTarget(focusTarget);",
@@ -2567,8 +2644,8 @@ test("B3 follow-up: failed saves focus the error or blocking preflight summary",
   }
   assert.match(wizard, /<div\s+ref=\{preflightRef\}\s+className="preflight-block"\s+role="alert"\s+tabIndex=\{-1\}\s+data-testid="alias-preflight-block"/);
   assert.ok(
-    wizard.indexOf("if (result.error) setError(result.error);") < wizard.indexOf("const focusTarget = aliasSaveFocusTarget(result);"),
-    "error copy must be stored before selecting the focus target",
+    wizard.indexOf("setConflict(localized((lang) => aliasSaveErrorMessage(result.error, lang)))") < wizard.indexOf("const focusTarget = aliasSaveFocusTarget(result);"),
+    "error/conflict copy must be stored before selecting the focus target",
   );
   assert.ok(
     wizard.indexOf("setPreflight(result.preflight);") < wizard.indexOf("const focusTarget = aliasSaveFocusTarget(result);"),
@@ -2627,8 +2704,9 @@ test("C1/C2: desktop shell uses a 240px sidebar, sidebar status popover, and wid
   const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
   assert.match(app, /<div className="main-content">\s*<div className="main-scroll">/);
   assert.equal(app.includes("<StatusDrawer"), false, "the bottom status drawer is removed");
-  assert.ok(app.includes("<SidebarStatus status={status} error={statusError} />"),
+  assert.ok(app.includes("<SidebarStatus status={status} error={statusError} shellHealth={shellHealth} />"),
     "version/shell/config live in the sidebar footer popover");
+  assert.ok(app.includes("shellHealth={footerShellHealth(shellState)}"));
   assert.ok(app.includes('data-testid="sidebar-status"') && app.includes('data-testid="status-popover"'));
   const sidebar = ruleBody(css, ".sidebar {");
   assert.match(sidebar, /display:\s*flex;/);
@@ -2962,7 +3040,17 @@ test("C11: Settings uses a two-level navigation with Language first and no stick
   const general = settings.slice(settings.indexOf('data-settings-section="general"'), settings.indexOf('data-settings-section="shell"'));
   assert.ok(general.indexOf('name="language"') < general.indexOf('name="default-shell"'));
   assert.ok(general.indexOf('name="default-shell"') < general.indexOf('name="allow-relative-paths"'));
-  assert.ok(general.indexOf('name="language"') < general.indexOf('name="backup-keep"'));
+  // M-24: backup/log retention settings live on Data & backup, not General.
+  assert.equal(general.includes('name="backup-keep"'), false);
+  assert.equal(general.includes('name="log-keep"'), false);
+  const dataSection = settings.slice(settings.indexOf('data-settings-section="data"'), settings.indexOf('data-settings-section="advanced"'));
+  assert.ok(dataSection.indexOf('name="backup-keep"') > 0 && dataSection.indexOf('name="log-keep"') > dataSection.indexOf('name="backup-keep"'));
+  // M-23: save errors shown on other tabs carry the General scope prefix.
+  assert.ok(settings.includes("settings.saveErrorScope"));
+  assert.ok(settings.includes('data-testid="settings-save-error"'));
+  assert.ok(settings.includes('section === "general"'));
+  assert.equal(t("en", "settings.saveErrorScope", { error: "x" }), "General settings: x");
+  assert.equal(t("zh", "settings.saveErrorScope", { error: "x" }), "通用设置：x");
   assert.equal(settings.includes("<h1"), false, "SettingsPanel must not duplicate the page h1");
   const shellPanel = await source("ShellSettingsPanel");
   assert.ok(shellPanel.includes('<h2 id="shell-settings-title"'));
@@ -2973,10 +3061,19 @@ test("C11: Settings uses a two-level navigation with Language first and no stick
   assert.equal(css.includes(".page-section-nav {"), false, "the sticky anchor pill style is removed");
   const layout = ruleBody(css, ".settings-layout {");
   assert.match(layout, /grid-template-columns:\s*220px minmax\(0, 760px\);/);
+  // M-18: the save bar is an in-flow footer row; the sections above scroll,
+  // so it never overlays the last form row at the default window size.
   const bar = ruleBody(css, ".settings-save-bar {");
-  assert.match(bar, /position:\s*sticky;/);
-  assert.match(bar, /bottom:\s*0;/);
+  assert.match(bar, /position:\s*static;/);
+  assert.match(bar, /flex:\s*0 0 auto;/);
+  assert.equal(/position:\s*sticky/.test(bar), false, "the save bar must not overlay content");
+  assert.equal(bar.includes("bottom: 0"), false);
   assert.match(bar, /background:\s*var\(--surface-raised\);/);
+  assert.match(ruleBody(css, ".settings-sections {"), /overflow-y:\s*auto;/);
+  assert.match(ruleBody(css, ".settings-sections {"), /flex:\s*1 1 auto;/);
+  assert.match(ruleBody(css, ".settings-sections {"), /min-height:\s*0;/);
+  assert.match(ruleBody(css, ".settings-content {"), /min-height:\s*0;/);
+  assert.match(ruleBody(css, ".settings-save-bar {"), /margin-top:\s*var\(--space-4\);/);
   assert.match(ruleBody(css, ".settings-nav {"), /position:\s*sticky;/);
 });
 
@@ -4791,6 +4888,7 @@ test("M-07/M-08: import report counts only independent warnings and separates co
       "target path cannot run on this platform: win (C:\\Tools\\app.exe)",
       "sensitive environment variable omitted: API_TOKEN",
       "renamed due to name conflict: old -> new",
+      "unsupported record skipped: legacy (advanced_shell_mode is not supported)",
     ],
     unsupported: ["legacy"],
     auto_sync: { attempted: false, skipped_reason: "preview" },
@@ -4799,18 +4897,46 @@ test("M-07/M-08: import report counts only independent warnings and separates co
   assert.equal(view.entries.length, 3);
   assert.deepEqual(view.entries.map((entry) => entry.reason), [
     "name conflict",
-    "invalid alias",
+    "invalid alias name: 'bad'",
     "target cannot run on this platform",
   ]);
+  assert.deepEqual(view.unsupportedEntries, [
+    { name: "legacy", reason: "advanced shell mode is not supported" },
+  ], "unsupported rows carry a per-record reason");
   assert.deepEqual(view.warnings, [
     "Sensitive environment variable omitted: API_TOKEN",
     "Renamed due to a name conflict: old → new",
-  ], "skipped/invalid/platform reasons must not be repeated as warnings");
+  ], "skipped/invalid/platform/unsupported reasons must not be repeated as warnings");
   assert.deepEqual(view.counts, { imported: 1, skipped: 3, warnings: 2, unsupported: 1 });
   const zhView = importReportView(report, "zh");
   assert.equal(zhView.entries[2].reason, "目标无法在此平台运行");
+  assert.equal(zhView.entries[1].reason, "别名名称无效：'bad'");
+  assert.equal(zhView.unsupportedEntries[0].reason, "不支持高级 Shell 模式");
   assert.match(zhView.warnings[0], /已忽略敏感环境变量/);
   assert.match(zhView.warnings[1], /重命名/);
+
+  // M-10: unknown fields and raw_shell_command become independent warnings.
+  const unknown = importReportView(normalizeImportReport({
+    imported: ["a", "b"],
+    warnings: [
+      "unknown field ignored: future_field on record #2 (b)",
+      "unsupported security-sensitive field ignored: raw_shell_command on record #1 (a) (raw shell commands are never imported)",
+    ],
+  }), "en");
+  assert.deepEqual(unknown.warnings, [
+    "Unknown field ignored: future_field (record #2 (b))",
+    "Security-sensitive field ignored: raw_shell_command (record #1 (a)); raw shell commands are never imported",
+  ]);
+  assert.equal(unknown.counts.warnings, 2);
+  // Raw-command target records explain why they were skipped too.
+  const raw = importReportView(normalizeImportReport({
+    unsupported: ["raw"],
+    warnings: ["unsupported record skipped: raw (raw shell commands are not supported)"],
+  }), "en");
+  assert.deepEqual(raw.unsupportedEntries, [
+    { name: "raw", reason: "raw shell commands are not supported" },
+  ]);
+  assert.deepEqual(raw.warnings, []);
 
   // All-conflict file: Skipped list explains everything, Warnings is empty.
   const allConflict = normalizeImportReport({
@@ -5301,7 +5427,12 @@ test("F-05: backend alias save errors are localized and the wizard owns the only
   assert.equal(aliasSaveErrorMessage("exact alias name already exists: backup-db", "en"), "An alias named “backup-db” already exists.");
   assert.equal(aliasSaveErrorMessage("exact alias name already exists: backup-db", "zh"), "已存在名为“backup-db”的别名。");
   assert.equal(aliasSaveErrorMessage("PowerShell case-fold alias conflict: Foo", "en"), "A PowerShell alias with the same name ignoring case already exists: Foo");
-  assert.equal(aliasSaveErrorMessage("alias conflict: dup", "en"), "Alias conflict: dup");
+  assert.equal(aliasSaveErrorMessage("alias conflict: alias x01a changed since revision 1 (found 2)", "en"),
+    "This alias was changed in another window or by the CLI. Reload the latest version, then apply your changes again.");
+  assert.equal(aliasSaveErrorMessage("alias conflict: dup", "zh"),
+    "该别名已在其他窗口或通过 CLI 被修改。请重新加载最新版本后再保存。");
+  assert.equal(isAliasConflictError("alias conflict: dup"), true);
+  assert.equal(isAliasConflictError("exact alias name already exists: dup"), false);
   assert.equal(aliasSaveErrorMessage("invalid alias name", "en"), "The alias name is invalid.");
   assert.equal(aliasSaveErrorMessage("name is reserved", "zh"), "该名称为 PowerShell 保留名称。");
   assert.equal(aliasSaveErrorMessage("working directory must be an absolute path: x", "en"), t("en", "validation.workingDirectory"));

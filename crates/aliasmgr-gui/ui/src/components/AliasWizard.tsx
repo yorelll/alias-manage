@@ -28,6 +28,7 @@ import {
   fixedArgsPlaceholderHint,
   foldRestrictionPath,
   isAbsolutePath,
+  isAliasConflictError,
   isAliasNameConflictError,
   isImeComposing,
   latestPreviewResponse,
@@ -96,6 +97,8 @@ export function AliasWizard({
   )));
   const [previewOpen, setPreviewOpen] = useState(false);
   const [error, setError] = useState<LocalizedMessage | null>(null);
+  const [conflict, setConflict] = useState<LocalizedMessage | null>(null);
+  const [reloadBusy, setReloadBusy] = useState(false);
   const [nameConflict, setNameConflict] = useState<LocalizedMessage | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<AliasDraftField, string>>>({});
   const [errorFocusTarget, setErrorFocusTarget] = useState<AliasSaveFocusTarget>("error");
@@ -120,6 +123,7 @@ export function AliasWizard({
   const nameRef = useRef<HTMLInputElement | null>(null);
   const errorSummaryRef = useRef<HTMLParagraphElement | null>(null);
   const preflightRef = useRef<HTMLDivElement | null>(null);
+  const conflictRef = useRef<HTMLParagraphElement | null>(null);
   const previewFocusRef = useRef<BusyFocusRequest | null>(null);
 
   // A failed save moves focus to the summary (error copy or blocking
@@ -127,11 +131,15 @@ export function AliasWizard({
   // the form lands on the explanation.
   useEffect(() => {
     if (errorFocusToken === 0) return;
-    const summary = errorFocusTarget === "preflight" ? preflightRef.current : errorSummaryRef.current;
+    const summary = conflict
+      ? conflictRef.current
+      : errorFocusTarget === "preflight"
+        ? preflightRef.current
+        : errorSummaryRef.current;
     if (!summary) return;
     summary.focus({ preventScroll: true });
     summary.scrollIntoView?.({ block: "center" });
-  }, [errorFocusToken, errorFocusTarget]);
+  }, [errorFocusToken, errorFocusTarget, conflict]);
 
   // Active validation/preview errors and the structured preflight block are
   // kept and re-translated on a language switch instead of disappearing.
@@ -187,6 +195,7 @@ export function AliasWizard({
   const update = (patch: Partial<AliasDto>) => {
     setDraft((value) => ({ ...value, ...patch }));
     setError(null);
+    setConflict(null);
     setNameConflict(null);
     setFieldErrors({});
     setPendingDiscard(false);
@@ -240,17 +249,24 @@ export function AliasWizard({
     setFieldErrors({});
     setSaving(true);
     setError(null);
+    setConflict(null);
     setNameConflict(null);
     setPreflight(null);
     try {
       const result = await onSave(finalized);
       setPreflight(result.preflight);
       if (result.error) {
-        setError(localized((lang) => aliasSaveErrorMessage(result.error, lang)));
-        if (isAliasNameConflictError(result.error)) {
-          // Duplicate names are field-level errors on Name, in addition to the
-          // dialog summary; editing the name clears both.
-          setNameConflict(localized((lang) => aliasSaveErrorMessage(result.error, lang)));
+        if (isAliasConflictError(result.error)) {
+          // M-12: conflict is pinned in a header banner with a reload action,
+          // never buried in the scrolling dialog body or revision jargon.
+          setConflict(localized((lang) => aliasSaveErrorMessage(result.error, lang)));
+        } else {
+          setError(localized((lang) => aliasSaveErrorMessage(result.error, lang)));
+          if (isAliasNameConflictError(result.error)) {
+            // Duplicate names are field-level errors on Name, in addition to the
+            // dialog summary; editing the name clears both.
+            setNameConflict(localized((lang) => aliasSaveErrorMessage(result.error, lang)));
+          }
         }
       }
       const focusTarget = aliasSaveFocusTarget(result);
@@ -261,6 +277,49 @@ export function AliasWizard({
     } finally {
       savingRef.current = false;
       setSaving(false);
+    }
+  };
+
+  // Replace the draft with the current stored record after a conflict, so the
+  // user can re-apply their edit without closing the dialog.
+  const reloadLatest = async () => {
+    if (!initial || reloadBusy || saving) return;
+    setReloadBusy(true);
+    setError(null);
+    setPreflight(null);
+    try {
+      const list = await tauriInvoke("list_aliases");
+      const found = Array.isArray(list)
+        ? (list as AliasDto[]).find((alias) => alias && alias.id === initial.id)
+        : undefined;
+      if (!found) {
+        setConflict(localized((_lang, translate) => translate("wizard.reloadLatestMissing")));
+        return;
+      }
+      const next: AliasDto = {
+        ...emptyAliasDraft(),
+        ...found,
+        fixed_args: found.fixed_args ?? [],
+        environment: found.environment ?? {},
+        shells: found.shells ?? [],
+        tags: found.tags ?? [],
+      };
+      setDraft(next);
+      setEnvRows(environmentToRows(next.environment));
+      setAdvanced(Boolean(next.fixed_args.length > 0 || Object.keys(next.environment).length > 0));
+      setRestrictionPath("");
+      setRestrictionPathInvalid(false);
+      setConflict(null);
+      setError(null);
+      setFieldErrors({});
+      setNameConflict(null);
+      setPendingDiscard(false);
+      invalidatePreview();
+      initialSnapshot.current = draftSnapshot(next);
+    } catch (reason) {
+      setConflict(localized((lang, translate) => translate("wizard.reloadLatestFailed", { error: String(reason) })));
+    } finally {
+      setReloadBusy(false);
     }
   };
 
@@ -368,6 +427,24 @@ export function AliasWizard({
         onClose={handleRequestClose}
         busy={saving}
       />
+      {conflict && (
+        <div className="alias-conflict-banner" role="alert" data-testid="wizard-conflict-banner">
+          <p ref={conflictRef} className="form-error" tabIndex={-1}>
+            {conflict.render(language, t)}
+          </p>
+          {initial && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => void reloadLatest()}
+              disabled={reloadBusy || saving}
+              aria-busy={reloadBusy || undefined}
+            >
+              {reloadBusy ? t("wizard.reloadingLatest") : t("wizard.reloadLatest")}
+            </button>
+          )}
+        </div>
+      )}
       <form
         className="alias-wizard-form"
         noValidate

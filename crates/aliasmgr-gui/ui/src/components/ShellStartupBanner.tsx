@@ -9,6 +9,7 @@ import {
   shellDismissDetectedArgs,
   shellCountLabel,
   shellLabel,
+  shellSetShellEnabledArgs,
   shellSetupArgs,
   shellSetupOutcomeLines,
   setupErrorMessage,
@@ -138,6 +139,25 @@ export function ShellStartupBanner({
   const ignoreInvalid = (trigger?: Element | null) => run("invalid-ignore", async () => {
     invalid.forEach((shell) => onIgnore(shell));
     return false;
+  }, trigger);
+
+  // Persistent alternative to the session-only "Ignore for now": turn shell
+  // integration off for every affected shell (which also records the
+  // executable in shells.seen, so neither the attention nor the new-shell
+  // prompt returns until the shell changes).
+  const disableInvalid = (trigger?: Element | null) => run("invalid-disable", async () => {
+    const next: ShellSetupOutcome[] = [];
+    let firstError: unknown = null;
+    for (const shell of invalid) {
+      try {
+        await tauriInvoke("shell_set_shell_enabled", shellSetShellEnabledArgs(shell, false));
+      } catch (reason) {
+        if (firstError === null) firstError = reason;
+      }
+    }
+    recordOutcomes(next);
+    if (firstError !== null) throw firstError;
+    return true;
   }, trigger);
 
   const enableDetected = (trigger?: Element | null) => run("detected", async () => {
@@ -303,6 +323,7 @@ export function ShellStartupBanner({
                 ? t("shellSetup.invalidBody", { shell: shellLabel(invalid[0], language) })
                 : t("shellSetup.invalidBodyMany", { shells: invalidShellText })}
             </p>
+            <p className="hint">{t("shellSetup.ignoreVsDisableHint")}</p>
           </div>
           <div className="form-actions">
             <button
@@ -318,9 +339,27 @@ export function ShellStartupBanner({
             <button
               type="button"
               className="btn-secondary btn-sm"
+              onClick={(event) => void disableInvalid(event.currentTarget)}
+              disabled={busy !== null}
+              aria-busy={busy === "invalid-disable" || undefined}
+              aria-label={t(
+                busy === "invalid-disable" ? "shellSetup.disableShellBusyAria" : "shellSetup.disableShellAria",
+                { shell: invalidShellText },
+              )}
+              title={t("shellSetup.ignoreVsDisableHint")}
+            >
+              {busy === "invalid-disable" ? t("shellSetup.disabling") : t("shellSetup.disableShell")}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
               onClick={(event) => void ignoreInvalid(event.currentTarget)}
               disabled={busy !== null}
-              aria-label={t("shellSetup.ignoreAria", { shell: invalidShellText })}
+              aria-label={t(
+                busy === "invalid-ignore" ? "shellSetup.ignoreBusyAria" : "shellSetup.ignoreAria",
+                { shell: invalidShellText },
+              )}
+              title={t("shellSetup.ignoreVsDisableHint")}
             >
               {t("shellSetup.ignore")}
             </button>
@@ -371,6 +410,7 @@ export function ShellStartupBanner({
             <p className="hint">
               {t("shellSetup.newDetectedBody", { shells: detectedShellText })}
             </p>
+            <p className="hint">{t("shellSetup.ignoreDetectedHint")}</p>
           </div>
           <div className="form-actions">
             <button
@@ -396,6 +436,7 @@ export function ShellStartupBanner({
                 busy === "detected-ignore" ? "shellSetup.ignoreDetectedBusyAria" : "shellSetup.ignoreDetectedAria",
                 { shells: detectedShellText },
               )}
+              title={t("shellSetup.ignoreDetectedHint")}
             >
               {busy === "detected-ignore" ? t("shellSetup.ignoringDetected") : t("shellSetup.ignoreDetected")}
             </button>

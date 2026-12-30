@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { LocalizedMessage } from "../lib";
 import {
   localized,
+  dedupeUninstallLoaderSummaries,
   normalizeUninstallPreview,
   resolveBusyTrigger,
   tauriInvoke,
@@ -250,7 +251,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
                       <p className="hint">{t("uninstall.loader.empty")}</p>
                     ) : (
                       <ul>
-                        {impact.loaders.map((loader, index) => (
+                        {dedupeUninstallLoaderSummaries(impact.loaders).map((loader, index) => (
                           <li key={`loader-${index}`}>
                             {t("uninstall.loader.summary", {
                               shells: uninstallLoaderShellsText(loader.shells, language),

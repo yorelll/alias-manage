@@ -335,7 +335,11 @@ export function ShellSetupWizard({
                         <Icon name="terminal" size={16} />
                         <strong>{shellLabel(status.shell, language)}</strong>
                         <Badge tone={detected ? "success" : "neutral"} icon={detected ? "circle-check" : "circle"}>
-                          {t(detected ? "shellSetup.detectedBadge" : "shellSetup.notDetectedBadge")}
+                          {detected
+                            ? t("shellSetup.detectedBadge")
+                            : status.loader_status === "unavailable"
+                              ? t("shellSetup.notAvailableOnOs")
+                              : t("shellSetup.notDetectedBadge")}
                         </Badge>
                       </span>
                       <Switch
@@ -352,7 +356,7 @@ export function ShellSetupWizard({
                     {(detected || status.wsl) && (
                       <p className="hint">
                         {detected
-                          ? t("shellSetup.targetFile", { path: displayHomePath(status.loader_target ?? status.executable ?? "—") })
+                          ? t("shellSetup.targetFile", { path: displayHomePath(status.loader_target ?? status.executable ?? "—", status.shell) })
                           : shellOptionStateLabel(state, language)}
                         {detected && status.wsl ? ` · ${shellOptionStateLabel(state, language)}` : ""}
                       </p>
@@ -418,7 +422,7 @@ export function ShellSetupWizard({
                 <p className="shell-result-shell">{shellLabel(plan.shell, language)}</p>
                 {plan.previewTarget ? (
                   <>
-                    <p className="hint">{t("shellSetup.targetFile", { path: displayHomePath(plan.previewTarget) })}</p>
+                    <p className="hint">{t("shellSetup.targetFile", { path: displayHomePath(plan.previewTarget, plan.shell) })}</p>
                     {plan.loaderBlock && (
                       <details className="shell-preview-code">
                         <summary>{t("shellSetup.showShellCode")}</summary>

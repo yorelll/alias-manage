@@ -14,6 +14,7 @@ import {
   parseKeepCountInput,
   resolveBusyTrigger,
   settingsDirty,
+  settingsPatch,
   settingsValidation,
   shouldAdoptExternalSettings,
   shellLabel,
@@ -51,6 +52,7 @@ export function SettingsPanel({
   active = true,
   externalRefreshToken = 0,
   externalSettings = null,
+  externalLanguagePending = false,
   onDirtyChange,
   onBaselineLanguageChange,
   onSettingsSaved,
@@ -66,6 +68,8 @@ export function SettingsPanel({
   externalRefreshToken?: number;
   /** Fresh shared settings snapshot; only adopted while the editor is clean. */
   externalSettings?: Settings | null;
+  /** An external language change is deferred until this draft is saved/discarded. */
+  externalLanguagePending?: boolean;
   /** Reports whether the Settings editor is dirty or busy (App defers updates). */
   onDirtyChange?: (dirty: boolean) => void;
   /** Reports the persisted `loaded.language` baseline for dirty comparisons. */
@@ -263,7 +267,9 @@ export function SettingsPanel({
     setError(null);
     setLanguageSaving(true);
     try {
-      const stored = normalizeSettings(await tauriInvoke("config_save", { settings: { ...loaded, language: next } }));
+      // Send only the language field: the backend merges it onto the current
+      // config.toml, preserving every other field (including external edits).
+      const stored = normalizeSettings(await tauriInvoke("config_save", { settings: { language: next } }));
       setLoaded({ ...stored });
       setDraft((current) => (current ? { ...current, language: stored.language } : current));
       setLanguage(stored.language);
@@ -352,18 +358,26 @@ export function SettingsPanel({
   };
 
   const save = async (trigger?: Element | null) => {
-    if (!draft || busy || languageSaving) return;
+    if (!draft || !loaded || busy || languageSaving) return;
     setPendingDiscard(null);
     const errors = settingsValidation(draft, language);
     if (errors.length > 0) {
       setError(errors.join(" "));
       return;
     }
+    // Submit only dirty fields; the backend merges them onto a fresh read of
+    // config.toml so external CLI/TUI changes to untouched fields survive.
+    const patch = settingsPatch(loaded, draft);
+    if (Object.keys(patch).length === 0) {
+      setDraft({ ...loaded });
+      setError(null);
+      return;
+    }
     saveFocusRef.current = { target: resolveBusyTrigger(trigger) ?? saveButtonRef.current };
     setBusy(true);
     setError(null);
     try {
-      const stored = normalizeSettings(await tauriInvoke("config_save", { settings: draft }));
+      const stored = normalizeSettings(await tauriInvoke("config_save", { settings: patch }));
       barFocusIntentRef.current = "save";
       setLoaded({ ...stored });
       setDraft({ ...stored });
@@ -446,6 +460,7 @@ export function SettingsPanel({
       </nav>
 
       <div className="settings-content">
+        <div className="settings-sections">
         <div hidden={section !== "general"} data-settings-section="general">
           <section className="panel settings-section" aria-labelledby="settings-general-title">
             <h2 id="settings-general-title">{t("settings.sectionGeneral")}</h2>
@@ -503,34 +518,6 @@ export function SettingsPanel({
                 />
               </div>
 
-              <div className="setting-row setting-row-inline">
-                <label className="field" htmlFor="settings-backup-keep">
-                  <span className="field-label">{t("settings.backupKeep")}</span>
-                  <input
-                    id="settings-backup-keep"
-                    type="number"
-                    name="backup-keep"
-                    autoComplete="off"
-                    min={0}
-                    step={1}
-                    value={draft.backup_keep}
-                    onChange={(event) => edit({ backup_keep: parseKeepCountInput(event.target.value, draft.backup_keep) })}
-                  />
-                </label>
-                <label className="field" htmlFor="settings-log-keep">
-                  <span className="field-label">{t("settings.logKeep")}</span>
-                  <input
-                    id="settings-log-keep"
-                    type="number"
-                    name="log-keep"
-                    autoComplete="off"
-                    min={0}
-                    step={1}
-                    value={draft.log_keep}
-                    onChange={(event) => edit({ log_keep: parseKeepCountInput(event.target.value, draft.log_keep) })}
-                  />
-                </label>
-              </div>
             </div>
           </section>
         </div>
@@ -574,6 +561,38 @@ export function SettingsPanel({
                   </button>
                 </div>
               )}
+            </div>
+
+            <div className="settings-group" data-testid="settings-data-retention">
+              <h3>{t("settings.dataRetentionTitle")}</h3>
+              <div className="setting-row setting-row-inline">
+                <label className="field" htmlFor="settings-backup-keep">
+                  <span className="field-label">{t("settings.backupKeep")}</span>
+                  <input
+                    id="settings-backup-keep"
+                    type="number"
+                    name="backup-keep"
+                    autoComplete="off"
+                    min={0}
+                    step={1}
+                    value={draft.backup_keep}
+                    onChange={(event) => edit({ backup_keep: parseKeepCountInput(event.target.value, draft.backup_keep) })}
+                  />
+                </label>
+                <label className="field" htmlFor="settings-log-keep">
+                  <span className="field-label">{t("settings.logKeep")}</span>
+                  <input
+                    id="settings-log-keep"
+                    type="number"
+                    name="log-keep"
+                    autoComplete="off"
+                    min={0}
+                    step={1}
+                    value={draft.log_keep}
+                    onChange={(event) => edit({ log_keep: parseKeepCountInput(event.target.value, draft.log_keep) })}
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="settings-group config-folder-card">
@@ -639,12 +658,25 @@ export function SettingsPanel({
           <UninstallPanel onUninstalled={onUninstalled} />
         </div>
 
-        {error && <p className="form-error" role="alert">{storageErrorMessage(error, language).message}</p>}
+        {error && (
+          <p className="form-error" role="alert" data-testid="settings-save-error" data-error-scope="general">
+            {section === "general"
+              ? storageErrorMessage(error, language).message
+              : t("settings.saveErrorScope", { error: storageErrorMessage(error, language).message })}
+          </p>
+        )}
         {error && storageErrorMessage(error, language).detail && (
           <details className="error-details">
             <summary>{t("common.technicalDetails")}</summary>
             <pre className="code-block">{storageErrorMessage(error, language).detail}</pre>
           </details>
+        )}
+        </div>
+
+        {externalLanguagePending && draftDirty && (
+          <p className="hint settings-language-pending" role="status" data-testid="settings-language-pending">
+            {t("settings.externalLanguagePending")}
+          </p>
         )}
 
         {(draftDirty || busy) && (

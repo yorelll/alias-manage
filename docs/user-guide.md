@@ -104,8 +104,10 @@ aliasmgr shell detect
 - 配置根没有 `config.toml` 时，GUI 首次启动以 **onboarding 模态对话框**（“Welcome to Alias Manager / 欢迎使用 Alias Manager”）引导完成 Shell 集成，不再占用业务页面：步骤为 Choose shells（选择 Shell）→ Review & apply（检查并应用）→ Done（完成）。
 - 每个 Shell 一行：图标、名称、Detected / Not detected 徽章与开关；目标文件（如 `~/.bashrc`，主目录路径缩写为 `~/...`）作为一行副信息，可执行文件/版本/loader 目标收在可展开的 Details（详情）里；未检测到的 Shell 只在徽章显示一次状态（不再重复一行 “Not detected”）；未检测到或需要路径的 Shell 在选择后显示可执行文件与 Profile 路径输入。
 - 默认只勾选已启用或已有有效 loader 的 Shell；确认后才写入 `shells.enabled`。可 Skip for now 跳过，不阻塞进入主界面；后续只显示紧凑的“尚未配置”提示（单行提示 + Set up shells 按钮 + 关闭）。
-- 后续启动只检查已启用 Shell 的 executable/loader；失效时显示一条合并的非阻塞提示（同屏最多一条，列出受影响的 Shell），提供“重新启用”（批量重新启用）/“暂时忽略（仅本次会话）”/关闭 ✕（仅本次会话）。需要持久禁用某个 Shell 时，请到 Settings → Shell integration 关闭对应开关（或到 Doctor 处理）。
-- 新检测到但未启用的 Shell 会提示一次；选择忽略会记住当前 executable（`shells.seen`），同一安装不重复提示，路径变化后才会再次提示。
+- 后续启动只检查已启用 Shell 的 executable/loader；失效时显示一条合并的非阻塞提示（同屏最多一条，列出受影响的 Shell），提供“重新启用”（批量重新启用）/“禁用（持久化）”（关闭这些 Shell 的集成并记录 `shells.seen`，直到 Shell 变化前不再提示）/“暂时忽略（仅本次会话）”/关闭 ✕（仅本次会话）。横幅文案会说明“暂时忽略”只在本次运行隐藏提示，而“禁用”会持久关闭 Shell 集成。
+- 新检测到但未启用的 Shell 会提示一次；选择“不再提示”会记住当前 executable（`shells.seen`），同一安装不重复提示，路径变化后才会再次提示（提示文案会说明该语义，与“暂时忽略”区分）。
+- 左下角页脚状态与横幅/健康状态同源：一切正常为 “Shells ready / Shell 就绪”；存在失效集成时显示问题数量（如 “1 issue / 1 个问题”）；没有任何已启用 Shell 时显示 “Not configured / 未配置”。
+- 卸载成功后（应用内卸载会同时清空 `shells.enabled`），界面回到“未配置 Shell 集成”状态，不再显示 “Shell integration needs attention” 警告。
 - 设置页 **Shell integration** 区块为每个 Shell 提供卡片：启用开关、加载器状态徽章（Loader installed / Loader missing / Needs repair / Not detected）、一行目标文件；次级操作（Update setup、Install/Repair loader、Remove loader）收在卡片右侧的 `⋯` 菜单中，安装/修复/移除前显示影响预览与确认对话框；路径覆盖编辑器仍支持 Preview/Apply 与就地校验。
 
 ### 3.3 TUI 首次引导与后续启动
@@ -253,6 +255,9 @@ aliasmgr doctor [--format json|table]
 - `sync` 生成/更新每个被引用 Shell 的生成文件；`--dry-run` 不写任何东西。部分 Shell 失败返回退出码 10。
 - `reload --print --shell bash` 输出 `source '...'`；PowerShell 输出 `. '...'`。
 - `doctor` 检查数据库、生成文件/checksum、过期状态、同步错误、loader 安装与文件系统可靠性；不自动修复。交互式 TTY 下进入 Shell 集成界面，否则输出文本/JSON。
+- `shell detect` 除进程检测结果外，还列出每个 Shell 生效的可执行文件解析结果（含 `shells.executables.*` 覆盖）；覆盖路径不存在或不可执行时明确标注原因。
+- `shells.executables.*` 覆盖对检测是权威的：被覆盖的路径缺失或不可执行时该 Shell 视为未检测到，`doctor` 输出 `executable_override_missing` / `executable_override_not_executable` 告警（含 `shells.executables.<shell>` 提示与修正建议）。
+- 之前写入过 loader 的旧 Profile 路径记录在 `shells.previous_profiles`（清除或更改路径覆盖时自动记录）；若旧位置仍有标记块，`doctor` 输出 `legacy_loader_block` 告警，`uninstall` 会一并移除并备份。
 
 ### 4.6 导入/导出
 
@@ -264,7 +269,10 @@ aliasmgr import <FILE> [--yes] [--no-sync]
 - 同一 JSON/TOML 信封（`format_version`、`exported_at`、`exported_by_version`、`aliases`）可在 Bash/Zsh/PowerShell 5.1/7 间迁移；每条记录带 `shells`。
 - 导出前删除环境变量名包含 `PASSWORD`、`TOKEN`、`SECRET`、`API_KEY`、`APIKEY`（不区分大小写）的项；导入同样过滤并告警。
 - 不带 `--yes` 只预览并报告 `imported/skipped/unsupported/warnings`，不写库；`--yes` 原子写入。
-- 冲突默认 `Ask`（跳过）；记录名冲突、PowerShell 大小写折叠冲突、相对路径目标、非法记录会跳过并给出警告。
+- 冲突默认 `Ask`（跳过）；记录名冲突、PowerShell 大小写折叠冲突、相对路径目标、非法记录会跳过并给出警告（预览行显示与 CLI 同源的具体原因，例如 `invalid alias name: 'bad name!'`）。
+- 未知/不支持的字段不会被静默丢弃：每条记录的未知字段都会单独告警（`unknown field ignored: ...`）；安全敏感的 `raw_shell_command` 字段被显式忽略并告警“不会导入原始 Shell 命令”（不会被采纳为普通别名）。
+- `advanced_shell_mode: true` 或 `target_type = raw_shell_command` 的记录仍整条跳过（`unsupported`），同时为每条记录给出原因（`unsupported record skipped: <name> (advanced_shell_mode is not supported)` / `(raw shell commands are not supported)`）。
+- 导出文件缺少 `record_checksum` 或记录不符合格式时，CLI/导入对话框给出可读错误（`not a valid Alias Manager export: record #N (<name>): missing field ...; record checksum missing ...`），不再出现 “expected a sequence” 一类的误导性序列化错误。
 - 跨平台目标：在非 Windows 主机上，目标是 Windows 盘符或 UNC 绝对路径（如 `C:\Tools\app.exe`）的记录会在导入预览中跳过并告警（`target path cannot run on this platform`），避免确认后所有 Shell 同步失败；POSIX 主机上的 POSIX 目标不受影响。
 - 跨平台限制：目标记录若带当前平台不支持的绝对限行路径，整条记录会被跳过（fail-closed），不会去掉限制后导入；Windows 绝对目标路径在非 Windows 主机上同样整条跳过并告警。
 - 工作目录策略同样作用于导入：`runtime.allow_relative_paths` 关闭（默认）时，`working_directory` 为相对路径的记录整条跳过并告警（`relative working directory requires allow_relative_paths: <name>`）；开启后导入并保留相对路径（修剪首尾空白）。含 `~`/首尾空白的绝对工作目录在导入时统一规范化后再入库。旧数据中遗留的相对工作目录仍可 disable/enable/sync（GUI 行内启停与 CLI/TUI 一样只切换 enabled，不重新校验工作目录），但 update 或 GUI/TUI 编辑保存会被拦截，直到开启 Allow relative paths 或改为绝对路径。
@@ -350,7 +358,7 @@ TUI 是面向交互式终端的全屏界面（alternate screen、raw mode、键�
 
 底部键栏按逻辑分组（导航 / 同步查看 / 编辑操作 / Doctor / 配置 / 消息 / 帮助退出）：快捷键使用主强调色加粗，标签跟随终端默认前景并使用 DIM（浅色/深色主题均可读）；组间 `│`、组内 `·`；`ALIASMGR_TUI_ASCII=1` 回退为 `|`/`-` 并将 `—`/`–`、`…` 折叠/替换为 `-`、`.`（界面模板中的省略号使用 `...`）；`NO_COLOR` 仅在非空时禁用颜色，无颜色终端仍可读。80x24 优先保留高优先级整组（导航、同步、`D doctor`、编辑、`! msg`、`? help/more`、`q quit`），仅丢弃低优先级配置组（导入/导出/设置/卸载/语言/刷新/多选），不截断单个键位；详情焦点时键栏切换为详情滚动/返回键。状态行保留：警告/错误最多占两行（保留 `press s to retry` 等尾部恢复指引），`!` 或 `m` 打开最近警告/错误完整消息（`j/k`、`PgUp/PgDn`、`Home/End`/`g/G` 滚动，`Esc`/`Enter` 关闭）；文本输入、多选模式与弹窗内不抢占 `!`/`m`；嵌入 Shell 集成时 `!`/`m` 显示当前 Shell 面板状态而非外层旧状态，状态行使用 `[info]` 的 muted 样式。有暂存同步报告时键栏增加 `F6 sync report`。设置页与编辑器页脚提示 `PgUp/PgDn` 滚动；窄屏编辑器 `Draft checks` 标题同样提示。删除操作带 `(!)` 标记，不只靠颜色。
 
-四层状态：DB 已写入 / 生成文件已更新 / loader 已安装 / 当前终端是否已加载（无法确认，显示需手动 reload）。预览只读并脱敏环境变量值；不自动 reload。
+四层状态：DB 已写入 / 生成文件已更新 / loader 已安装 / 当前终端是否已加载（无法确认，显示需手动 reload）。预览只读，仅将敏感环境变量值（PASSWORD/TOKEN/SECRET/API_KEY/APIKEY，与 CLI `get`/`list`/导出同一判定）脱敏为 `***`，非敏感值保持可见；预览标题标注 “(sensitive env masked)”；不自动 reload。
 
 ### 5.3 TUI 集成功能
 
@@ -358,8 +366,10 @@ TUI 是面向交互式终端的全屏界面（alternate screen、raw mode、键�
 - 导入 `I`：路径输入 → 格式识别（`.toml` 为 TOML，其他 JSON）→ 只读预览 → 冲突策略（Ask/Skip/Overwrite/Rename）→ 确认原子导入 → 刷新；文件在预览后变化会拒绝并要求重新预览；后台执行。
 - 导出 `X`：路径、JSON/TOML、覆盖确认、无敏感环境变量、结果/路径。
 - 设置 `S`：默认 Shell、语言、`allow_relative_paths`、备份/日志保留（含文本数字字段）、`runtime.auto_sync`；`Tab`/`Up/Down` 在所有字段（含文本数字字段）切换（`Left/Right`/`Space` 切换值），`PgUp/PgDn`/`Home/End` 滚动并保持选中字段与 `Effects` 说明可达；配置目录只读并提示 `ALIASMGR_CONFIG_DIR` 重启；保存前重读共享配置并合并编辑字段，原子写。
+- 新建/编辑表单与详情面板的保存提示按当前 `runtime.auto_sync` 动态显示：开启时说明 `Ctrl+S` 保存后会在后台自动同步受影响的 Shell（重载仍不会自动执行），`Effects` 说明同步反映 `auto_sync` 当前开关；关闭时提示按 `s` 手动同步、同步与重载是独立的显式步骤。`Effects` 等长段落换行时续行保留悬挂缩进。
 - Shell 面板（`S` → `shells.enabled` → Enter）：启用/禁用、重新检测、路径覆盖/清除、`i` 安装/修复 loader、`u` 移除 loader（影响确认）。后台任务运行中拒绝打开面板，确认应用/loader 操作与设置页禁用操作也会被拒绝并提示等待（同步写配置只发生在前台确认后）；启动通知在任务运行期间延迟到完成后显示，Shell 通知/预检弹层在被拒绝时保留原选中项与弹层而不丢通知；独立 `aliasmgr doctor` 保留自身 Keys/Status 面板与键位句，嵌入模式正文不重复键位句（统一由底部 footer 显示）；Result 的完整多行摘要固定在正文显示（标题显示 `rows a-b/N`，`j/k`、`PgUp/PgDn`、`Home/End`（`g/G`）滚动可达，含每 Shell 结果与 `Reload:` 行），嵌入 footer 只显示单行 `Shell integration result; press m for the full summary.` 并可用 `m` 在消息视图查看完整摘要；Confirm/LoaderConfirm 标题显示 `rows a-b/N` 并支持同样滚动键；PathInput 只有聚焦字段显示反显光标；失败 Result 底部显示 `Enter retry · q/Esc close`，成功为 `Enter/Esc continue`。
-- 卸载 `U`：Retain 默认 / Purge 可选；只读影响预览（loader 状态、purge 删除清单、保留的备份/config、目标文件永不删除、警告/阻塞）；`j/k`、`PgUp/PgDn`、`Home/End`（`g/G`）在真实换行行数内滚动，标题显示 `rows a-b/N`；Purge 需要第二次显式 `y` 确认；后台执行；运行中不响应普通键，`q`/`Ctrl+C` 走安全退出确认（写入任务需等待完成）；完成后结果报告。Purge 后返回浏览会创建新的空 `aliases.db`；从结果屏直接退出则保持已清理状态；若重开 DB 失败会停留结果屏并拒绝写入。
+- 卸载 `U`：Retain 默认 / Purge 可选；只读影响预览（loader 状态、purge 删除清单、保留的备份/config、目标文件永不删除、警告/阻塞）；不存在的 config 根回退 profile（旧版 `<config>/.bashrc`/`.zshrc`）不再列出，旧覆盖路径中仍存在的标记块会列出并一并清理；`Retained backups` 显示真实存在的备份目录（包括 Profile 同级的 `backups/rc`，如 `$HOME/backups/rc`）；长路径换行时续行保留悬挂缩进；`j/k`、`PgUp/PgDn`、`Home/End`（`g/G`）在真实换行行数内滚动，标题显示 `rows a-b/N`；Purge 需要第二次显式 `y` 确认；后台执行；运行中不响应普通键，`q`/`Ctrl+C` 走安全退出确认（写入任务需等待完成）；完成后结果报告。Purge 后返回浏览会创建新的空 `aliases.db`；从结果屏直接退出则保持已清理状态；若重开 DB 失败会停留结果屏并拒绝写入。
+- Shell 面板与首次引导列表：某 Shell 在当前操作系统没有可用 Profile 目标时（例如 Linux 上的 PowerShell 5.1）显示 “not available on this OS / 此操作系统不可用”，而不是混用 `[unavailable]` / `[missing]` 标签；Unicode/长路径按终端宽度截断并可展开。
 - 语言：`L` 或设置页切换，立即重绘并写回共享配置；外部修改在 `R`/打开设置/下次启动生效。
 
 完整键位与界面说明可在 TUI 内按 `?` 查看。
@@ -383,14 +393,19 @@ GUI（Tauri 2，预发布）采用现代桌面布局：左侧为 240px 中性浅
 - **Sync（同步页）**：页头为 Sync + 一行副标题；“How sync works” ⓘ 折叠同步与重新加载机制。工具栏包含 Shell 选择与唯一主按钮 **Sync now**；同步结果为状态行 + 逐 Shell 卡片（成功/失败徽章、生成路径、失败原因与 Technical detail、reload 命令与 Copy、loader 缺失警告），重新加载说明只在结果区顶部显示一次（不显示 revision）；空态下方两张卡片：**Generated file**（按钮为 **Preview / 预览**，按需显示脱敏预览并复制脱敏内容，明确标注 `***`；空态说明为一句话）与 **Reload command**（按钮为 **Show command / 显示命令**，显示并复制对应当前 Shell 的 reload 命令）；一旦出现同步结果，这两张静态卡片折叠进 **Generated file preview & reload command / 生成文件预览与重新加载命令** 折叠区，避免重复 reload 说明。Import/Export 不再位于 Sync 页。
 - **Doctor（诊断页）**：页头与其他页面一样位于页面背景上（不在卡片内）；结果优先——健康时显示成功态 EmptyState（Everything looks good）；有发现时顶部为严重度筛选徽章（All / Errors / Warnings / Info 计数），finding 按严重度排序并以图标 + 标题 + 一行说明呈现，动作按钮（Sync now / Install shell integration）直接显示在行内而非折叠中；Details 展开原始 code、建议与 Copy suggestion。只读/CLI 边界与手动说明收进页头 ⓘ（How actions work）；Rescan 完成后显示可见状态并无障碍播报。数据库/文件系统原始错误会本地化为短句（如“别名数据库无法读取，文件可能已损坏”“文件只读，无法保存”），原始错误收在 Technical details；损坏数据库时只显示一份恢复卡片（Doctor 页不再重复顶部横幅）。Overridden definitions 独立卡片默认显示数量徽章，可 Scan overrides 并复制脱敏元数据。当前平台未安装、没有可用 profile 目标的已启用 Shell 使用 `loader_unsupported`，不提供必败的安装按钮。
 - **Settings（设置页）**：采用二级导航（General / Shell integration / Data & backup / Advanced / Danger zone），不再使用吸顶锚点胶囊条：
-  - **General**：Language（第一项，标“Applies immediately / 立即生效”，切换后立即更新界面并持久化，不产生 Unsaved changes 保存条；保存失败会回退语言并提示 Toast）；Default shell；Allow relative paths 开关；Auto-sync 开关；Backups to keep / Operation logs to keep 数字输入。
+  - **General**：Language（第一项，标“Applies immediately / 立即生效”，切换后立即更新界面并持久化，不产生 Unsaved changes 保存条；保存失败会回退语言并提示 Toast）；Default shell；Allow relative paths 开关；Auto-sync 开关。
   - **Shell integration**：Shell 卡片默认只显示图标 + 名称 + 单一状态徽章（加载器已安装/缺失/需修复/未检测到）+ 开关 + `⋯` 菜单（Update setup / Install-Repair loader / Remove loader）+ 一行目标文件（主目录路径缩写为 `~/...`，完整路径在悬停提示与 Details 中）；可执行文件路径、来源、版本与加载器状态收在卡片的 Details 展开中；卡片与容器使用 `minmax(0, 1fr)` 网格列与可收缩 flex 子项，长路径以省略号截断而不撑出面板；中文界面统一使用“加载器”术语；同时提供 Rescan；路径覆盖编辑器在 Preview/Apply 时就地校验并区分可执行文件不存在、Profile 目录不存在等原因（错误显示在输入框下方并聚焦滚动，两个路径输入通过 `aria-describedby` 关联）；提供“Use default paths / Use default executable / Use default profile”清除覆盖；无 profile 目标的 Shell 禁用 Update setup；长自定义路径可悬停查看完整值。
-  - **Data & backup**：Import… 与 Export… 入口（打开对应对话框）；Config folder 只读路径 + Copy path（复制成功后以 Toast 提示）。
+  - **Data & backup**：Import… 与 Export… 入口（打开对应对话框）；Backups to keep / Operation logs to keep（备份与日志保留数字输入）；Config folder 只读路径 + Copy path（复制成功后以 Toast 提示）。
   - **Advanced**：Config folder 的环境变量说明与示例命令（`ALIASMGR_CONFIG_DIR`）+ Copy example（复制成功后以 Toast 提示）；配置目录在应用启动时固定，修改后需重启。
   - **Danger zone**：卸载入口（见第 9 节），独立于普通设置。
-  - 未保存更改时，内容列底部出现吸顶保存条：显示 Unsaved changes 与“Other changes apply after saving.”，提供 Cancel / **Discard changes**（放弃更改，重新读取已保存值）/ Save settings；Cancel 或 Discard changes 前会先确认（Keep editing / Discard changes），Escape 可关闭确认并恢复焦点。保存成功显示 Toast。
+  - 未保存更改时，内容列底部出现独立一行的保存条（不覆盖最后一列表单；内容区在保存条上方滚动）：显示 Unsaved changes 与“Other changes apply after saving.”，提供 Cancel / **Discard changes**（放弃更改，重新读取已保存值）/ Save settings；Cancel 或 Discard changes 前会先确认（Keep editing / Discard changes），Escape 可关闭确认并恢复焦点。保存成功显示 Toast。
+  - 保存只提交**改动过的字段**（patch），后端在读到的当前 `config.toml` 上合并：例如本窗口只改了 Auto-sync 时，CLI/其他窗口刚改的 `runtime.language` 不会被写回旧值；语言切换也只提交 `language` 字段。存在外部语言变更提示（App 顶部与保存条上方）时，保存或放弃当前草稿后新语言生效。
+  - 在非 General 标签页出现的保存错误会带“General settings: / 通用设置：”作用域前缀，避免误读为当前标签页失败。
 - **全局 Toast**：同一时间只显示一条通知（新通知替换旧通知），成功/信息类自动消失，错误类保留到关闭；消息只显示文件名/短句（不显示临时绝对路径与 revision）。
-- **Shell 启动横幅**：同一时间最多一条横幅；多个 Shell 集成失效时合并为一条“Shell integration needs attention”（标题已说明需要处理，正文只列受影响 Shell 及其集成无效或缺失，不再重复短语；提供 Re-enable / Ignore / 关闭 ✕）；批量重新启用的结果面板只显示简短摘要（已启用 / 加载器状态 / 同步结果）+ **Copy reload command**，完整路径与 reload 命令收在可展开的 Details 中；结果、未配置、新检测到 Shell 的提示也互斥显示。
+- **Shell 启动横幅**：同一时间最多一条横幅；多个 Shell 集成失效时合并为一条“Shell integration needs attention”（标题已说明需要处理，正文只列受影响 Shell 及其集成无效或缺失，不再重复短语；提供 Re-enable / **Disable（禁用，持久化）** / Ignore for now（暂时忽略，仅本次会话）/ 关闭 ✕，并说明两种忽略/禁用的区别）；批量重新启用的结果面板只显示简短摘要（已启用 / 加载器状态 / 同步结果）+ **Copy reload command**，完整路径与 reload 命令收在可展开的 Details 中；结果、未配置、新检测到 Shell（Enable / Don't ask again / 不再提示）的提示也互斥显示。
+- **Alias 编辑冲突**：保存时若别名已被其他窗口或 CLI 修改，对话框头部固定显示冲突横幅（不随表单滚动）与 **Reload latest / 重新加载最新版本** 动作，文案为“该别名已在其他窗口或通过 CLI 被修改。请重新加载最新版本后再保存。”，不显示 revision 数字；重新加载会用最新记录替换草稿。
+- **向导/编辑对话框**：Shells 选项采用两列紧凑布局、并收紧表单间距，默认窗口高度下四个 Shell 选项均可见（窄窗口回退单列）；首次引导向导的 Shell 卡片同样两列显示。Git Bash/Zsh 等 POSIX Shell 的目标路径按 `~/.bashrc` 形式显示（不与 Windows 反斜杠混用），PowerShell 保持 `~\...`。
+- **未启用 Shell 拦截**：保存被拦截时红色横幅说明原因并提供 Open shell setup，下方只补充“未向别名数据库写入任何内容”，不再重复“请先启用 Shell”。
 - **首次 Setup 与 Repair**：Setup 第 2 步与 Repair 对话框默认只显示将修改的文件摘要，托管加载器代码收在 Show shell code 折叠中；完成页显示简短摘要与 Copy reload command，完整路径与结果行收在 Details 中。
 - **卸载（应用内）**：Danger zone 的单行入口打开 **Uninstall Review Dialog**：选择 Keep my aliases（保留别名）或 Delete everything（删除全部数据），可展开“What exactly changes?”查看用户语言的影响清单（Your aliases / Generated shell files / The Alias Manager block in your shell profiles / Operation history）；点击 **Review uninstall**（Delete everything 模式下为 **Review purge**；中文分别为“查看卸载影响 / 查看清除影响”）后显示影响预览（loader 行以用户语言摘要如“Bash：将移除 Alias Manager 片段”，默认不显示 profile/备份绝对路径；具体路径、备份目录、保留备份与配置、实现文件名收在展开的 Technical details 中；阻塞/警告仍直接显示）；Delete everything 必须勾选 “I understand this permanently deletes my aliases.”（中文：“我了解这会永久删除我的别名。”）才能点击确认按钮（**Confirm uninstall** / **Confirm purge**）；完成后对话框内显示结果与 Close。
 
@@ -405,8 +420,9 @@ GUI 不支持 `--allow-missing-loader`；目标 Shell 未启用/loader 无效时
 - `aliases.db`：SQLite 唯一事实来源。
 - `aliases.db.open.lock`：数据库打开锁文件，用于跨线程/跨进程串行化打开、迁移与备份；purge 时随 `aliases.db` 一并删除。
 - `generated/bash.sh`、`zsh.sh`、`powershell5.ps1`、`powershell7.ps1`：派生文件，可重建。
-- `config.toml`：共享设置（`runtime.auto_sync`、`runtime.language`、`runtime.default_shell`、`runtime.allow_relative_paths`、`backups.*`、`logs.*`、`shells.enabled`、`shells.seen`、`shells.executables`、profile 路径覆盖）。
-- `backups/`：RC、生成文件、数据库备份；保留策略由 `backups.rc_keep`/`generated_keep`/`db_keep` 控制（RC 新建备份始终保留 1 份）。
+- `config.toml`：共享设置（`runtime.auto_sync`、`runtime.language`、`runtime.default_shell`、`runtime.allow_relative_paths`、`backups.*`、`logs.*`、`shells.enabled`、`shells.seen`、`shells.executables`、`shells.previous_profiles`、profile 路径覆盖）。
+- `backups/generated/`、`backups/db/`：生成文件与数据库备份；保留策略由 `backups.generated_keep`/`db_keep` 控制。
+- RC/Profile 备份实际写入**被改写 Profile 的同级目录** `<profile 父目录>/backups/rc`（例如 `~/.bashrc` → `$HOME/backups/rc`，`~/.zshrc` → `$HOME/backups/rc`；Windows PowerShell Profile → `Documents\...\backups\rc`），而不是配置根目录；保留策略由 `backups.rc_keep` 控制（RC 新建备份始终保留 1 份）。`<config-root>/backups/rc` 可能因目录初始化存在但通常为空。卸载预览的 Retained backups 会列出实际存在的备份目录（包括 Profile 同级 `backups/rc`）。
 - `operation.journal`：同步操作日志，用于崩溃恢复。
 
 `config.toml` 关键项：
@@ -429,7 +445,8 @@ powershell7_profile_path = "C:\\Users\\me\\Documents\\PowerShell\\Microsoft.Powe
 powershell7 = "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
 ```
 
-- Bash/Zsh 默认 profile 为主目录 `~/.bashrc`/`~/.zshrc`（Windows 为 `%USERPROFILE%`）；旧版本写在配置根目录的 loader 仍会被卸载清理。
+- Bash/Zsh 默认 profile 为主目录 `~/.bashrc`/`~/.zshrc`（Windows 为 `%USERPROFILE%`）；旧版本写在配置根目录的 loader 仍会被卸载清理（文件不存在时不在预览中列出）。
+- `shells.previous_profiles` 记录曾写入 loader 的 Profile 路径（例如清除/更改自定义 profile 覆盖时自动保留旧路径）；旧位置若仍有标记块，`doctor` 会给出 `legacy_loader_block` 告警，卸载会一并移除并备份。
 - profile/executable 覆盖必须为绝对路径；`~` 在加载/提示时展开；相对路径被拒绝。
 - 未知顶层字段会保留；嵌套未知字段不保证保留。
 
@@ -467,10 +484,10 @@ JSON/TOML 信封：
 | `aliases.db` | 保留 | 删除 |
 | `aliases.db.open.lock`（与数据库一起清理） | 保留 | 删除 |
 | `operation.journal` | 保留 | 删除 |
-| 备份、`config.toml` | 保留 | 保留 |
+| 备份、`config.toml` | 保留（仅清空 `shells.enabled`，其余设置保留） | 保留（仅清空 `shells.enabled`，其余设置保留） |
 | 用户引用的目标文件 | 不删除 | 不删除 |
 
-畸形/不成对 marker、不可读 profile 会在任何写入前阻塞并说明原因；正常清理前备份；不删除标记块以外的 profile 内容。
+畸形/不成对 marker、不可读 profile 会在任何写入前阻塞并说明原因；正常清理前备份；不删除标记块以外的 profile 内容。卸载会清理当前路径以及 `shells.previous_profiles` 中记录的旧位置标记块，并清空 `shells.enabled`（卸载后 GUI 回到“未配置”态而不是报集成失效）；无法解析的 `config.toml` 保持原样不动。
 
 ### 9.2 Windows 安装器卸载（NSIS / MSI）
 
@@ -484,16 +501,17 @@ aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
 
 它复用 core 卸载计划/应用，拒绝清理 SYSTEM/其他用户 `systemprofile` 上下文与相对路径；退出码沿用核心映射（purge 无 `--yes` 为 14；拒绝上下文/相对根为 12；malformed 6；unreadable/I/O 13）。
 
-- **NSIS `setup.exe`**：安装器使用应用图标（`bundle.windows.nsis.installerIcon: icons/icon.ico`，多尺寸 16/32/48/256）；卸载时先执行运行中应用检查（取消/无法结束则中止且不清理），再交互提示：默认按钮 **Yes = 保留数据（Retain）**，No = 清除数据（Purge）；静默/被动模式默认 Retain，`/ALIASMGR_PURGE=1` 显式 Purge，`/UPDATE` 跳过清理。helper 缺失/失败会记录退出码并（交互时）提示残留位置，卸载继续。
-- **MSI**：默认 Retain；`msiexec /x <msi> ALIASMGR_PURGE=1` 选择 Purge；自定义动作在 `RemoveFiles` 前以运行 helper 的账户上下文执行；Tauri WiX 不支持自定义卸载 UI，因此 MSI **不弹 Retain/Purge 选择框**。同用户 UAC 提权清理该用户；输入其他管理员凭据时清理管理员账户，原用户数据需在原用户会话清理或用 `--config-dir`/`--user-profile`。
-- Linux `.deb`/`.AppImage` 的 `postrm` 仍只提示先运行 `aliasmgr uninstall`，不自动清理。
+- **NSIS `setup.exe`**：安装器使用应用图标（`bundle.windows.nsis.installerIcon: icons/icon.ico`，多尺寸 16/32/48/256）；内置页面与自定义页面支持简体中文（`languages: ["English", "SimpChinese"]`，zh-CN 系统自动使用中文；自定义语言文件位于 `nsis-languages/`）与英文；卸载时先执行运行中应用检查（取消/无法结束则中止且不清理），再交互提示（中英文）：默认按钮 **Yes = 保留数据（Retain）**，No = 清除数据（Purge）；静默/被动模式默认 Retain，`/ALIASMGR_PURGE=1` 显式 Purge，`/UPDATE` 跳过清理。helper 缺失/失败会记录退出码并（交互时）提示残留位置，卸载继续。
+- NSIS 升级/维护页：检测到已安装版本时跳过 Welcome 与安装目录页，直接进入“已安装”维护页；页面文案会说明 **Add/Reinstall（添加/重新安装）** 保留别名数据、设置、备份与现有 Shell 加载器，且**不会运行旧版本的卸载清理助手**；如需移除 Shell 集成请先选择 Uninstall 再安装。卸载确认页的默认复选框已改写为 “Delete WebView2 runtime cache (aliases, settings and backups are kept) / 删除 WebView2 运行时缓存（别名、设置和备份会保留）”，它只删除 WebView2 运行时目录（`%APPDATA%`/`%LOCALAPPDATA%\com.aliasmanager.app`），不会删除别名数据（数据处置由上面的 Retain/Purge 提示决定）。
+- **MSI（重要：默认保留、如何彻底清除）**：MSI 卸载**默认 Retain**（仅移除 Shell 配置中的加载器标记块，保留 `aliases.db`、生成文件、设置与备份），**不会弹出 Retain/Purge 选择框**。要彻底删除别名数据，请使用以下任一方式：以管理员/当前用户运行 `msiexec /x <msi> ALIASMGR_PURGE=1`（公共属性名必须大写）；或卸载后在 GUI（Settings → Danger zone → Delete everything）/ TUI（`U` 后选 Purge）/ CLI 执行 `aliasmgr uninstall --purge-aliases --yes`。自定义动作在 `RemoveFiles` 前以运行 helper 的账户上下文执行；同用户 UAC 提权清理该用户；输入其他管理员凭据时清理管理员账户，原用户数据需在原用户会话清理或用 `--config-dir`/`--user-profile`。
+- Linux `.deb`：包内 `DEBIAN/postrm` 只输出提示（不自动清理），提醒 `apt remove` 不会删除 Shell 集成块、`aliases.db`、`config.toml` 与备份，需运行 `aliasmgr uninstall`（或 `--purge-aliases --yes`）；`.AppImage` 没有 `postrm`，同样需要手动运行 `aliasmgr uninstall`。
 - Windows 安装器真实 VM 端到端验收（交互提示、提权、多用户、升级、helper 失败）仍为人工待办。
 
 ## 10. 安全边界与已知限制
 
 - Alias Manager 写入 profile 只修改标记块内的内容；卸载不会删除用户目标文件、备份或 `config.toml`。
 - 普通执行路径不使用 `eval`、`Invoke-Expression` 或整行字符串求值；高级 Shell 模式与 `RawShellCommand` 被拒绝。
-- 敏感环境变量（`PASSWORD`/`TOKEN`/`SECRET`/`API_KEY`/`APIKEY`）不会导出。CLI `get`、`list --format json`/`find --format json` 行、别名预览与 GUI 详情/生成文件预览仅掩码敏感键的值（显示为 `***`，非敏感值保留；生成文件预览不修改磁盘文件）。GUI 的生成文件预览标题/说明会明确标注“预览已脱敏”，其 Copy 按钮复制的是这份脱敏预览（按钮可读名称为 “Copy masked preview / 复制脱敏预览”），不是磁盘上的真实生成文件；别名向导预览同样提示敏感值显示为 `***`。TUI 的详情、预览与编辑列表不区分敏感键，统一把所有环境变量值显示为 `***`。
+- 敏感环境变量（`PASSWORD`/`TOKEN`/`SECRET`/`API_KEY`/`APIKEY`）不会导出。CLI `get`、`list --format json`/`find --format json` 行、别名预览与 GUI 详情/生成文件预览仅掩码敏感键的值（显示为 `***`，非敏感值保留；生成文件预览不修改磁盘文件）。GUI 的生成文件预览标题/说明会明确标注“预览已脱敏”，其 Copy 按钮复制的是这份脱敏预览（按钮可读名称为 “Copy masked preview / 复制脱敏预览”），不是磁盘上的真实生成文件；别名向导预览同样提示敏感值显示为 `***`。TUI 的详情、预览与编辑列表同样只掩码敏感键（与 CLI 共用 `PASSWORD`/`TOKEN`/`SECRET`/`API_KEY`/`APIKEY` 判定），非敏感值保持可见；预览标题标注 “(sensitive env masked) / （敏感环境变量已隐藏）”。
 - 限行是防护栏不是沙箱：只检查调用时 cwd，命令仍可切目录/访问绝对路径，直接调用生成文件或编辑生成文件可绕过；ConstrainedLanguage/Add-Type 被阻止时 PowerShell 真实路径解析回退为词法路径，联接点可能绕过或误拒；限行 PowerShell 包装器是高级函数，会消费 `-Verbose`/`-ErrorAction` 等公共参数。
 - 无法保证自动检测所有 Shell 安装（便携版、Store、WSL、PATH 差异）；始终列出四个并允许手动路径；WSL profile 需在发行版内集成。
 - 导入预览不写库；Ask/Skip 无逐条冲突提示；导出固定为全部别名，无选择导出。
@@ -504,7 +522,7 @@ aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
 - 当前语言包由各前端维护，措辞/覆盖可能不同；CLI/TUI/GUI 共享模式（`runtime.language`），外部修改非推送式实时事件（GUI 在焦点/可见性变化时重读，TUI 在 `R`/设置/重启时重读）。
 - PowerShell 5.1/7.0–7.2 的原生参数重建可能与 7.3+ 不同；Alias Manager 保证结构化数组边界，主机重建受其限制。
 - 语法检查为 best-effort（解释器缺失时 no-op）；生成文件 checksum 校验、备份/轮转、journal 恢复、SQLite 锁继续生效。
-- 未签名产物；Windows 安装器升级（NSIS）交互提示可能显示旧 hook 提示（默认 Retain）；MSI 无交互提示；`deb`/`AppImage` 无自动卸载 hook。
+- 未签名产物；Windows 安装器升级（NSIS）的 Add/Reinstall 不运行旧版本清理助手（保留旧 loader 标记，维护页有说明）；MSI 无交互选择、默认 Retain（彻底清除见 9.2）；`deb` 仅提供提示型 `postrm`，`AppImage` 无自动卸载 hook。
 - GUI 真实窗口/视觉/可访问性、真实终端字体/CJK/PTY 差异、真实 Profile/OneDrive/ExecutionPolicy/oh-my-zsh 顺序为人工验收项。
 - `runtime.default_shell` 目前仅持久化，不改变检测；`runtime.allow_relative_paths` 控制别名工作目录（`working_directory` / `--cwd`）是否允许相对路径：关闭（默认）时 GUI、CLI、TUI 与导入都跳过/拒绝相对工作目录并提示改用绝对路径，开启后才接受（解析基准为调用别名时的当前目录）。保存/导入时统一修剪首尾空白并展开开头的 `~` 为绝对路径（`~user` 不支持），渲染层对旧记录做同样兜底；enable/disable/sync 等不重写工作目录的操作不重新校验（含 CLI `enable`/`disable`、TUI 切换与 GUI 行内启停）。
 - 恢复路径 committed-journal 重新渲染尚未执行语法检查（当前不可达，属未来工作）。
@@ -520,7 +538,7 @@ aliasmgr-gui.exe --uninstall [--retain | --purge-aliases] [--yes]
 | 当前终端看不到新别名 | 需要手动 reload；复制 `aliasmgr reload --print --shell <shell>` 输出执行，或重新打开终端 |
 | `PartialSync`（退出码 10） | 数据库已保存；查看 stderr/同步结果失败 Shell；修复权限/目标/锁后运行 `aliasmgr sync` 或 `doctor` |
 | 同步报锁超时（8） | 另一入口正在同步；等待或关闭并发操作后重试；不要删除锁文件 |
-| 生成文件缺失/被手动修改 | 运行 `doctor` 查看；TUI/GUI 的 Doctor 可重新同步；备份位于 `backups/` |
+| 生成文件缺失/被手动修改 | 运行 `doctor` 查看；TUI/GUI 的 Doctor 可重新同步；生成文件/数据库备份位于配置根 `backups/`，RC/Profile 备份位于 Profile 同级 `backups/rc`（如 `$HOME/backups/rc`） |
 | PowerShell 找不到 profile | 设置 `shells.powershell5_profile_path`/`powershell7_profile_path` 为绝对路径（OneDrive 重定向需手动指定）；重新安装 loader |
 | WSL 中无别名 | 在对应 WSL 发行版内安装/运行 `doctor`；或对原生 Windows Bash（Git Bash）手动指定 executable/profile |
 | 导入全部被跳过 | 检查 `format_version`、非法名称/保留名、PowerShell 大小写冲突、跨平台限行路径、跨平台目标路径（Windows 路径在 Linux 上会被跳过）、相对工作目录（需开启 Allow relative paths）、JSON/TOML 格式；Skipped 列表与预览警告会说明原因 |

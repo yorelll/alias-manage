@@ -484,7 +484,15 @@ export function ShellSettingsPanel({
             : state === "loader-invalid"
               ? { tone: "warning", icon: "alert-triangle", label: t("shellSetup.loaderInvalidBadge") }
               : state === "not-installed"
-                ? { tone: "neutral", icon: "circle", label: t("shellSetup.notDetectedBadge") }
+                ? {
+                    tone: "neutral",
+                    icon: "circle",
+                    // M-22: shells without a profile target on this OS (e.g.
+                    // PowerShell 5.1 on Linux) say so instead of "Not detected".
+                    label: status.loader_status === "unavailable"
+                      ? t("shellSetup.notAvailableOnOs")
+                      : t("shellSetup.notDetectedBadge"),
+                  }
                 : { tone: "neutral", icon: "power", label: shellOptionStateLabel(state, language) };
           const toggleBusy = busy === `disable-${status.shell}` || busy === `preview-${status.shell}`;
           return (
@@ -551,7 +559,7 @@ export function ShellSettingsPanel({
               <div className="shell-row-sub">
                 {status.loader_target && !status.wsl && (
                   <p className="hint shell-row-target" title={status.loader_target}>
-                    {t("shellSetup.loaderTarget", { path: displayHomePath(status.loader_target) })}
+                    {t("shellSetup.loaderTarget", { path: displayHomePath(status.loader_target, status.shell) })}
                   </p>
                 )}
                 {!status.loader_target && (

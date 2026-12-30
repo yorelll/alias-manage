@@ -655,7 +655,15 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 
 /* ── Alias dialog (wizard) ───────────────────────────────────────── */
 .alias-wizard-form { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: hidden; }
-.alias-wizard-body { display: flex; flex-direction: column; gap: var(--space-5); }
+/* M-12: conflict banner is pinned under the dialog header (outside the
+   scrolling body) so it stays visible when saving from the sticky footer. */
+.alias-conflict-banner { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); padding: var(--space-3) var(--space-6); border-bottom: 1px solid var(--danger-border-soft); background: var(--surface-danger-faint); }
+.alias-conflict-banner .form-error { margin: 0; flex: 1 1 260px; }
+.alias-wizard-body { display: flex; flex-direction: column; gap: var(--space-4); }
+/* M-20: tighter wizard spacing so the Shells group stays visible at the
+   default 1120x724 window without inner scrolling. */
+.alias-wizard-body .form-section { gap: var(--space-2-5); }
+.alias-wizard-body .field-grid { row-gap: var(--space-2-5); }
 .form-section { display: flex; flex-direction: column; gap: var(--space-3); }
 .form-section-title { margin: 0; color: var(--text-subtle); font-size: var(--font-card); font-weight: 600; }
 .form-section-heading { margin: 0; }
@@ -675,7 +683,7 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .check-group { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .check-row { display: inline-flex; align-items: center; gap: var(--space-1-5); }
 label.check-row { flex-direction: row; }
-.shell-choice-chips { gap: var(--space-2); }
+.shell-choice-chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
 .shell-chip { padding: var(--space-1-5) var(--space-2-5); border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--surface-control); cursor: pointer; }
 .shell-chip-status { margin-left: var(--space-1); font-size: var(--font-xs); }
 .row-editor { display: flex; flex-direction: column; gap: var(--space-2); align-items: flex-start; }
@@ -805,13 +813,19 @@ label.check-row { flex-direction: row; }
 .override-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2-5); }
 
 /* Settings two-level navigation */
-.settings-layout { display: grid; grid-template-columns: 220px minmax(0, 760px); gap: var(--space-6); align-items: start; justify-content: start; }
+/* M-18: the Settings page owns its scroll region so the save bar occupies a
+   real bottom row instead of overlaying the last form row. */
+.page-area:has(> [data-page="settings"]:not([hidden])) { display: flex; flex-direction: column; min-height: 0; }
+.page-area > [data-page="settings"]:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.page-area > [data-page="settings"]:not([hidden]) > .page-header { flex: 0 0 auto; }
+.settings-layout { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 220px minmax(0, 760px); grid-template-rows: minmax(0, 1fr); gap: var(--space-6); align-items: stretch; justify-content: start; }
 .settings-nav { position: sticky; top: var(--space-4); display: flex; flex-direction: column; gap: 2px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-raised); }
 .settings-nav-item { display: flex; align-items: center; gap: var(--space-2-5); width: 100%; min-height: 36px; padding: var(--space-1-5) var(--space-2-5); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-subtle); font-size: var(--font-sm); font-weight: 500; text-align: left; cursor: pointer; }
 .settings-nav-item.active { color: var(--accent-strong); background: var(--accent-soft); font-weight: 600; }
 .settings-nav-item.is-danger { color: var(--danger); }
 .settings-nav-item.is-danger.active { color: var(--danger-strong); background: var(--danger-soft); }
-.settings-content { min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); padding-bottom: var(--space-6); }
+.settings-content { min-width: 0; min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 0; padding-bottom: 0; }
+.settings-sections { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--space-4); overflow-y: auto; padding-bottom: var(--space-6); }
 .settings-section { margin-top: 0; }
 .settings-group { display: flex; flex-direction: column; gap: var(--space-4); margin-top: var(--space-3); }
 .setting-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-2) var(--space-4); }
@@ -827,7 +841,7 @@ label.check-row { flex-direction: row; }
 .data-action-card p { margin: 0; }
 .copy-field { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .copy-field input { flex: 1 1 260px; min-width: 0; font-family: var(--font-mono); font-size: var(--font-xs); }
-.settings-save-bar { position: sticky; bottom: 0; z-index: var(--z-sticky); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-raised); box-shadow: var(--shadow-md); }
+.settings-save-bar { position: static; flex: 0 0 auto; margin-top: var(--space-4); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-raised); box-shadow: var(--shadow-md); }
 .settings-unsaved { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--font-sm); font-weight: 600; }
 .settings-save-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
@@ -874,6 +888,11 @@ label.check-row { flex-direction: row; }
 .shell-banner p { margin: var(--space-1) 0 0; }
 .shell-list { list-style: none; margin: var(--space-3) 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 .shell-row { min-width: 0; max-width: 100%; padding: var(--space-3-5); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); }
+/* M-20: two compact columns in the first-run wizard show all four shells
+   at the default window height; narrow windows fall back to one column. */
+.shell-setup-wizard .modal-body { gap: var(--space-3); }
+.shell-setup-wizard .shell-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2-5); margin: var(--space-2) 0; }
+.shell-setup-wizard .shell-row { padding: var(--space-3); }
 .shell-row-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2-5); min-width: 0; }
 .shell-row-title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .shell-row-title strong { min-width: 0; overflow-wrap: anywhere; }
@@ -978,7 +997,8 @@ label.check-row { flex-direction: row; }
   .page-area.has-startup-notices { padding-top: 0; }
   .page-area.has-startup-notices > div[data-page] { padding-top: var(--space-4); }
   .page-area > .shell-startup-banners { padding: var(--space-3) 0 0; }
-  .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; overflow-x: auto; }
   .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }
   .settings-nav-item { width: auto; }
   .modal-backdrop { padding: var(--space-2); }
@@ -1005,6 +1025,7 @@ label.check-row { flex-direction: row; }
   .report-grid { grid-template-columns: minmax(0, 1fr); }
   .risk-summary { grid-template-columns: minmax(0, 1fr); }
   .modal-header, .modal-body, .modal-footer { padding-left: var(--space-4); padding-right: var(--space-4); }
+  .shell-setup-wizard .shell-list { grid-template-columns: minmax(0, 1fr); }
   .setting-row .field { max-width: none; }
   .toast-region { right: var(--space-3); bottom: var(--space-3); }
 }

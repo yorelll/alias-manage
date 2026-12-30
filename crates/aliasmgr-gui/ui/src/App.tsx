@@ -18,7 +18,7 @@ import { StatusDot } from "./components/Badge";
 import { ToastProvider, useToast } from "./components/Toast";
 import { Icon } from "./components/Icon";
 import type { IconName } from "./components/Icon";
-import type { AliasDto, AliasRowAction, AutoSync, AutoSyncOperation, LocalizedMessage, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
+import type { AliasDto, AliasRowAction, AutoSync, AutoSyncOperation, FooterShellHealth, LocalizedMessage, SaveAliasOutcome, Settings, ShellStartupState, ShellStatus } from "./lib";
 import {
   type StartupStatus,
   type Page,
@@ -37,6 +37,8 @@ import {
   localized,
   releaseAliasBusy,
   decideExternalLanguage,
+  footerShellHealth,
+  footerShellHealthLabel,
   mergeEditedAlias,
   nextDataVersion,
   normalizeDeleteAliasResult,
@@ -89,7 +91,7 @@ type StatusFilter = "all" | "enabled" | "disabled";
  * Sidebar footer status: compact dot + label that opens a popover with the
  * version, detected shells and the config folder (copy path / open folder).
  */
-function SidebarStatus({ status, error }: { status: StartupStatus | null; error: boolean }) {
+function SidebarStatus({ status, error, shellHealth = null }: { status: StartupStatus | null; error: boolean; shellHealth?: FooterShellHealth | null }) {
   const { language, t } = useI18n();
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -132,12 +134,26 @@ function SidebarStatus({ status, error }: { status: StartupStatus | null; error:
     }
   };
 
-  const tone = status ? "success" : error ? "danger" : "neutral";
-  const label = status
-    ? t("status.footerReady")
-    : error
-      ? t("status.footerUnavailable")
-      : t("common.loading");
+  // The footer mirrors the startup banner health instead of always claiming
+  // "Shells ready": issues show a count, an unconfigured install says so.
+  const tone: "success" | "warning" | "danger" | "neutral" = shellHealth
+    ? shellHealth.state === "ready"
+      ? "success"
+      : shellHealth.state === "issues"
+        ? "warning"
+        : "neutral"
+    : status
+      ? "success"
+      : error
+        ? "danger"
+        : "neutral";
+  const label = shellHealth
+    ? footerShellHealthLabel(shellHealth, language)
+    : status
+      ? t("status.footerReady")
+      : error
+        ? t("status.footerUnavailable")
+        : t("common.loading");
 
   return (
     <div className="sidebar-footer" ref={rootRef}>
@@ -199,12 +215,14 @@ function Sidebar({
   doctorAlerts,
   status,
   statusError,
+  shellHealth = null,
 }: {
   page: Page;
   onNavigate: (page: Page) => void;
   doctorAlerts: number;
   status: StartupStatus | null;
   statusError: boolean;
+  shellHealth?: FooterShellHealth | null;
 }) {
   const { t } = useI18n();
   return (
@@ -241,7 +259,7 @@ function Sidebar({
         ))}
       </div>
       <div className="sidebar-spacer" />
-      <SidebarStatus status={status} error={statusError} />
+      <SidebarStatus status={status} error={statusError} shellHealth={shellHealth} />
     </nav>
   );
 }
@@ -1102,6 +1120,7 @@ export function App() {
             doctorAlerts={doctorAlerts}
             status={status}
             statusError={statusError}
+            shellHealth={footerShellHealth(shellState)}
           />
           <div className="main-content">
             <div className="main-scroll">
@@ -1180,6 +1199,7 @@ export function App() {
                   active={page === "settings"}
                   externalRefreshToken={externalRefreshToken}
                   externalSettings={externalSettings}
+                  externalLanguagePending={pendingExternalLanguage !== null}
                   onDirtyChange={handleSettingsDirtyChange}
                   onBaselineLanguageChange={handleBaselineLanguageChange}
                   onSettingsSaved={handleSettingsSaved}
