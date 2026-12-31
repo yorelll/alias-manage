@@ -214,7 +214,7 @@ fn lang_string_line<'a>(content: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing LangString {name}"))
 }
 
-fn message_body<'a>(line: &'a str) -> &'a str {
+fn message_body(line: &str) -> &str {
     let open = line.find('"').expect("LangString has quoted text");
     let close = line.rfind('"').expect("LangString has closing quote");
     &line[open + 1..close]
@@ -233,8 +233,28 @@ fn nsis_language_files_localize_maintenance_copy_and_delete_data_checkbox() {
     let en = read("nsis-languages/English.nsh");
     let zh = read("nsis-languages/SimpChinese.nsh");
     // F2-02: long maintenance paragraphs are explicitly line-broken so the
-    // 60u label never clips them; each visible line stays within a safe width
+    // label on the vendored reinstall page never clips them; each visible line
+    // stays within a safe width and the line count fits the label height
     // (placeholders are expanded to representative values before measuring).
+    let fork = read("nsis-pages/reinstall.nsh");
+    let label_line = fork
+        .lines()
+        .find(|line| line.contains("${NSD_CreateLabel} 0 0 100%"))
+        .expect("vendored reinstall label geometry");
+    let label_height_u: f64 = label_line
+        .split_whitespace()
+        .find_map(|token| token.strip_suffix('u')?.parse::<f64>().ok())
+        .expect("label height in NSIS units");
+    assert_eq!(
+        label_height_u, 60.0,
+        "vendored label geometry: {label_line}"
+    );
+    // NSIS units to pixels used for the maintenance-page estimate and the
+    // 13px line height of the default UI font.
+    const NSIS_UNIT_PX: f64 = 1.625;
+    const LINE_HEIGHT_PX: f64 = 13.0;
+    let max_lines = (label_height_u * NSIS_UNIT_PX / LINE_HEIGHT_PX).floor() as usize;
+    assert_eq!(max_lines, 7, "60u holds seven 13px lines");
     fn visible_len(segment: &str) -> usize {
         segment
             .replace("${PRODUCTNAME}", "Alias Manager")
@@ -251,12 +271,25 @@ fn nsis_language_files_localize_maintenance_copy_and_delete_data_checkbox() {
         for name in ["alreadyInstalledLong", "olderOrUnknownVersionInstalled"] {
             let line = lang_string_line(content, name);
             let body = message_body(line);
-            let breaks = body.matches("$\\r$\\n").count();
+            let segments: Vec<&str> = body.split("$\\r$\\n").collect();
+            let breaks = segments.len() - 1;
             assert!(
                 breaks >= 5,
                 "{label} {name}: expected explicit line breaks, got {breaks}: {body}"
             );
-            for segment in body.split("$\\r$\\n") {
+            let total_px = segments.len() as f64 * LINE_HEIGHT_PX;
+            assert!(
+                total_px <= label_height_u * NSIS_UNIT_PX,
+                "{label} {name}: {} lines x {LINE_HEIGHT_PX}px = {total_px}px exceeds the {label_height_u}u label ({}px)",
+                segments.len(),
+                label_height_u * NSIS_UNIT_PX
+            );
+            assert!(
+                segments.len() <= max_lines,
+                "{label} {name}: {} lines exceed the {max_lines}-line label: {body}",
+                segments.len()
+            );
+            for segment in segments {
                 let trimmed = segment.trim();
                 assert!(
                     !trimmed.is_empty(),
@@ -332,6 +365,118 @@ fn nsis_language_files_localize_maintenance_copy_and_delete_data_checkbox() {
 }
 
 #[test]
+fn nsis_vendored_reinstall_page_fixes_geometry_and_keeps_radios_on_page() {
+    let template = read("installer.nsi");
+    let fork_path = crate_dir().join("nsis-pages/reinstall.nsh");
+    assert!(
+        fork_path.is_file(),
+        "vendored reinstall page fork must exist"
+    );
+    let fork = fs::read_to_string(&fork_path).unwrap();
+    assert!(fork.contains("Alias Manager fork of tauri-bundler 2.11.1"));
+    // F2-02 geometry: 60u message label with the two radios below it.
+    assert!(fork.contains("${NSD_CreateLabel} 0 0 100% 60u $ReinstallMessage"));
+    assert!(fork.contains("${NSD_CreateRadioButton} 30u 68u -30u 8u $ReinstallFirstOptionText"));
+    assert!(fork.contains("${NSD_CreateRadioButton} 30u 88u -30u 8u $ReinstallSecondOptionText"));
+    for upstream in ["100% 24u", "30u 50u", "30u 70u"] {
+        assert!(
+            !fork.contains(upstream),
+            "fork must not keep upstream geometry {upstream}"
+        );
+    }
+    // Radios must stay inside the standard nsDialogs 1018 page height. NSIS
+    // units are ~1.625px here; the page content area is 140u tall, while the
+    // second radio ends at 88u + 8u = 96u.
+    const NSIS_UNIT_PX: f64 = 1.625;
+    const NSIS_PAGE_HEIGHT_U: f64 = 140.0;
+    let second_radio_line = fork
+        .lines()
+        .find(|line| line.contains("${NSD_CreateRadioButton} 30u 88u"))
+        .expect("second radio geometry line");
+    assert!(
+        second_radio_line.contains("-30u 8u"),
+        "second radio keeps its 8u height: {second_radio_line}"
+    );
+    let (second_radio_y, second_radio_height) = (88.0_f64, 8.0_f64);
+    assert!(
+        (second_radio_y + second_radio_height) * NSIS_UNIT_PX < NSIS_PAGE_HEIGHT_U * NSIS_UNIT_PX,
+        "second radio bottom ({}u) must stay above the page height ({NSIS_PAGE_HEIGHT_U}u)",
+        second_radio_y + second_radio_height
+    );
+    // Template includes the fork only when Tauri provides the crate dir and
+    // otherwise keeps upstream's page include.
+    let guard = template
+        .find("{{#if tauri_dir}}")
+        .expect("tauri_dir guard for the fork include");
+    let fork_include = template
+        .find("!include \"${TAURIDIR}\\nsis-pages\\reinstall.nsh\"")
+        .expect("vendored reinstall include");
+    let else_at = template[fork_include..]
+        .find("{{else}}")
+        .map(|offset| fork_include + offset)
+        .expect("fork include else branch");
+    let end_at = template[else_at..]
+        .find("{{/if}}")
+        .map(|offset| else_at + offset)
+        .expect("fork include endif");
+    assert!(guard < fork_include && fork_include < else_at && else_at < end_at);
+    assert!(template[else_at..end_at].contains("!include \"pages\\reinstall.nsh\""));
+}
+
+#[test]
+fn nsis_language_policy_removes_dialogs_and_validates_saved_language() {
+    let template = read("installer.nsi");
+    // F2-01/F2-11 + language alignment: no language dialog macro is used, and
+    // the interactive installer prompt branch is removed so a future
+    // displayLanguageSelector flip cannot reintroduce asymmetry.
+    assert!(!template.contains("MUI_UNGETLANGUAGE"));
+    assert!(!template.contains("MUI_LANGDLL_DISPLAY"));
+    assert!(!template.contains("MUI_RESERVEFILE_LANGDLL"));
+    assert!(!template.contains("DISPLAYLANGUAGESELECTOR"));
+
+    let raw = read("tauri.conf.json");
+    let config: Value = serde_json::from_str(&raw).unwrap();
+    let nsis = &config["bundle"]["windows"]["nsis"];
+    assert!(
+        nsis.get("displayLanguageSelector")
+            .is_none_or(|value| value == &Value::Bool(false)),
+        "displayLanguageSelector must stay disabled: {nsis:?}"
+    );
+
+    let un_init = template.rfind("Function un.onInit").expect("un.onInit");
+    let un_body = &template[un_init..];
+    let passive_at = un_body
+        .find("${GetOptions} $InstallerArgs \"/P\"")
+        .expect("un /P parse");
+    let update_at = un_body
+        .find("${GetOptions} $InstallerArgs \"/UPDATE\"")
+        .expect("un /UPDATE parse");
+    let registry_at = un_body
+        .find("ReadRegStr $0 HKCU \"${MANUPRODUCTKEY}\" \"Installer Language\"")
+        .expect("saved language lookup");
+    assert!(
+        passive_at < registry_at && update_at < registry_at,
+        "/P and /UPDATE must be parsed before the saved-language lookup"
+    );
+    let validation = "${If} $0 == \"1033\"\n    StrCpy $LANGUAGE 1033\n  ${ElseIf} $0 == \"2052\"\n    StrCpy $LANGUAGE 2052\n  ${EndIf}";
+    assert!(
+        un_body.contains(validation),
+        "saved Installer Language must be validated against compiled ids 1033/2052: {un_body}"
+    );
+    assert!(
+        !un_body.contains("StrCpy $LANGUAGE $0"),
+        "saved registry value must not be copied blindly into $LANGUAGE"
+    );
+    assert!(!un_body.contains("MUI_UNGETLANGUAGE") && !un_body.contains("MUI_LANGDLL_DISPLAY"));
+
+    let init_at = template.find("Function .onInit").expect(".onInit");
+    let un_at = template.find("Function un.onInit").expect("un.onInit");
+    let init_body = &template[init_at..un_at];
+    assert!(!init_body.contains("MUI_LANGDLL_DISPLAY"));
+    assert!(!init_body.contains("DISPLAYLANGUAGESELECTOR"));
+}
+
+#[test]
 fn nsis_hook_prompts_are_bilingual_for_simplified_chinese() {
     let hook = read("installer-hooks.nsh");
     assert!(hook.contains("$LANGUAGE == 2052"));
@@ -391,7 +536,7 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     // Default retain; purge requires either an explicit /ALIASMGR_PURGE=1 or
     // choosing No in the interactive dialog (Yes is the default button).
     let default_retain = hook
-        .find("StrCpy $AliasMgrCleanupMode \"retain\"")
+        .find("StrCpy $AliasMgrMode \"retain\"")
         .expect("hook must initialize retain mode");
     let english_prompt_start = hook
         .find("Choose how to handle your Alias Manager data")
@@ -408,11 +553,11 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
         .find("/ALIASMGR_PURGE=")
         .expect("hook must support /ALIASMGR_PURGE=1");
     let option_purge_set = hook
-        .find("StrCpy $AliasMgrCleanupMode \"purge\"")
+        .find("StrCpy $AliasMgrMode \"purge\"")
         .expect("hook must have an explicit purge branch");
     let prompted_purge_set = prompt
         + hook[prompt..]
-            .find("StrCpy $AliasMgrCleanupMode \"purge\"")
+            .find("StrCpy $AliasMgrMode \"purge\"")
             .expect("dialog No branch must select purge");
     assert!(default_retain < prompt);
     assert!(
@@ -437,11 +582,11 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     assert!(keep_label > prompt);
     let after_purge = purge_label
         + hook[purge_label..]
-            .find("StrCpy $AliasMgrCleanupMode \"purge\"")
+            .find("StrCpy $AliasMgrMode \"purge\"")
             .expect("No label must select purge");
     let after_keep = keep_label
         + hook[keep_label..]
-            .find("StrCpy $AliasMgrCleanupMode \"retain\"")
+            .find("StrCpy $AliasMgrMode \"retain\"")
             .expect("cancel label must select retain");
     assert!(purge_label < after_purge);
     assert!(keep_label < after_keep);
@@ -472,7 +617,7 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     assert!(hook.contains("StrCpy $AliasMgrIsUpdate \"0\""));
     assert!(!hook.contains("$PassiveMode"));
     assert!(!hook.contains("$UpdateMode"));
-    assert!(hook.contains("skipped during update"));
+    assert!(hook.contains("cleanup skipped (update)"));
     assert!(hook.contains("${ElseIf} $AliasMgrInteractive == \"1\""));
     assert!(hook.contains("StrCpy $AliasMgrInteractive \"0\""));
 
@@ -502,7 +647,7 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     assert!(hook.contains("nsExec::ExecToLog"));
     assert!(hook.contains(retain_call));
     assert!(hook.contains(purge_call));
-    assert!(hook.contains("Pop $AliasMgrCleanupExit"));
+    assert!(hook.contains("Pop $AliasMgrExit"));
     assert!(retain_call_pos > default_retain);
     assert!(check_call < retain_call_pos);
     assert!(check_call < purge_call_pos);
@@ -510,7 +655,7 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     // Missing helper: visible interactive warning with residual locations,
     // DetailPrint only when silent/passive, never reported as cleaned.
     assert!(hook.contains("${IfNot} ${FileExists} \"$INSTDIR\\${MAINBINARYNAME}.exe\""));
-    assert!(hook.contains("cleanup helper missing"));
+    assert!(hook.contains("helper missing; nothing changed"));
     assert!(hook.contains("No loader blocks or alias data were changed"));
     assert!(hook.contains("%LOCALAPPDATA%\\alias-manager"));
     assert!(hook.contains("aliases.db, aliases.db.open.lock, generated\\, operation.journal"));
@@ -518,9 +663,9 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
 
     // Helper failure (including malformed markers etc.): warning with exit code
     // and residual locations, uninstall continues rather than silently failing.
-    assert!(hook.contains("StrCmp $AliasMgrCleanupExit \"0\" aliasmgr_cleanup_ok"));
-    assert!(hook.contains("Alias Manager cleanup failed (exit code $AliasMgrCleanupExit)"));
-    assert!(hook.contains("Alias Manager cleanup did not finish (exit code $AliasMgrCleanupExit)"));
+    assert!(hook.contains("StrCmp $AliasMgrExit \"0\" aliasmgr_cleanup_ok"));
+    assert!(hook.contains("Alias Manager: cleanup failed ($AliasMgrExit)."));
+    assert!(hook.contains("Alias Manager cleanup did not finish (exit code $AliasMgrExit)"));
     assert!(hook.contains("application files will still be removed"));
     assert!(hook.contains("%TEMP%\\aliasmgr-uninstall.log"));
     assert!(
@@ -578,14 +723,55 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
     assert!(missing_branch.contains("MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST"));
     // DetailPrint lines are localized (no English-only progress log on zh-CN).
     for localized_detail in [
-        "Alias Manager：更新期间跳过卸载清理。",
-        "Alias Manager：缺少清理程序，未更改加载器或数据。",
-        "Alias Manager 清理失败（退出代码 $AliasMgrCleanupExit）；程序文件仍会被移除。",
-        "Alias Manager 清理完成（$AliasMgrCleanupMode）。",
+        "Alias Manager：更新期间跳过清理。",
+        "Alias Manager：缺少清理程序，未更改任何内容。",
+        "Alias Manager：清理失败（退出码 $AliasMgrExit）。",
+        "Alias Manager：清理完成（$AliasMgrMode）。",
     ] {
         assert!(
             hook.contains(localized_detail),
             "missing localized DetailPrint: {localized_detail}"
+        );
+    }
+    // F2-12 (review): DetailPrint progress lines must fit the ~280px progress
+    // log column. English lines stay under 52 columns (~5.4px/glyph); Chinese
+    // glyphs count as two columns.
+    fn display_columns(text: &str) -> usize {
+        text.chars()
+            .map(|character| if character.is_ascii() { 1 } else { 2 })
+            .sum()
+    }
+    let detail_lines: Vec<&str> = hook
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("DetailPrint \""))
+        .filter_map(|rest| rest.strip_suffix('"'))
+        .collect();
+    assert_eq!(
+        detail_lines.len(),
+        8,
+        "expected four bilingual DetailPrint lines: {detail_lines:?}"
+    );
+    for line in &detail_lines {
+        assert!(
+            display_columns(line) <= 52,
+            "DetailPrint line too long for the ~280px log column ({} columns): {line}",
+            display_columns(line)
+        );
+    }
+    for english in [
+        "Alias Manager: cleanup skipped (update).",
+        "Alias Manager: helper missing; nothing changed.",
+        "Alias Manager: cleanup failed ($AliasMgrExit).",
+        "Alias Manager: cleanup done ($AliasMgrMode).",
+    ] {
+        assert!(
+            hook.contains(english),
+            "missing English DetailPrint: {english}"
+        );
+        assert!(
+            english.len() <= 52,
+            "English DetailPrint is {} chars: {english}",
+            english.len()
         );
     }
 }
@@ -687,7 +873,7 @@ fn tauri_config_uses_the_app_icon_for_the_nsis_installer() {
                 "DIB biHeight includes the AND mask for {width}px"
             );
             assert_eq!(bit_count, 32, "DIB entries are 32bpp for {width}px");
-            let mask_row = ((width as usize + 31) / 32) * 4;
+            let mask_row = (width as usize).div_ceil(32) * 4;
             assert_eq!(
                 data.len(),
                 40 + width as usize * height as usize * 4 + mask_row * height as usize

@@ -30,22 +30,24 @@
 ; - Interaction prompts AND DetailPrint lines are bilingual: `$LANGUAGE == 2052`
 ;   (SimpChinese) shows Simplified Chinese, everything else shows English. The
 ;   installer declares `languages: ["English", "SimpChinese"]` so built-in NSIS
-;   pages localize too.
+;   pages localize too. DetailPrint lines are kept to <= 52 display columns
+;   (~280px log column at ~5.4px/glyph); warning MessageBoxes carry the full
+;   residual-location details and are not column-limited.
 
 !ifndef ALIASMGR_INSTALLER_HOOKS_INCLUDED
 !define ALIASMGR_INSTALLER_HOOKS_INCLUDED
 
-Var AliasMgrCleanupMode
+Var AliasMgrMode
 Var AliasMgrPurgeOption
 Var AliasMgrCmdOption
-Var AliasMgrCleanupExit
+Var AliasMgrExit
 Var AliasMgrInteractive
 Var AliasMgrIsPassive
 Var AliasMgrIsUpdate
 
 !macro NSIS_HOOK_PREUNINSTALL
-  StrCpy $AliasMgrCleanupMode "retain"
-  StrCpy $AliasMgrCleanupExit "0"
+  StrCpy $AliasMgrMode "retain"
+  StrCpy $AliasMgrExit "0"
 
   ; Parse /P and /UPDATE from the command line directly. These are the same
   ; switches Tauri's template accepts, without depending on its private
@@ -75,9 +77,9 @@ Var AliasMgrIsUpdate
   ; Updater-driven uninstall: skip cleanup entirely.
   ${If} $AliasMgrIsUpdate == "1"
     ${If} $LANGUAGE == 2052
-      DetailPrint "Alias Manager：更新期间跳过卸载清理。"
+      DetailPrint "Alias Manager：更新期间跳过清理。"
     ${Else}
-      DetailPrint "Alias Manager: uninstall cleanup skipped during update."
+      DetailPrint "Alias Manager: cleanup skipped (update)."
     ${EndIf}
     Goto aliasmgr_cleanup_done
   ${EndIf}
@@ -94,9 +96,9 @@ Var AliasMgrIsUpdate
   ; leave the profiles/data untouched.
   ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
     ${If} $LANGUAGE == 2052
-      DetailPrint "Alias Manager：缺少清理程序，未更改加载器或数据。"
+      DetailPrint "Alias Manager：缺少清理程序，未更改任何内容。"
     ${Else}
-      DetailPrint "Alias Manager: cleanup helper missing; no loader blocks or alias data were changed."
+      DetailPrint "Alias Manager: helper missing; nothing changed."
     ${EndIf}
     ${If} $AliasMgrInteractive == "1"
       ${If} $LANGUAGE == 2052
@@ -113,7 +115,7 @@ Var AliasMgrIsUpdate
   ${GetOptions} $CMDLINE "/ALIASMGR_PURGE=" $AliasMgrPurgeOption
   ${IfNot} ${Errors}
   ${AndIf} $AliasMgrPurgeOption == "1"
-    StrCpy $AliasMgrCleanupMode "purge"
+    StrCpy $AliasMgrMode "purge"
   ${ElseIf} $AliasMgrInteractive == "1"
     ; zh-CN (Simplified Chinese, language id 2052) gets a Chinese prompt so the
     ; Retain/Purge decision is never presented only in English.
@@ -125,41 +127,41 @@ Var AliasMgrIsUpdate
     ; IDYES (default) and any unexpected return keep data.
     Goto aliasmgr_choose_done
   aliasmgr_purge_data:
-    StrCpy $AliasMgrCleanupMode "purge"
+    StrCpy $AliasMgrMode "purge"
     Goto aliasmgr_choose_done
   aliasmgr_keep_data:
-    StrCpy $AliasMgrCleanupMode "retain"
+    StrCpy $AliasMgrMode "retain"
   ${EndIf}
   aliasmgr_choose_done:
 
-  ${If} $AliasMgrCleanupMode == "purge"
+  ${If} $AliasMgrMode == "purge"
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall --purge-aliases --yes --log-temp'
-    Pop $AliasMgrCleanupExit
+    Pop $AliasMgrExit
   ${Else}
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall --retain --yes --log-temp'
-    Pop $AliasMgrCleanupExit
+    Pop $AliasMgrExit
   ${EndIf}
 
-  StrCmp $AliasMgrCleanupExit "0" aliasmgr_cleanup_ok
+  StrCmp $AliasMgrExit "0" aliasmgr_cleanup_ok
     ${If} $LANGUAGE == 2052
-      DetailPrint "Alias Manager 清理失败（退出代码 $AliasMgrCleanupExit）；程序文件仍会被移除。"
+      DetailPrint "Alias Manager：清理失败（退出码 $AliasMgrExit）。"
     ${Else}
-      DetailPrint "Alias Manager cleanup failed (exit code $AliasMgrCleanupExit); application files will still be removed."
+      DetailPrint "Alias Manager: cleanup failed ($AliasMgrExit)."
     ${EndIf}
     ${If} $AliasMgrInteractive == "1"
       ${If} $LANGUAGE == 2052
-        MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager 清理未完成（退出代码 $AliasMgrCleanupExit）。$\r$\n$\r$\nAlias Manager 程序文件仍会被移除，但部分清理可能不完整：$\r$\n- Shell 配置文件：检查 Bash/Zsh/PowerShell 配置文件中是否有残留的 Alias Manager 标记$\r$\n- 别名数据：%LOCALAPPDATA%\alias-manager（aliases.db、aliases.db.open.lock、generated\、operation.journal）$\r$\n- 有意保留：config.toml、backups\ 和所有被引用的目标文件$\r$\n$\r$\n修复问题（例如配置文件不可读或格式错误）后重新运行清理，或重新安装 Alias Manager 并使用其卸载界面。摘要日志可能位于 %TEMP%\aliasmgr-uninstall.log。"
+        MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager 清理未完成（退出代码 $AliasMgrExit）。$\r$\n$\r$\nAlias Manager 程序文件仍会被移除，但部分清理可能不完整：$\r$\n- Shell 配置文件：检查 Bash/Zsh/PowerShell 配置文件中是否有残留的 Alias Manager 标记$\r$\n- 别名数据：%LOCALAPPDATA%\alias-manager（aliases.db、aliases.db.open.lock、generated\、operation.journal）$\r$\n- 有意保留：config.toml、backups\ 和所有被引用的目标文件$\r$\n$\r$\n修复问题（例如配置文件不可读或格式错误）后重新运行清理，或重新安装 Alias Manager 并使用其卸载界面。摘要日志可能位于 %TEMP%\aliasmgr-uninstall.log。"
       ${Else}
-        MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager cleanup did not finish (exit code $AliasMgrCleanupExit).$\r$\n$\r$\nThe Alias Manager application files will still be removed, but some cleanup may be incomplete:$\r$\n- shell profiles: check Bash/Zsh/PowerShell profile files for leftover Alias Manager markers$\r$\n- alias data: %LOCALAPPDATA%\alias-manager (aliases.db, aliases.db.open.lock, generated\, operation.journal)$\r$\n- kept on purpose: config.toml, backups\ and every referenced target file$\r$\n$\r$\nFix the problem (for example an unreadable or malformed profile) and run the cleanup again, or reinstall Alias Manager and use its Uninstall screen. A summary log may be at %TEMP%\aliasmgr-uninstall.log."
+        MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST "Alias Manager cleanup did not finish (exit code $AliasMgrExit).$\r$\n$\r$\nThe Alias Manager application files will still be removed, but some cleanup may be incomplete:$\r$\n- shell profiles: check Bash/Zsh/PowerShell profile files for leftover Alias Manager markers$\r$\n- alias data: %LOCALAPPDATA%\alias-manager (aliases.db, aliases.db.open.lock, generated\, operation.journal)$\r$\n- kept on purpose: config.toml, backups\ and every referenced target file$\r$\n$\r$\nFix the problem (for example an unreadable or malformed profile) and run the cleanup again, or reinstall Alias Manager and use its Uninstall screen. A summary log may be at %TEMP%\aliasmgr-uninstall.log."
       ${EndIf}
     ${EndIf}
     Goto aliasmgr_cleanup_done
 
   aliasmgr_cleanup_ok:
     ${If} $LANGUAGE == 2052
-      DetailPrint "Alias Manager 清理完成（$AliasMgrCleanupMode）。"
+      DetailPrint "Alias Manager：清理完成（$AliasMgrMode）。"
     ${Else}
-      DetailPrint "Alias Manager cleanup completed ($AliasMgrCleanupMode)."
+      DetailPrint "Alias Manager: cleanup done ($AliasMgrMode)."
     ${EndIf}
 
   aliasmgr_cleanup_done:

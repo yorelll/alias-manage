@@ -3,9 +3,11 @@
 ;   1. Var AliasMgrExistingInstall + DetectAliasMgrExistingInstall (after MULTIUSER_INIT)
 ;   2. SkipWelcomeIfPassiveOrInstalled used by Welcome/License/Directory pages
 ;   3. Call DetectAliasMgrExistingInstall from .onInit
-;   4. Language selection never prompts in silent/passive/update modes; the
-;      uninstaller never shows a language dialog (honors saved HKCU
-;      Installer Language, otherwise OS default) - F2-01/F2-11
+;   4. Language selection never prompts: no MUI language-dialog macro is used
+;      by the installer or the uninstaller. The installer follows the OS
+;      language and saves it to HKCU `Installer Language`; the uninstaller
+;      reuses that value only when it is a compiled language id (1033/2052),
+;      otherwise the OS default - F2-01/F2-11
 ;   5. Includes the taller-message reinstall page fork from nsis-pages/ (F2-02)
 Target {{installer_target}}
 Unicode {{unicode}}
@@ -77,7 +79,6 @@ ${StrLoc}
 !define OUTFILE "{{out_file}}"
 !define ARCH "{{arch}}"
 !define ALLOWDOWNGRADES "{{allow_downgrades}}"
-!define DISPLAYLANGUAGESELECTOR "{{display_language_selector}}"
 !define INSTALLWEBVIEW2MODE "{{install_webview2_mode}}"
 !define WEBVIEW2INSTALLERARGS "{{webview2_installer_args}}"
 !define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
@@ -352,7 +353,6 @@ FunctionEnd
 !insertmacro MUI_LANGUAGE "{{this}}"
 LangString choowHowToInstall 0 ""
 {{/each}}
-!insertmacro MUI_RESERVEFILE_LANGDLL
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
@@ -374,14 +374,9 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
-  !if "${DISPLAYLANGUAGESELECTOR}" == "true"
-    ; Never block silent/passive/update installs with a language dialog.
-    ${IfNot} ${Silent}
-    ${AndIf} $PassiveMode <> 1
-    ${AndIf} $UpdateMode <> 1
-      !insertmacro MUI_LANGDLL_DISPLAY
-    ${EndIf}
-  !endif
+  ; Alias Manager (F2-01/F2-11): no language dialog in any mode. The
+  ; installer follows the OS language selected by NSIS for the declared
+  ; language list and persists it through MUI_LANGDLL_REGISTRY_*.
 
   !insertmacro SetContext
 
@@ -607,13 +602,17 @@ Function un.onInit
     StrCpy $DeleteAppDataCheckboxState 1
   ${EndIf}
 
-  ; Alias Manager (F2-01/F2-11): never show the modal "Installer Language"
-  ; dialog, especially not for passive (/P) or silent (/S) uninstalls. Honor a
-  ; previously saved installer language when present; otherwise keep the OS
-  ; default $LANGUAGE chosen by NSIS for the declared language list.
+  ; Alias Manager (F2-01/F2-11): never show the modal "Installer
+  ; Language" dialog, especially not for passive (/P) or silent (/S)
+  ; uninstalls. Honor a previously saved installer language only when it is a
+  ; language compiled into this installer (English 1033 or SimpChinese 2052);
+  ; an unknown/stale value falls back to the OS default $LANGUAGE chosen by
+  ; NSIS for the declared language list.
   ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
-  ${If} $0 != ""
-    StrCpy $LANGUAGE $0
+  ${If} $0 == "1033"
+    StrCpy $LANGUAGE 1033
+  ${ElseIf} $0 == "2052"
+    StrCpy $LANGUAGE 2052
   ${EndIf}
 FunctionEnd
 
