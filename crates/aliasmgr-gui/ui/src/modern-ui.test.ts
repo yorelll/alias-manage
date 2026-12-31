@@ -302,7 +302,7 @@ test("App shell: grouped sidebar with Doctor badge, status popover and no status
     "status.config_directory", 'copyToClipboard(status.config_directory, language)',
     'tauriInvoke("open_config_dir")', "statusShellText(status, language)",
     'className="skip-link"', 'href="#main-content"',
-    "const navigate = (id: Page) => {", "if (id !== page) { refreshSharedData(); scheduleShellStateRefresh(); }",
+    "const navigate = (id: Page) => {", "refreshSharedData();",
   ]) {
     assert.ok(app.includes(fragment), `App shell is missing ${fragment}`);
   }
@@ -987,16 +987,16 @@ test("Round 3 N-08/N-09/N-10/N-14/N-15/N-16/N-18: details, Doctor header, errors
 test("Round 3 N-11/N-12: Setup/repair code is collapsed, import preview is filterable with a dropzone", async () => {
   const css = await styles();
   const setup = await source("ShellSetupWizard");
-  const previewStart = setup.indexOf('step === "preview"');
-  const previewEnd = setup.indexOf('step === "result"', previewStart);
+  const previewStart = setup.indexOf('{step === "preview" && (');
+  const previewEnd = setup.indexOf('{step === "result" && outcomes', previewStart);
   const preview = setup.slice(previewStart, previewEnd);
   assert.ok(preview.includes('<details className="shell-preview-code">'));
   assert.ok(preview.indexOf('t("shellSetup.showShellCode")') < preview.indexOf("{plan.loaderBlock}</pre>"),
     "the managed block shell code is collapsed in Setup preview");
-  const result = setup.slice(setup.indexOf('step === "result"'));
+  const result = setup.slice(setup.indexOf('{step === "result" && outcomes'));
   assert.ok(result.includes('t("shellSetup.resultLoaderInstalledShort")'));
   assert.ok(result.includes('t("shellSetup.copyReload")'));
-  assert.ok(result.includes('outcome.reloadCommand && !failed'));
+  assert.ok(result.includes("setupOutcomeShowsReload(outcome)"));
   assert.ok(result.indexOf('<details className="shell-result-details">') < result.indexOf("shellSetupOutcomeLines(outcome, language)"),
     "path-heavy outcome lines are collapsed under Details");
   assert.equal(result.includes("target: ${"), false);

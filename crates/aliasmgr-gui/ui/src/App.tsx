@@ -917,7 +917,10 @@ export function App() {
 
   const navigate = (id: Page) => {
     focusPageHeading.current = id !== page;
-    if (id !== page) { refreshSharedData(); scheduleShellStateRefresh(); }
+    // Re-read shared data on every navigation click, including the current
+    // page (F2-15: external CLI writes while staying on a page).
+    refreshSharedData();
+    scheduleShellStateRefresh();
     setPage(id);
   };
 
@@ -1098,7 +1101,7 @@ export function App() {
     void loadShellState();
     void refreshDoctorAlerts();
   };
-  const hasStartupNotices = Boolean(pendingExternalLanguage || showShellWizard || shellState || shellStateError);
+  const hasStartupNotices = Boolean(showShellWizard || shellState || shellStateError);
 
   return (
     <I18nContext.Provider value={i18n}>
@@ -1133,15 +1136,6 @@ export function App() {
               ref={pageAreaRef}
               tabIndex={-1}
             >
-            {pendingExternalLanguage && (
-              <div className="shell-startup-banners" data-testid="language-deferred-notice">
-                <div className="shell-banner shell-banner-info" role="status">
-                  <div className="shell-banner-body">
-                    <p>{i18n.t("settings.externalLanguagePending")}</p>
-                  </div>
-                </div>
-              </div>
-            )}
             {showShellWizard && (
               <div data-testid="shell-setup-banner">
                 <ShellSetupWizard

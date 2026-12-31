@@ -315,23 +315,8 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
                   </div>
                 )}
 
-                {impact && !impact.canApply ? (
+                {impact && !impact.canApply && (
                   <p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>
-                ) : (
-                  <>
-                    {purge && (
-                      <label className="check-row purge-confirm-check">
-                        <input
-                          type="checkbox"
-                          name="uninstall-purge-acknowledge"
-                          checked={purgeAcknowledged}
-                          onChange={(event) => setPurgeAcknowledged(event.target.checked)}
-                          disabled={busy}
-                        />
-                        <span>{t("uninstall.purgeCheck")}</span>
-                      </label>
-                    )}
-                  </>
                 )}
               </div>
             )}
@@ -360,6 +345,18 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
             )}
             {stage === "reviewed" && (
               <>
+                {purge && impact?.canApply && (
+                  <label className="check-row purge-confirm-check">
+                    <input
+                      type="checkbox"
+                      name="uninstall-purge-acknowledge"
+                      checked={purgeAcknowledged}
+                      onChange={(event) => setPurgeAcknowledged(event.target.checked)}
+                      disabled={busy}
+                    />
+                    <span>{t("uninstall.purgeCheck")}</span>
+                  </label>
+                )}
                 <button type="button" className="btn-secondary" onClick={reset} disabled={busy} aria-label={t("uninstall.cancelReviewAria")}>
                   {t("common.cancel")}
                 </button>

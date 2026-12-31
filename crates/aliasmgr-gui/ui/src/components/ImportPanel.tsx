@@ -59,7 +59,7 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
   const { file, report, confirmed } = selection;
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"preview" | "confirm" | null>(null);
+  const [busy, setBusy] = useState<"picking" | "preview" | "confirm" | null>(null);
   const [filter, setFilter] = useState<ImportFilter>("all");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const chooseButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -205,7 +205,9 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
       target: chooseButtonRef.current,
       fallback: () => summaryRef.current ?? errorRef.current ?? chooseButtonRef.current,
     };
-    setBusy("preview");
+    // While the native picker is open nothing is being read yet; only switch
+    // to the preview/validation busy state after a file is actually chosen.
+    setBusy("picking");
     try {
       const picked = normalizePickedImportFile(await tauriInvoke("import_pick_file"));
       if (requestToken.current !== token) return;
@@ -213,6 +215,7 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
         setBusy(null);
         return;
       }
+      setBusy("preview");
       await previewPickedFile(picked.name, picked.content, token);
     } catch (reason) {
       if (requestToken.current === token) {
@@ -377,7 +380,11 @@ export function ImportPanel({ onImported, onClose }: { onImported?: () => void; 
             )}
             {busy && (
               <p role="status" className="import-busy">
-                {busy === "confirm" ? t("import.importing") : t("import.reading")}
+                {busy === "confirm"
+                  ? t("import.importing")
+                  : busy === "picking"
+                    ? t("import.picking")
+                    : t("import.reading")}
               </p>
             )}
             {error && (

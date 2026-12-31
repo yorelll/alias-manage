@@ -11,6 +11,7 @@ import {
   aliasSaveFocusTarget,
   claimAliasBusy,
   dedupeUninstallLoaderSummaries,
+  defaultAliasShells,
   clearAliasFilters,
   configDirExampleCommand,
   configDirExplanation,
@@ -120,7 +121,10 @@ import {
   importReportView,
   isAbsoluteWorkingDirectory,
   normalizeShellSetupOutcome,
+  preflightDisabledShells,
   preflightMessage,
+  setupOutcomeHasSyncResults,
+  setupOutcomeShowsReload,
   setupOutcomeLoaderErrorText,
   shellSetupOutcomeLines,
   showsSyncReloadCommand,
@@ -1167,8 +1171,12 @@ test("external CLI writes become visible on page switches and focus without clob
 
   // Sidebar navigation bumps the shared token only when the page changes and
   // schedules one coalesced shell state probe.
-  assert.ok(app.includes("if (id !== page) { refreshSharedData(); scheduleShellStateRefresh(); }"),
-    "switching pages must re-read shared alias/doctor data and schedule shell state");
+  const navStart = app.indexOf("const navigate = (id: Page) => {");
+  const navBody = app.slice(navStart, app.indexOf("};", navStart));
+  assert.ok(navBody.includes("refreshSharedData();") && navBody.includes("scheduleShellStateRefresh();"),
+    "every navigation click re-reads shared data, including the current page (F2-15)");
+  assert.equal(navBody.includes("if (id !== page) { refreshSharedData()"), false,
+    "F2-15: same-page navigation also refreshes; the old conditional refresh is gone");
 
   // Aliases, Doctor and shell state all receive the shared refresh token.
   assert.ok(app.includes("externalRefreshToken={dataVersion}"));
@@ -2911,7 +2919,9 @@ test("Import Choose file uses the native Tauri picker with a browser input fallb
     "const chooseButtonRef = useRef<HTMLButtonElement | null>(null);",
     "target: chooseButtonRef.current,",
     "focusRef.current = {",
+    'setBusy("picking");',
     'setBusy("preview");',
+    '"import.picking"',
   ]) {
     assert.ok(importer.includes(fragment), `ImportPanel native picker wiring is missing ${fragment}`);
   }
@@ -2925,8 +2935,13 @@ test("Import Choose file uses the native Tauri picker with a browser input fallb
     "browser fallback clicks the hidden input; Tauri uses the native command");
   assert.ok(chooseBody.slice(fallbackAt, fallbackAt + 140).includes("return;"),
     "the browser fallback returns before calling the native command");
-  assert.ok(chooseBody.indexOf('setBusy("preview");') < nativeAt,
-    "busy state is set before awaiting the native dialog");
+  const pickingAt = chooseBody.indexOf('setBusy("picking");');
+  const afterNative = chooseBody.indexOf('setBusy("preview");', nativeAt);
+  assert.ok(pickingAt >= 0 && pickingAt < nativeAt,
+    "F2-10: the picking state is set before awaiting the native dialog");
+  assert.ok(afterNative > nativeAt
+      && afterNative < chooseBody.indexOf("previewPickedFile(picked.name", nativeAt),
+    "F2-10: the reading/validating state starts only after a file was picked");
   const selectStart = importer.indexOf("const selectFile = async");
   const selectBody = importer.slice(selectStart, chooseStart);
   assert.ok(selectBody.includes("await selected.text()"),
@@ -3419,7 +3434,7 @@ test("R2: field boundaries and drawer hover copy meet WCAG contrast", async () =
 
 test("R3: uninstall review guidance only uses an alert when the plan is blocked", async () => {
   const uninstall = await source("UninstallPanel");
-  assert.ok(uninstall.includes("{impact && !impact.canApply ? ("));
+  assert.ok(uninstall.includes("{impact && !impact.canApply && ("));
   assert.ok(uninstall.includes('<p className="form-error" role="alert">{t("uninstall.blockedConfirm")}</p>'));
   for (const fragment of [
     "<Modal", 'labelledBy="uninstall-dialog-title"', "uninstall.retainSummary", "uninstall.purgeSummary",
@@ -4620,7 +4635,6 @@ test("review final: startup notices render inside main before page headings", as
   const mainOpen = mainMatch?.index ?? -1;
   assert.ok(mainOpen > 0, "main landmark markup must be present");
   for (const marker of [
-    'data-testid="language-deferred-notice"',
     'data-testid="shell-setup-banner"',
     "<ShellStartupBanner",
     'data-testid="shell-startup-error"',
@@ -4628,6 +4642,13 @@ test("review final: startup notices render inside main before page headings", as
   ]) {
     assert.ok(app.indexOf(marker) > mainOpen, `${marker} must render inside <main>`);
   }
+  // F2-14: the deferred external-language notice is rendered once, next to the
+  // Settings save bar, not duplicated in the top notice area.
+  assert.equal(app.includes('data-testid="language-deferred-notice"'), false,
+    "the deferred language notice must not be duplicated at the top of the page");
+  const settingsForNotice = await source("SettingsPanel");
+  assert.ok(settingsForNotice.includes('data-testid="settings-language-pending"'));
+  assert.ok(settingsForNotice.includes('t("settings.externalLanguagePending")'));
   assert.ok(app.indexOf("</main>") > app.indexOf('data-page="settings"'),
     "the main landmark must stay open around the startup notices and pages");
   assert.equal(app.includes('<main id="main-content" className="page-area"'), false,
@@ -4788,15 +4809,27 @@ test("C-05: Add directory rejects relative restriction paths immediately", async
   assert.equal(isAbsolutePath("C:\\work", "windows"), true);
 });
 
-test("M-10: preflight with no enabled shells names the root cause instead of defaulting to Bash", () => {
+test("F2-08: preflight with disabled shells names each specific shell", () => {
   const disabledOnly = {
     ok: false,
     problems: [{ shell: "bash", code: "shell_disabled", message: "raw", loaderTarget: null }],
   };
   const en = preflightMessage(disabledOnly, "en");
-  assert.match(en, /No shell is enabled in shell integration/);
-  assert.doesNotMatch(en, /Bash is not enabled/, "the draft's default shell must not be blamed");
-  assert.match(preflightMessage(disabledOnly, "zh"), /尚未启用任何 Shell/);
+  assert.match(en, /Bash is not enabled in shell integration/);
+  assert.match(en, /would not load/);
+  assert.deepEqual(preflightDisabledShells(disabledOnly), ["bash"]);
+  assert.match(preflightMessage(disabledOnly, "zh"), /Bash 未启用 Shell 集成/);
+  const both = {
+    ok: false,
+    problems: [
+      { shell: "bash", code: "shell_disabled", message: "raw", loaderTarget: null },
+      { shell: "zsh", code: "shell_disabled", message: "raw", loaderTarget: null },
+    ],
+  };
+  const bothText = preflightMessage(both, "en");
+  assert.match(bothText, /Bash is not enabled/);
+  assert.match(bothText, /Zsh is not enabled/);
+  assert.deepEqual(preflightDisabledShells(both), ["bash", "zsh"]);
   const mixed = {
     ok: false,
     problems: [
@@ -5775,4 +5808,138 @@ test("R2-4: prefixed core error strings localize and POSIX does not accept backs
   assert.equal(aliasDraftIssues({ ...baseAlias(), working_directory: "~\\project" }, "en", { platform: "posix", allowRelativePaths: true }).length, 1);
   assert.equal(aliasDraftIssues({ ...baseAlias(), working_directory: "~\\project" }, "en", { platform: "posix" }).length, 1);
   assert.deepEqual(aliasDraftIssues({ ...baseAlias(), working_directory: "~\\project" }, "en", { platform: "windows" }), []);
+});
+
+test("F2-07: new aliases default to shells enabled in shell integration", async () => {
+  const statuses = normalizeShellStatuses([
+    { shell: "bash", detected: true, enabled: false, loader_status: "missing", source: "path", wsl: false },
+    { shell: "zsh", detected: true, enabled: true, loader_status: "installed", source: "path", wsl: false },
+    { shell: "powershell7", detected: true, enabled: true, loader_status: "installed", source: "path", wsl: false },
+  ]);
+  assert.deepEqual(defaultAliasShells(statuses), ["zsh", "powershell7"]);
+  assert.deepEqual(defaultAliasShells([]), [], "no statuses means no pre-checked shell");
+  assert.deepEqual(defaultAliasShells([statuses[0]]), [], "a disabled Bash is never checked by default");
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    "defaultAliasShells(normalizeShellStatuses(initialShellStatuses))",
+    "const shellsTouchedRef = useRef(false);",
+    "shellsTouchedRef.current = true;",
+    "setDraft((current) => ({ ...current, shells: defaultAliasShells(normalized) }));",
+    "if (!initial && !shellsTouchedRef.current)",
+  ]) {
+    assert.ok(wizard.includes(fragment), `F2-07: AliasWizard is missing ${fragment}`);
+  }
+  assert.ok(wizard.includes("emptyAliasDraft(),\n      shells: defaultAliasShells("));
+});
+
+test("F2-08: blocked preflight names shells, Enable action and checkbox aria wiring", async () => {
+  const wizard = await source("AliasWizard");
+  for (const fragment of [
+    't("preflight.enableShellAction", {',
+    "disabledPreflightShells.map((shell) => shellLabel(shell, language)).join(\", \")",
+    "aria-label={shellLabel(shell, language)}",
+    "aria-describedby={status ? `alias-shell-${shell}-status` : undefined}",
+    "id={`alias-shell-${shell}-status`}",
+  ]) {
+    assert.ok(wizard.includes(fragment), `F2-08: AliasWizard is missing ${fragment}`);
+  }
+  assert.equal(t("en", "preflight.enableShellAction", { shell: "Bash" }), "Enable Bash");
+  assert.equal(t("zh", "preflight.enableShellAction", { shell: "Bash" }), "启用 Bash");
+  const inputStart = wizard.indexOf('name="alias-shells"');
+  const input = wizard.slice(wizard.lastIndexOf("<input", inputStart), wizard.indexOf("/>", inputStart));
+  assert.ok(input.includes("aria-label={shellLabel(shell, language)}"));
+  assert.equal(/shellOptionStateLabel/.test(input), false,
+    "integration status must not be part of the checkbox accessible name");
+});
+
+test("F2-06: setup result copy/title/reload reflect zero-sync and Done step", async () => {
+  const content = {
+    shell: "zsh",
+    enabled: true,
+    executable: "/bin/zsh",
+    loader_changed: true,
+    loader_installed: true,
+    loader_error: null,
+    loader_error_code: null,
+    sync: { revision: 1, failed: false, results: [] },
+    sync_error: null,
+    warnings: [],
+    reload_command: "source '/cfg/generated/zsh.sh'",
+  };
+  const zero = normalizeShellSetupOutcome(content);
+  assert.equal(setupOutcomeHasSyncResults(zero), false);
+  assert.equal(setupOutcomeShowsReload(zero), false, "F2-06: no reload command when 0 shells synced");
+  const lines = shellSetupOutcomeLines(zero, "en").join("\n");
+  assert.match(lines, /nothing to sync/i);
+  assert.equal(/Reload this terminal/.test(lines), false);
+  assert.match(shellSetupOutcomeLines(zero, "zh").join("\n"), /尚无别名/);
+  const synced = normalizeShellSetupOutcome({
+    ...content,
+    sync: { revision: 2, failed: false, results: [{ shell: "zsh", status: "ok" }] },
+  });
+  assert.equal(setupOutcomeHasSyncResults(synced), true);
+  assert.equal(setupOutcomeShowsReload(synced), true);
+  assert.match(shellSetupOutcomeLines(synced, "en").join("\n"), /Reload this terminal/);
+  const failed = normalizeShellSetupOutcome({ ...content, loader_error: "malformed", loader_error_code: "loader_unsafe" });
+  assert.equal(setupOutcomeShowsReload(failed), false);
+
+  const wizard = await source("ShellSetupWizard");
+  assert.ok(wizard.includes('step === "result" ? t("shellSetup.firstRunDoneTitle") : t("shellSetup.firstRunTitle")'));
+  assert.ok(wizard.includes("setupOutcomeShowsReload(outcome)"));
+  assert.ok(wizard.includes('t("shellSetup.resultSyncNone")'));
+  const banner = await source("ShellStartupBanner");
+  assert.ok(banner.includes("setupOutcomeShowsReload(outcome)"));
+  assert.ok(banner.includes('t("shellSetup.resultSyncNone")'));
+  assert.equal(t("en", "shellSetup.firstRunDoneTitle"), "Setup complete");
+  assert.equal(t("zh", "shellSetup.firstRunDoneTitle"), "设置完成");
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".shell-setup-wizard .modal-body {"), /padding-bottom:\s*var\(--space-8\);/);
+});
+
+test("F2-05: purge acknowledgement is in the fixed modal footer above Confirm", async () => {
+  const uninstall = await source("UninstallPanel");
+  const footer = uninstall.indexOf("<ModalFooter>");
+  const check = uninstall.indexOf('name="uninstall-purge-acknowledge"');
+  const confirm = uninstall.indexOf('className="btn-danger btn-danger-solid"');
+  assert.ok(footer > 0 && check > footer && check < confirm,
+    "F2-05: purge checkbox lives in ModalFooter before the confirm button");
+  assert.equal(uninstall.includes('{impact && !impact.canApply ? ('), false);
+  const css = await stylesText();
+  assert.match(ruleBody(css, ".modal-footer .purge-confirm-check {"), /flex:\s*1 1 100%;/);
+  assert.match(ruleBody(css, ".modal-footer .purge-confirm-check {"), /margin:\s*0;/);
+});
+
+test("F2-09/F2-10/F2-14/F2-17: fuzzy copy, picking status, single language notice and override hint", async () => {
+  assert.equal(t("en", "aliases.fuzzyHint"), "Ignores case; matches characters in order (subsequence).");
+  assert.equal(t("zh", "aliases.fuzzyHint"), "忽略大小写；按顺序匹配字符（子序列）。");
+  assert.equal(/typo/i.test(t("en", "aliases.fuzzyHint")), false);
+  assert.equal(t("en", "import.picking"), "Waiting for file selection…");
+  assert.equal(t("zh", "import.picking"), "等待选择文件…");
+  assert.equal(t("en", "import.picking").includes("Reading"), false);
+
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.equal(app.includes('data-testid="language-deferred-notice"'), false,
+    "F2-14: only the Settings save-bar notice is shown");
+  const settings = await source("SettingsPanel");
+  assert.equal((settings.match(/settings\.externalLanguagePending/g) ?? []).length, 1);
+  assert.ok(settings.includes('data-testid="settings-language-pending"'));
+
+  const shellPanel = await source("ShellSettingsPanel");
+  assert.ok(shellPanel.includes('t("shellSetup.overrideOldProfileKept")'));
+  assert.ok(shellPanel.includes('data-testid="shell-override-old-profile-note"'));
+  assert.match(t("en", "shellSetup.overrideOldProfileKept"), /uninstall/i);
+  assert.match(t("zh", "shellSetup.overrideOldProfileKept"), /卸载/);
+  assert.match(t("en", "doctor.code.legacy_loader_block.action"), /GUI Settings > Danger zone/);
+  assert.match(t("zh", "doctor.code.legacy_loader_block.action"), /危险区域/);
+});
+
+test("F2-15: clicking the current page navigation refreshes shared data", async () => {
+  const app = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+  const start = app.indexOf("const navigate = (id: Page) => {");
+  const body = app.slice(start, app.indexOf("};", start));
+  assert.ok(body.indexOf("refreshSharedData();") > 0);
+  assert.ok(body.indexOf("scheduleShellStateRefresh();") > 0);
+  assert.ok(body.indexOf("refreshSharedData();") < body.indexOf("setPage(id);"));
+  assert.ok(body.includes("focusPageHeading.current = id !== page;"),
+    "focus still moves to the heading only when the page actually changes");
 });

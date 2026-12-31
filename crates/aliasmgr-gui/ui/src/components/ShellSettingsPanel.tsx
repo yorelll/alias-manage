@@ -716,6 +716,11 @@ export function ShellSettingsPanel({
                         {plan?.defaultProfile ? ` ${t("shellSetup.defaultProfile", { path: plan.defaultProfile })}` : ""}
                       </p>
                     )}
+                    {override.clearProfile && (
+                      <p className="hint field-full" data-testid="shell-override-old-profile-note">
+                        {t("shellSetup.overrideOldProfileKept")}
+                      </p>
+                    )}
                   </div>
 
                   {plan && plan.shell === status.shell && (

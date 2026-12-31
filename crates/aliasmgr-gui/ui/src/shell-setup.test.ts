@@ -240,7 +240,7 @@ test("setup plans and outcomes normalize per-step results", () => {
     loader_installed: true,
     loader_error: null,
     loader_error_code: null,
-    sync: { revision: 4, failed: false, results: [] },
+    sync: { revision: 4, failed: false, results: [{ shell: "bash", status: "ok" }] },
     sync_error: null,
     warnings: [],
     reload_command: "source '/root/generated/bash.sh'",

@@ -211,8 +211,9 @@ test("external language changes are re-read on focus and visibility without clob
   assert.match(refresh, /setExternalRefreshToken\(/);
   assert.match(refresh, /baselineLanguageRef\.current = value\.language/);
   assert.match(refresh, /deferredExternalConfigRef\.current = false/);
-  assert.match(app, /data-testid="language-deferred-notice"/);
-  assert.match(app, /settings\.externalLanguagePending/);
+  assert.equal(app.includes('data-testid="language-deferred-notice"'), false,
+    "F2-14: the top notice must not duplicate the Settings save-bar notice");
+  assert.match(app, /externalLanguagePending=\{pendingExternalLanguage !== null\}/);
   assert.match(app, /onDirtyChange=\{handleSettingsDirtyChange\}/);
   assert.match(app, /onBaselineLanguageChange=\{handleBaselineLanguageChange\}/);
   assert.match(app, /baselineLanguageRef\.current = loaded\.language/);
@@ -220,6 +221,8 @@ test("external language changes are re-read on focus and visibility without clob
   assert.match(app, /void refreshSharedConfig\(\)/);
 
   const settings = await readFile(new URL("./components/SettingsPanel.tsx", import.meta.url), "utf8");
+  assert.match(settings, /data-testid="settings-language-pending"/);
+  assert.match(settings, /settings\.externalLanguagePending/);
   assert.match(settings, /shouldAdoptExternalSettings\(loaded, draft, busy\)/);
   assert.match(settings, /\[externalRefreshToken\]/);
   assert.match(settings, /onDirtyChange\?\.\(draftDirty \|\| busy \|\| languageSaving\)/);

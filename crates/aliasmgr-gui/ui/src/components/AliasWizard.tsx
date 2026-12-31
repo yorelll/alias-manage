@@ -21,6 +21,7 @@ import {
   aliasSaveErrorMessage,
   aliasSaveFocusTarget,
   cwdPlaceholder,
+  defaultAliasShells,
   detectPathPlatform,
   emptyAliasDraft,
   environmentToRows,
@@ -35,6 +36,7 @@ import {
   localized,
   normalizePreviewSnippets,
   normalizeShellStatuses,
+  preflightDisabledShells,
   preflightMessage,
   previewAliasArgs,
   resolveBusyTrigger,
@@ -93,7 +95,16 @@ export function AliasWizard({
 }: AliasWizardProps) {
   const { language, t } = useI18n();
   const [platform] = useState(() => detectPathPlatform());
-  const [draft, setDraft] = useState<AliasDto>(initial ?? emptyAliasDraft());
+  const [draft, setDraft] = useState<AliasDto>(() => {
+    if (initial) return initial;
+    // New alias: start with only shells enabled in shell integration (F2-07).
+    return {
+      ...emptyAliasDraft(),
+      shells: defaultAliasShells(normalizeShellStatuses(initialShellStatuses)),
+    };
+  });
+  /** Set once the user toggles any shell checkbox; stops default re-adoption. */
+  const shellsTouchedRef = useRef(false);
   const [envRows, setEnvRows] = useState<EnvRow[]>(() => environmentToRows((initial ?? emptyAliasDraft()).environment));
   const [advanced, setAdvanced] = useState(() => Boolean(initial && (
     initial.fixed_args.length > 0 || Object.keys(initial.environment).length > 0
@@ -178,12 +189,23 @@ export function AliasWizard({
   // shared rows; only fetch when they are unavailable.
   useEffect(() => {
     if (initialShellStatuses.length > 0) {
-      setShellStatuses(normalizeShellStatuses(initialShellStatuses));
+      const normalized = normalizeShellStatuses(initialShellStatuses);
+      setShellStatuses(normalized);
+      if (!initial && !shellsTouchedRef.current) {
+        setDraft((current) => ({ ...current, shells: defaultAliasShells(normalized) }));
+      }
       return;
     }
     let cancelled = false;
     tauriInvoke("shell_status")
-      .then((value) => { if (!cancelled) setShellStatuses(normalizeShellStatuses(value)); })
+      .then((value) => {
+        if (cancelled) return;
+        const normalized = normalizeShellStatuses(value);
+        setShellStatuses(normalized);
+        if (!initial && !shellsTouchedRef.current) {
+          setDraft((current) => ({ ...current, shells: defaultAliasShells(normalized) }));
+        }
+      })
       .catch(() => undefined);
     return () => { cancelled = true; };
   }, [initialShellStatuses]);
@@ -396,6 +418,7 @@ export function AliasWizard({
     }
   };
   const noEnabledShells = shellStatuses.length > 0 && shellStatuses.every((status) => !status.enabled);
+  const disabledPreflightShells = preflight && !preflight.ok ? preflightDisabledShells(preflight) : [];
   const workingDirectoryValue = (draft.working_directory ?? "").trim();
   const unknownShells = draft.shells.filter((shell) => !(SHELLS as readonly string[]).includes(shell));
   const targetTypeHint = targetTypeExplanation(language);
@@ -507,7 +530,11 @@ export function AliasWizard({
               <p className="hint">{t("preflight.draftKept")}</p>
               {onOpenShellSetup && (
                 <button type="button" className="btn-primary" onClick={onOpenShellSetup}>
-                  {t("preflight.openSetup")}
+                  {disabledPreflightShells.length > 0
+                    ? t("preflight.enableShellAction", {
+                        shell: disabledPreflightShells.map((shell) => shellLabel(shell, language)).join(", "),
+                      })
+                    : t("preflight.openSetup")}
                 </button>
               )}
             </div>
@@ -635,12 +662,21 @@ export function AliasWizard({
                           type="checkbox"
                           name="alias-shells"
                           value={shell}
+                          aria-label={shellLabel(shell, language)}
+                          aria-describedby={status ? `alias-shell-${shell}-status` : undefined}
                           checked={draft.shells.includes(shell)}
-                          onChange={() => update({ shells: toggleShell(draft.shells, shell) })}
+                          onChange={() => {
+                            shellsTouchedRef.current = true;
+                            update({ shells: toggleShell(draft.shells, shell) });
+                          }}
                         />
                         <span>{shellLabel(shell, language)}</span>
                         {status && (
-                          <span className="hint shell-chip-status" data-shell-status={shell}>
+                          <span
+                            id={`alias-shell-${shell}-status`}
+                            className="hint shell-chip-status"
+                            data-shell-status={shell}
+                          >
                             {shellOptionStateLabel(shellOptionState(status), language)}
                             {status.enabled ? ` · ${shellLoaderLabel(status.loader_status, language)}` : ""}
                           </span>

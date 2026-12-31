@@ -14,7 +14,9 @@ import {
   shellSetupOutcomeLines,
   setupErrorMessage,
   setupOutcomeFailed,
+  setupOutcomeHasSyncResults,
   setupOutcomeLoaderErrorText,
+  setupOutcomeShowsReload,
   syncFailureMessage,
   tauriInvoke,
 } from "../lib";
@@ -248,7 +250,9 @@ export function ShellStartupBanner({
                       <p className="hint">
                         {syncFailures.length > 0
                           ? t("shellSetup.resultSyncFailed", { error: syncFailures.map((result) => syncFailureMessage(result.error_code, language)).join("; ") })
-                          : t("shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })}
+                          : !setupOutcomeHasSyncResults(outcome)
+                            ? t("shellSetup.resultSyncNone")
+                            : t("shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })}
                       </p>
                     )}
                   </div>
@@ -269,7 +273,7 @@ export function ShellStartupBanner({
                   {outcome.syncError && (
                     <p className="form-error" role="alert">{t("shellSetup.resultSyncError", { error: outcome.syncError })}</p>
                   )}
-                  {outcome.reloadCommand && !failed && (
+                  {setupOutcomeShowsReload(outcome) && (
                     <div className="shell-result-reload">
                       <button
                         type="button"
@@ -289,7 +293,7 @@ export function ShellStartupBanner({
                         <li key={line}>{line}</li>
                       ))}
                     </ul>
-                    {outcome.reloadCommand && !failed && (
+                    {setupOutcomeShowsReload(outcome) && (
                       <pre className="code-block">{outcome.reloadCommand}</pre>
                     )}
                   </details>

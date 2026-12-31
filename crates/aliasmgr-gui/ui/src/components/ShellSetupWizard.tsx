@@ -26,7 +26,9 @@ import {
   shellSourceLabel,
   setupErrorMessage,
   setupOutcomeFailed,
+  setupOutcomeHasSyncResults,
   setupOutcomeLoaderErrorText,
+  setupOutcomeShowsReload,
   syncFailureMessage,
   tauriInvoke,
   wizardReadiness,
@@ -270,7 +272,9 @@ export function ShellSetupWizard({
       <header className="modal-header">
         <div className="modal-heading">
           <h2 id="shell-setup-title" className="modal-title" ref={titleRef} tabIndex={-1}>
-            {firstRun ? t("shellSetup.firstRunTitle") : t("shellSetup.title")}
+            {firstRun
+              ? (step === "result" ? t("shellSetup.firstRunDoneTitle") : t("shellSetup.firstRunTitle"))
+              : t("shellSetup.title")}
           </h2>
           <p id="shell-setup-desc" className="modal-description">
             {firstRun ? t("shellSetup.firstRunIntro") : t("shellSetup.settingsHint")}
@@ -464,11 +468,13 @@ export function ShellSetupWizard({
                     <p className="hint">
                       {syncFailures.length > 0
                         ? t("shellSetup.resultSyncFailed", { error: syncFailures.map((result) => syncFailureMessage(result.error_code, language)).join("; ") })
-                        : t("shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })}
+                        : !setupOutcomeHasSyncResults(outcome)
+                          ? t("shellSetup.resultSyncNone")
+                          : t("shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })}
                     </p>
                   )}
                   {outcome.syncError && <p className="form-error" role="alert">{t("shellSetup.resultSyncError", { error: outcome.syncError })}</p>}
-                  {outcome.reloadCommand && !failed && (
+                  {setupOutcomeShowsReload(outcome) && (
                     <div className="shell-result-reload">
                       <p className="reload-command-label">{t("generated.reloadTitle")}</p>
                       <pre className="code-block">{outcome.reloadCommand}</pre>

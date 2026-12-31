@@ -517,6 +517,16 @@ export function emptyAliasDraft(): AliasDto {
   };
 }
 
+/**
+ * Default shell selection for a new alias: only shells the user has enabled in
+ * shell integration (in canonical order). Merely detected or disabled shells
+ * must not start checked, otherwise the form looks consistent while the save
+ * preflight rejects it (F2-07).
+ */
+export function defaultAliasShells(statuses: ShellStatus[]): string[] {
+  return SHELLS.filter((shell) => statuses.some((status) => status.shell === shell && status.enabled && !status.wsl));
+}
+
 /** Build the payload for `create_alias`; the Rust layer replaces the placeholder id. */
 export function createAliasPayload(draft: AliasDto): AliasDto {
   return { ...finalizeAliasDraft(draft), id: NEW_ALIAS_ID };
@@ -1139,13 +1149,19 @@ export function preflightProblemText(problem: AliasShellProblem, language: Langu
   }
 }
 
+/** Shells selected by the draft that are not enabled in shell integration. */
+export function preflightDisabledShells(preflight: AliasPreflight): string[] {
+  if (preflight.ok) return [];
+  const shells = preflight.problems
+    .filter((problem) => problem.code === "shell_disabled")
+    .map((problem) => problem.shell);
+  return Array.from(new Set(shells));
+}
+
 export function preflightMessage(preflight: AliasPreflight, language: Language = DEFAULT_LANGUAGE): string {
   if (preflight.ok) return "";
-  // When every problem is "shell not enabled" the root cause is that no shell
-  // is enabled at all; naming only the draft's default shell misleads users.
-  if (preflight.problems.length > 0 && preflight.problems.every((problem) => problem.code === "shell_disabled")) {
-    return `${t(language, "preflight.blocked")} ${t(language, "preflight.noShellEnabled")}`;
-  }
+  // Always name the specific shells that block the save (including the common
+  // "all selected shells are disabled" case) so the user knows what to enable.
   return `${t(language, "preflight.blocked")} ${preflight.problems.map((problem) => preflightProblemText(problem, language)).join(" ")}`;
 }
 
@@ -1319,6 +1335,20 @@ export function shellSourceLabel(source: string, language: Language = DEFAULT_LA
   }
 }
 
+/** True when a setup outcome synced at least one shell (or sync was skipped). */
+export function setupOutcomeHasSyncResults(outcome: ShellSetupOutcome): boolean {
+  return outcome.sync ? outcome.sync.results.length > 0 : true;
+}
+
+/**
+ * Reload command is only meaningful after a generated file was actually
+ * synced. A first-run setup with no aliases syncs 0 shells and no generated
+ * file exists yet (F2-06).
+ */
+export function setupOutcomeShowsReload(outcome: ShellSetupOutcome): boolean {
+  return Boolean(outcome.reloadCommand) && !setupOutcomeFailed(outcome) && setupOutcomeHasSyncResults(outcome);
+}
+
 /** Per-step lines for a confirmed setup outcome (used by both setup UIs). */
 export function shellSetupOutcomeLines(
   outcome: ShellSetupOutcome,
@@ -1353,13 +1383,15 @@ export function shellSetupOutcomeLines(
       `${t(language, "shellSetup.resultSync")}: ${
         failures.length > 0
           ? t(language, "shellSetup.resultSyncFailed", { error: failures.join("; ") })
-          : t(language, "shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })
+          : outcome.sync.results.length === 0
+            ? t(language, "shellSetup.resultSyncNone")
+            : t(language, "shellSetup.resultSyncOk", { shells: shellCountLabel(outcome.sync.results.length, language) })
       }`,
     );
   }
-  if (outcome.reloadCommand && !setupOutcomeFailed(outcome)) {
+  if (setupOutcomeShowsReload(outcome)) {
     lines.push(
-      `${t(language, "shellSetup.resultReload")}: ${t(language, "shellSetup.reloadHint", { command: outcome.reloadCommand })}`,
+      `${t(language, "shellSetup.resultReload")}: ${t(language, "shellSetup.reloadHint", { command: outcome.reloadCommand ?? "" })}`,
     );
   }
   return lines;
