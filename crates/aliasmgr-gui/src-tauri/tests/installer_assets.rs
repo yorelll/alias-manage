@@ -433,6 +433,20 @@ fn nsis_language_policy_removes_dialogs_and_validates_saved_language() {
     assert!(!template.contains("MUI_LANGDLL_DISPLAY"));
     assert!(!template.contains("MUI_RESERVEFILE_LANGDLL"));
     assert!(!template.contains("DISPLAYLANGUAGESELECTOR"));
+    // The installer does not persist a language: without MUI_LANGDLL_REGISTRY_*
+    // MUI_LANGDLL_SAVELANGUAGE writes nothing, and the template has no explicit
+    // HKCU Installer Language write. The uninstaller only reads a legacy/manual
+    // value, validates it, and falls back to the OS default. Comments explain
+    // the removed defines, so inspect only non-comment lines here.
+    let template_code = template
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(';'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!template_code.contains("MUI_LANGDLL_REGISTRY"));
+    assert!(
+        !template_code.contains("WriteRegStr HKCU \"${MANUPRODUCTKEY}\" \"Installer Language\"")
+    );
 
     let raw = read("tauri.conf.json");
     let config: Value = serde_json::from_str(&raw).unwrap();

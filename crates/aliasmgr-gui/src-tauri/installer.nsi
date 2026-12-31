@@ -5,9 +5,10 @@
 ;   3. Call DetectAliasMgrExistingInstall from .onInit
 ;   4. Language selection never prompts: no MUI language-dialog macro is used
 ;      by the installer or the uninstaller. The installer follows the OS
-;      language and saves it to HKCU `Installer Language`; the uninstaller
-;      reuses that value only when it is a compiled language id (1033/2052),
-;      otherwise the OS default - F2-01/F2-11
+;      language and does not persist a language; the uninstaller only reuses an
+;      existing HKCU `Installer Language` value (older build or set manually)
+;      when it is a compiled language id (1033/2052), otherwise the OS
+;      default - F2-01/F2-11
 ;   5. Includes the taller-message reinstall page fork from nsis-pages/ (F2-02)
 Target {{installer_target}}
 Unicode {{unicode}}
@@ -232,10 +233,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !endif
 !endif
 
-; Define registry key to store installer language
-!define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
-!define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
-!define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
+; Alias Manager: do not define MUI_LANGDLL_REGISTRY_* here. MUI's
+; MUI_LANGDLL_SAVELANGUAGE macro would then write `$LANGUAGE` to HKCU during
+; interactive installs. The installer intentionally does not persist a
+; language; the uninstaller only reads a pre-existing (legacy/manual) value.
 
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
@@ -374,9 +375,10 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
-  ; Alias Manager (F2-01/F2-11): no language dialog in any mode. The
-  ; installer follows the OS language selected by NSIS for the declared
-  ; language list and persists it through MUI_LANGDLL_REGISTRY_*.
+  ; Alias Manager (F2-01/F2-11): no language dialog in any mode and no
+  ; persistence. The installer follows the OS language selected by NSIS for
+  ; the declared language list; MUI_LANGDLL_REGISTRY_* is intentionally not
+  ; defined so MUI does not save the language to HKCU.
 
   !insertmacro SetContext
 
