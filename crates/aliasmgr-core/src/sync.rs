@@ -349,13 +349,26 @@ impl SyncCoordinator {
         names: &ManagedNameSet,
     ) -> Result<String, AliasError> {
         let mut output = format!("# Alias Manager\n# revision: {revision}\n");
+        // A re-created alias can be present in both `current` and `retired`;
+        // headers/fingerprints/cleanup must list each name once, and a name
+        // that is current again is not also reported as retired (F2-16).
+        let managed = crate::shells::common::managed_names(names);
+        let current: std::collections::BTreeSet<&str> =
+            names.current.iter().map(String::as_str).collect();
+        let mut seen_retired = std::collections::BTreeSet::new();
+        let retired: Vec<String> = names
+            .retired
+            .iter()
+            .filter(|name| !current.contains(name.as_str()) && seen_retired.insert((*name).clone()))
+            .cloned()
+            .collect();
         output.push_str(&metadata_line("managed", &names.current));
-        output.push_str(&metadata_line("retired", &names.retired));
-        for name in crate::shells::common::managed_names(names) {
+        output.push_str(&metadata_line("retired", &retired));
+        for name in &managed {
             output.push_str(&format!(
                 "# fingerprint: {} {}\n",
                 name,
-                crate::shells::common::fingerprint_marker(&name)
+                crate::shells::common::fingerprint_marker(name)
             ));
         }
         output.push_str(&match shell {
@@ -377,7 +390,7 @@ impl SyncCoordinator {
                 ShellKind::Bash => bash::render(alias, names)?,
                 ShellKind::Zsh => zsh::render(alias, names)?,
                 ShellKind::PowerShell5 | ShellKind::PowerShell7 => {
-                    powershell::render_definition(alias, shell.clone(), names)?
+                    powershell::render_sync_definition(alias, shell.clone(), names)?
                 }
                 _ => return Err(AliasError::ShellNotInstalled),
             });
@@ -1007,6 +1020,68 @@ mod tests {
         assert_eq!(content.matches("# aliasmgr cleanup:").count(), 1);
         let _ = fs::remove_dir_all(root);
     }
+    #[test]
+    fn powershell_generated_file_dedupes_retired_headers_and_cleanup() {
+        let root =
+            std::env::temp_dir().join(format!("aliasmgr-powershell-dedupe-{}", std::process::id()));
+        let names = ManagedNameSet {
+            current: vec!["gs".into(), "other".into()],
+            retired: vec!["gs".into(), "old".into()],
+        };
+        let aliases = vec![
+            AliasRecord {
+                name: "gs".into(),
+                executable: "git".into(),
+                ..Default::default()
+            },
+            AliasRecord {
+                name: "other".into(),
+                executable: "git".into(),
+                ..Default::default()
+            },
+        ];
+        for shell in [ShellKind::PowerShell5, ShellKind::PowerShell7] {
+            let content = SyncCoordinator::new(&root)
+                .render_shell(&aliases, &shell, 3, &names)
+                .unwrap();
+            assert_eq!(
+                content.matches("# fingerprint: gs ").count(),
+                1,
+                "re-created alias fingerprint must appear once: {content}"
+            );
+            assert_eq!(content.matches("# fingerprint: old ").count(), 1);
+            assert!(
+                content.lines().any(|line| line == "# retired: old"),
+                "{content}"
+            );
+            assert!(
+                !content.lines().any(|line| line == "# retired: gs"),
+                "a current alias must not also be listed as retired: {content}"
+            );
+            // Global cleanup block only: one Remove-Item pair per name; no
+            // duplicate per-function preemption.
+            for name in ["gs", "other", "old"] {
+                assert_eq!(
+                    content
+                        .matches(&format!("Remove-Item -LiteralPath Alias:\\{name} -Force"))
+                        .count(),
+                    1,
+                    "{shell:?} {name}: {content}"
+                );
+                assert_eq!(
+                    content
+                        .matches(&format!(
+                            "Remove-Item -LiteralPath Function:\\{name} -Force"
+                        ))
+                        .count(),
+                    1,
+                    "{shell:?} {name}: {content}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn powershell5_generated_file_is_utf8_bom_encoded_by_default() {
         let root = std::env::temp_dir().join(format!("aliasmgr-bom5-{}", std::process::id()));

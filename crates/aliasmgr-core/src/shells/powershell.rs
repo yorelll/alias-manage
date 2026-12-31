@@ -27,7 +27,15 @@ pub fn render_preemption(name: &str) -> String {
     format!("Remove-Item -LiteralPath Alias:\\{} -Force -ErrorAction SilentlyContinue\nRemove-Item -LiteralPath Function:\\{} -Force -ErrorAction SilentlyContinue\n", name, name)
 }
 pub fn render_cleanup(names: &ManagedNameSet) -> String {
-    names.current.iter().chain(names.retired.iter()).map(|name| format!("Remove-Item -LiteralPath Alias:\\{} -Force -ErrorAction SilentlyContinue\nRemove-Item -LiteralPath Function:\\{} -Force -ErrorAction SilentlyContinue\n", name, name)).collect()
+    crate::shells::common::managed_names(names)
+        .iter()
+        .map(|name| {
+            format!(
+                "Remove-Item -LiteralPath Alias:\\{} -Force -ErrorAction SilentlyContinue\nRemove-Item -LiteralPath Function:\\{} -Force -ErrorAction SilentlyContinue\n",
+                name, name
+            )
+        })
+        .collect()
 }
 
 /// Shared directory-canonicalization helper emitted once per generated
@@ -164,13 +172,35 @@ pub fn render_with_restriction_support(
 pub(crate) fn render_definition(
     alias: &AliasRecord,
     shell: ShellKind,
+    names: &ManagedNameSet,
+) -> Result<String, AliasError> {
+    render_definition_with_preemption(alias, shell, names, true)
+}
+
+/// Definition for a generated sync file. The generated file already runs one
+/// shared cleanup block for every managed/retired name, so repeating
+/// `Remove-Item` before each function is redundant (F2-16).
+pub(crate) fn render_sync_definition(
+    alias: &AliasRecord,
+    shell: ShellKind,
+    names: &ManagedNameSet,
+) -> Result<String, AliasError> {
+    render_definition_with_preemption(alias, shell, names, false)
+}
+
+fn render_definition_with_preemption(
+    alias: &AliasRecord,
+    shell: ShellKind,
     _names: &ManagedNameSet,
+    preempt: bool,
 ) -> Result<String, AliasError> {
     if !matches!(shell, ShellKind::PowerShell5 | ShellKind::PowerShell7) {
         return Err(AliasError::ShellNotInstalled);
     }
     let mut output = String::new();
-    output.push_str(&render_preemption(&alias.name));
+    if preempt {
+        output.push_str(&render_preemption(&alias.name));
+    }
     // Validate before the simple-alias fast path so a Set-Alias target cannot
     // bypass the executor checks (a missing path-like executable, for example).
     render_argv(alias, &[])?;

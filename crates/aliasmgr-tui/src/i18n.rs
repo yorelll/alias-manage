@@ -376,7 +376,7 @@ text_keys! {
     DoctorLoaderUnsupportedAction => ("Install this shell on this platform, or disable it in Shell integration settings.", "在此平台安装该 Shell，或在 Shell 集成设置中禁用该 Shell。"),
     DoctorExecutableOverrideMissingAction => ("Fix or clear the shells.executables override in config.toml.", "修正或清除 config.toml 中的 shells.executables 覆盖。"),
     DoctorExecutableOverrideNotExecutableAction => ("Fix the file permissions or clear the shells.executables override in config.toml.", "修正文件权限或清除 config.toml 中的 shells.executables 覆盖。"),
-    DoctorLegacyLoaderBlockAction => ("Run aliasmgr uninstall to remove the marker block at the old location.", "运行 aliasmgr uninstall 清理旧位置的标记块。"),
+    DoctorLegacyLoaderBlockAction => ("Run aliasmgr uninstall, or use GUI Settings > Danger zone > Uninstall, to remove the marker block at the old location.", "运行 aliasmgr uninstall（或 GUI 设置 → 危险区域 → 卸载）清理旧位置的标记块。"),
     DoctorLoaderMissingAction => ("Reinstall shell integration.", "重新安装 Shell 集成。"),
     DoctorStaleMessage => ("The generated definition file is behind the alias database.", "生成的定义文件落后于别名数据库。"),
     DoctorStaleActionSync => ("Run a sync for this shell.", "为此 Shell 执行同步。"),

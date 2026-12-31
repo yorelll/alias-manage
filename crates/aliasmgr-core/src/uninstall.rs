@@ -635,19 +635,34 @@ pub fn apply_uninstall_with_home(
     // Shell integration was removed: clear the persisted enabled intent so a
     // subsequent GUI/CLI/TUI launch shows the "not configured" state instead
     // of reporting enabled shells with missing loaders. config.toml itself is
-    // kept (and an unparseable config is left untouched).
-    if let Ok(mut updated) = paths.load_config() {
-        if !updated.shells.enabled.is_empty() {
-            updated.shells.enabled.clear();
-            if let Err(error) = updated.save(paths) {
-                report.errors.push(issue(
-                    "config_update_failed",
-                    None,
-                    Some(paths.config_file()),
-                    error.to_string(),
-                ));
+    // kept. A malformed config is left untouched (documented best-effort), but
+    // an existing config that cannot be read/written (for example denied by
+    // ACLs) is a partial failure: the profile blocks were already cleaned, so
+    // report it instead of returning success with stale `shells.enabled`.
+    match paths.load_config() {
+        Ok(mut updated) => {
+            if !updated.shells.enabled.is_empty() {
+                updated.shells.enabled.clear();
+                if let Err(error) = updated.save(paths) {
+                    report.errors.push(issue(
+                        "config_update_failed",
+                        None,
+                        Some(paths.config_file()),
+                        error.to_string(),
+                    ));
+                }
             }
         }
+        Err(AliasError::Config(_)) => {}
+        Err(error) if paths.config_file().exists() => {
+            report.errors.push(issue(
+                "config_update_failed",
+                None,
+                Some(paths.config_file()),
+                error.to_string(),
+            ));
+        }
+        Err(_) => {}
     }
     Ok(report)
 }
@@ -1692,6 +1707,30 @@ mod tests {
         assert_eq!(reloaded.runtime.language, "zh");
         assert_eq!(reloaded.backups.rc_keep, 3);
         assert!(root.join("config.toml").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unreadable_config_toml_reports_partial_failure_instead_of_silent_success() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("unreadable-config-partial");
+        let root = temp_root("unreadable-config-partial");
+        seed_managed_files(&root);
+        // Replace the config file with a directory: reading it fails with an
+        // I/O error while the path still exists (models an ACL-denied file).
+        fs::remove_file(root.join("config.toml")).unwrap();
+        fs::create_dir(root.join("config.toml")).unwrap();
+        let report = apply_uninstall_for(&paths(&root), UninstallMode::Retain).unwrap();
+        assert!(
+            !report.is_success(),
+            "an unreadable config must not be reported as a clean uninstall"
+        );
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert_eq!(report.errors[0].code, "config_update_failed");
+        assert_eq!(
+            report.errors[0].path.as_deref(),
+            Some(root.join("config.toml").as_path())
+        );
         let _ = fs::remove_dir_all(root);
     }
 

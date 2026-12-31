@@ -956,6 +956,15 @@ pub fn doctor_finding_message(language: CliLanguage, finding: &DoctorFinding) ->
         }
         "stale" => format!("Generated file for {shell} is out of date"),
         "unreliable_filesystem" => "Filesystem reliability cannot be established".into(),
+        "executable_override_missing" => {
+            format!("Shell {shell} executable override path does not exist")
+        }
+        "executable_override_not_executable" => {
+            format!("Shell {shell} executable override path is not executable")
+        }
+        "legacy_loader_block" => {
+            format!("Shell {shell} old profile path still contains an Alias Manager marker block")
+        }
         _ => finding.message.clone(),
     }
 }
@@ -992,6 +1001,15 @@ pub fn doctor_finding_action(language: CliLanguage, finding: &DoctorFinding) -> 
             "Install this shell on this platform, or disable it in Shell integration settings"
         }
         "unreliable_filesystem" => "Move the config directory to a local disk",
+        "executable_override_missing" => {
+            "Fix or clear the shells.executables override in config.toml"
+        }
+        "executable_override_not_executable" => {
+            "Fix file permissions or clear the shells.executables override in config.toml"
+        }
+        "legacy_loader_block" => {
+            "Run aliasmgr uninstall, or use GUI Settings > Danger zone > Uninstall, to remove the old marker block"
+        }
         _ => return Some(action.clone()),
     };
     Some(mapped.into())
@@ -1663,5 +1681,59 @@ mod tests {
 
         assert!(tui_not_compiled(CliLanguage::En).contains("TUI support is not compiled in"));
         assert!(tui_not_compiled(CliLanguage::Zh).contains("未编译 TUI 支持"));
+    }
+
+    #[test]
+    fn english_doctor_output_has_no_chinese_for_new_finding_codes() {
+        use aliasmgr_core::doctor::DoctorFinding;
+        use aliasmgr_core::model::ShellKind;
+        let cases = [
+            (
+                "executable_override_missing",
+                "Shell Bash 可执行文件覆盖路径不存在",
+                "修正或清除 shells.executables 覆盖",
+            ),
+            (
+                "executable_override_not_executable",
+                "Shell Bash 可执行文件覆盖路径不可执行",
+                "修正文件权限或清除 shells.executables 覆盖",
+            ),
+            (
+                "legacy_loader_block",
+                "旧配置位置仍有 Alias Manager 标记块",
+                "运行 aliasmgr uninstall 清理旧位置的标记块",
+            ),
+        ];
+        for (code, zh_message, zh_action) in cases {
+            let finding = DoctorFinding {
+                shell: Some(ShellKind::Bash),
+                severity: "warning",
+                code,
+                message: zh_message.to_string(),
+                action: Some(zh_action.to_string()),
+                detail: None,
+            };
+            let message = doctor_finding_message(CliLanguage::En, &finding);
+            let action = doctor_finding_action(CliLanguage::En, &finding).unwrap();
+            assert!(
+                message.is_ascii(),
+                "{code}: English doctor message leaked non-ASCII: {message}"
+            );
+            assert!(
+                action.is_ascii(),
+                "{code}: English doctor action leaked non-ASCII: {action}"
+            );
+            assert!(message.contains("Bash"), "{code}: {message}");
+            assert!(!message.is_empty() && !action.is_empty());
+            // Chinese mode keeps the core wording verbatim.
+            assert_eq!(
+                doctor_finding_message(CliLanguage::Zh, &finding),
+                zh_message
+            );
+            assert_eq!(
+                doctor_finding_action(CliLanguage::Zh, &finding).as_deref(),
+                Some(zh_action)
+            );
+        }
     }
 }

@@ -344,8 +344,10 @@ pub fn diagnose(
                                 "legacy_loader_block",
                                 format!("旧配置位置仍有 Alias Manager 标记块: {}", path.display()),
                             );
-                            value.action =
-                                Some("运行 aliasmgr uninstall 清理旧位置的标记块".into());
+                            value.action = Some(
+                                "运行 aliasmgr uninstall（或 GUI 设置 → 危险区域 → 卸载）清理旧位置的标记块"
+                                    .into(),
+                            );
                             value.detail = Some(format!(
                                 "shell: {}; profile: {}",
                                 kind.as_str(),
@@ -826,6 +828,15 @@ mod tests {
             .unwrap_or_else(|| panic!("legacy block must be reported: {findings:?}"));
         assert_eq!(finding.severity, "warning");
         assert_eq!(finding.shell, Some(ShellKind::PowerShell7));
+        assert!(
+            finding
+                .action
+                .as_deref()
+                .unwrap_or_default()
+                .contains("危险区域"),
+            "action should mention the GUI Danger zone cleanup: {:?}",
+            finding.action
+        );
         assert!(finding
             .detail
             .as_deref()

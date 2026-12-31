@@ -1011,10 +1011,14 @@ pub fn remove_loader(content: &str) -> Result<String, AliasError> {
     Ok(result)
 }
 pub fn managed_names(names: &ManagedNameSet) -> Vec<String> {
+    // Dedupe preserving order: a re-created alias can appear in both the
+    // current set and the retired tombstone list.
+    let mut seen = std::collections::BTreeSet::new();
     names
         .current
         .iter()
         .chain(names.retired.iter())
+        .filter(|name| seen.insert((*name).clone()))
         .cloned()
         .collect()
 }
