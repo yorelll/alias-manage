@@ -14,9 +14,18 @@ fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// Normalizes CRLF/CR line endings so multi-line assertions on template and
+/// hook sources behave identically on LF (developer) and CRLF (Windows CI
+/// checkout) working trees.
+fn normalize_newlines(content: String) -> String {
+    content.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 fn read(relative: &str) -> String {
-    fs::read_to_string(crate_dir().join(relative))
-        .unwrap_or_else(|error| panic!("cannot read {relative}: {error}"))
+    normalize_newlines(
+        fs::read_to_string(crate_dir().join(relative))
+            .unwrap_or_else(|error| panic!("cannot read {relative}: {error}")),
+    )
 }
 
 #[test]
@@ -108,8 +117,10 @@ fn nsis_config_declares_simplified_chinese_and_custom_language_files() {
             .as_str()
             .unwrap_or_else(|| panic!("missing custom language file for {language}"));
         let path = crate_dir().join(relative);
-        let content = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("cannot read {relative}: {error}"));
+        let content = normalize_newlines(
+            fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("cannot read {relative}: {error}")),
+        );
         let mut declared = BTreeSet::new();
         for line in content
             .lines()
@@ -153,8 +164,10 @@ fn deb_postrm_is_configured_via_native_tauri_setting() {
     // Path is relative to `src-tauri/`, matching the crate directory Tauri
     // pushes as the bundle cwd.
     let source = crate_dir().join(script);
-    let content = fs::read_to_string(&source)
-        .unwrap_or_else(|error| panic!("cannot read postrm {}: {error}", source.display()));
+    let content = normalize_newlines(
+        fs::read_to_string(&source)
+            .unwrap_or_else(|error| panic!("cannot read postrm {}: {error}", source.display())),
+    );
     assert!(content.starts_with("#!/bin/sh"));
     assert!(content.contains("NOT deleted"));
     assert!(content.contains("standalone 'aliasmgr' CLI"));
@@ -163,9 +176,10 @@ fn deb_postrm_is_configured_via_native_tauri_setting() {
     assert!(!crate_dir()
         .join("../../../scripts/add-deb-postrm.sh")
         .exists());
-    let workflow =
+    let workflow = normalize_newlines(
         fs::read_to_string(crate_dir().join("../../../.github/workflows/prerelease.yml"))
-            .expect("prerelease workflow must be readable");
+            .expect("prerelease workflow must be readable"),
+    );
     assert!(
         !workflow.contains("add-deb-postrm"),
         "the workflow must not repack the deb; postRemoveScript handles it natively"
@@ -372,7 +386,7 @@ fn nsis_vendored_reinstall_page_fixes_geometry_and_keeps_radios_on_page() {
         fork_path.is_file(),
         "vendored reinstall page fork must exist"
     );
-    let fork = fs::read_to_string(&fork_path).unwrap();
+    let fork = normalize_newlines(fs::read_to_string(&fork_path).unwrap());
     assert!(fork.contains("Alias Manager fork of tauri-bundler 2.11.1"));
     // F2-02 geometry: 60u message label with the two radios below it.
     assert!(fork.contains("${NSD_CreateLabel} 0 0 100% 60u $ReinstallMessage"));
