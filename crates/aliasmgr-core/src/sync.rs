@@ -387,8 +387,8 @@ impl SyncCoordinator {
         }
         for alias in aliases.iter().filter(|alias| alias.enabled) {
             output.push_str(&match shell {
-                ShellKind::Bash => bash::render(alias, names)?,
-                ShellKind::Zsh => zsh::render(alias, names)?,
+                ShellKind::Bash => bash::render_sync_definition(alias)?,
+                ShellKind::Zsh => zsh::render_sync_definition(alias)?,
                 ShellKind::PowerShell5 | ShellKind::PowerShell7 => {
                     powershell::render_sync_definition(alias, shell.clone(), names)?
                 }
@@ -1078,6 +1078,51 @@ mod tests {
                     "{shell:?} {name}: {content}"
                 );
             }
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bash_and_zsh_generated_files_emit_preemption_once_via_cleanup_block() {
+        let root =
+            std::env::temp_dir().join(format!("aliasmgr-posix-dedupe-{}", std::process::id()));
+        let names = ManagedNameSet {
+            current: vec!["gs".into(), "other".into()],
+            retired: vec!["gs".into(), "old".into()],
+        };
+        let aliases = vec![
+            AliasRecord {
+                name: "gs".into(),
+                executable: "git".into(),
+                fixed_args: vec!["status".into()],
+                ..Default::default()
+            },
+            AliasRecord {
+                name: "other".into(),
+                executable: "git".into(),
+                fixed_args: vec!["log".into()],
+                ..Default::default()
+            },
+        ];
+        for shell in [ShellKind::Bash, ShellKind::Zsh] {
+            let content = SyncCoordinator::new(&root)
+                .render_shell(&aliases, &shell, 3, &names)
+                .unwrap();
+            for name in ["gs", "other", "old"] {
+                assert_eq!(
+                    content.matches(&format!("unalias '{name}'")).count(),
+                    1,
+                    "{shell:?} {name}: preemption must come from the cleanup block only: {content}"
+                );
+                assert_eq!(
+                    content.matches(&format!("unset -f '{name}'")).count(),
+                    1,
+                    "{shell:?} {name}: {content}"
+                );
+            }
+            assert!(content.contains("gs() {"), "{shell:?}: {content}");
+            assert!(content.contains("other() {"), "{shell:?}: {content}");
+            assert!(!content.contains("old() {"), "{shell:?}: {content}");
         }
         let _ = fs::remove_dir_all(root);
     }

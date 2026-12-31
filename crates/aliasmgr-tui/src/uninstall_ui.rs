@@ -1341,4 +1341,45 @@ mod tests {
         assert_bash_entry_wrapped(&linux_like_texts, 48);
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn result_reports_config_update_failure_as_completed_with_errors() {
+        let _home = crate::test_support::HomeGuard::new("uninstall-ui-config-failure");
+        let root = isolated_root("config-failure");
+        seed(&root);
+        let paths = AppPaths { root: root.clone() };
+        let mut config = paths.load_config().unwrap();
+        config.shells.enabled = vec!["bash".into()];
+        config.save(&paths).unwrap();
+        let config_file = root.join("config.toml");
+        let saved = fs::read_to_string(&config_file).unwrap();
+        let original_permissions = fs::metadata(&config_file).unwrap().permissions();
+        let mut permissions = original_permissions.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(&config_file, permissions).unwrap();
+
+        let report =
+            aliasmgr_core::uninstall::apply_uninstall_for(&paths, UninstallMode::Retain).unwrap();
+        assert!(!report.is_success());
+        assert_eq!(report.errors[0].code, "config_update_failed");
+
+        // F2-04: TUI shows the partial report as completed-with-errors rather
+        // than a total failure, and still lists the failing code.
+        let mut state = UninstallState::new(&root, Language::En);
+        state.on_result(report);
+        let lines = rendered_texts(&state, 120, Theme::mono()).join("\n");
+        assert!(
+            lines.contains("Uninstall completed with 1 error(s)."),
+            "{lines}"
+        );
+        assert!(lines.contains("config_update_failed"), "{lines}");
+        assert!(lines.contains("target is read-only"), "{lines}");
+        state.set_language(Language::Zh);
+        let zh = rendered_texts(&state, 120, Theme::mono()).join("\n");
+        assert!(zh.contains("卸载完成，但有 1 个错误。"), "{zh}");
+
+        fs::set_permissions(&config_file, original_permissions).unwrap();
+        assert_eq!(fs::read_to_string(&config_file).unwrap(), saved);
+        let _ = fs::remove_dir_all(root);
+    }
 }

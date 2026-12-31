@@ -1404,6 +1404,31 @@ mod tests {
             .unwrap()
             .contains("remove its generated file manually"));
 
+        let legacy_block = finding(
+            "legacy_loader_block",
+            "在清除或更改路径覆盖前记录过的 Profile 路径中仍存在 Alias Manager 标记块。",
+            Some("运行 aliasmgr uninstall（或 GUI 设置 → 危险区域 → 卸载）清理旧位置的标记块。"),
+        );
+        assert_eq!(
+            doctor_action(Language::En, &legacy_block).as_deref(),
+            Some(Key::DoctorLegacyLoaderBlockAction.text(Language::En))
+        );
+        let legacy_en = doctor_action(Language::En, &legacy_block).unwrap();
+        assert!(
+            legacy_en.contains("GUI Settings > Danger zone > Uninstall"),
+            "{legacy_en}"
+        );
+        assert!(legacy_en.contains("aliasmgr uninstall"), "{legacy_en}");
+        let legacy_zh = doctor_action(Language::Zh, &legacy_block).unwrap();
+        assert!(
+            legacy_zh.contains("GUI 设置 → 危险区域 → 卸载"),
+            "{legacy_zh}"
+        );
+        assert_eq!(
+            doctor_message(Language::En, &legacy_block),
+            "An Alias Manager marker block still exists in a profile path recorded before an override was cleared or changed."
+        );
+
         let unknown = finding("brand_new_code", "核心原始消息", Some("核心操作"));
         assert_eq!(doctor_message(Language::En, &unknown), "核心原始消息");
         assert_eq!(
@@ -1464,8 +1489,11 @@ mod tests {
             "config_invalid",
             "loader_shared_path",
             "loader_unsupported",
+            "executable_override_missing",
+            "executable_override_not_executable",
+            "legacy_loader_block",
         ];
-        assert_eq!(codes.len(), 16);
+        assert_eq!(codes.len(), 19);
         let has_cjk = |value: &str| {
             value
                 .chars()

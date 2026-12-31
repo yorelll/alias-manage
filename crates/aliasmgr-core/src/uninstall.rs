@@ -1751,4 +1751,69 @@ mod tests {
         );
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn uninstall_leaves_a_non_utf8_config_toml_untouched_best_effort() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("non-utf8-config-untouched");
+        let root = temp_root("non-utf8-config-untouched");
+        seed_managed_files(&root);
+        let bytes = [0xFFu8, 0xFE];
+        fs::write(root.join("config.toml"), bytes).unwrap();
+        let rc = root.join(".bashrc");
+        write_managed_profile(&rc, "before\n", "after\n");
+        let report = apply_uninstall_for(&paths(&root), UninstallMode::Retain).unwrap();
+        assert!(
+            report.is_success(),
+            "non-UTF-8 config is malformed and best-effort, not a partial failure: {:?}",
+            report.errors
+        );
+        assert_eq!(
+            fs::read(root.join("config.toml")).unwrap(),
+            bytes,
+            "malformed config bytes must stay untouched"
+        );
+        assert_eq!(fs::read_to_string(&rc).unwrap(), "before\nafter\n");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn uninstall_reports_config_update_failed_when_saving_the_config_is_denied() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = HomeGuard::new("readonly-config-save-denied");
+        let root = temp_root("readonly-config-save-denied");
+        let target = seed_managed_files(&root);
+        let rc = root.join("bashrc");
+        write_managed_profile(&rc, "user before\n", "user after\n");
+        let mut config = isolated_config(&root);
+        config.shells.enabled = vec!["bash".into()];
+        config.runtime.language = "zh".into();
+        config.save(&paths(&root)).unwrap();
+        let config_file = root.join("config.toml");
+        let saved = fs::read_to_string(&config_file).unwrap();
+        let original_permissions = fs::metadata(&config_file).unwrap().permissions();
+        let mut permissions = original_permissions.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(&config_file, permissions).unwrap();
+
+        let report = apply_uninstall_for(&paths(&root), UninstallMode::Retain).unwrap();
+        assert!(!report.is_success());
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert_eq!(report.errors[0].code, "config_update_failed");
+        assert_eq!(
+            report.errors[0].path.as_deref(),
+            Some(config_file.as_path())
+        );
+        // The profile block was already cleaned; the read-only config keeps
+        // the stale enabled intent and is not rewritten (F2-04).
+        assert_eq!(
+            fs::read_to_string(&rc).unwrap(),
+            "user before\nuser after\n"
+        );
+        assert_eq!(fs::read_to_string(&config_file).unwrap(), saved);
+        assert!(target.exists());
+
+        fs::set_permissions(&config_file, original_permissions).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
 }

@@ -6,11 +6,25 @@ use crate::{
 };
 
 pub fn render(alias: &AliasRecord, _names: &ManagedNameSet) -> Result<String, AliasError> {
+    render_with_preemption(alias, true)
+}
+
+/// Definition for a generated sync file. The generated file already runs one
+/// shared cleanup block (`# aliasmgr cleanup:` with `unalias`/`unset -f`) for
+/// every managed and retired name, so repeating per-alias preemption before
+/// each definition is redundant (F2-16).
+pub(crate) fn render_sync_definition(alias: &AliasRecord) -> Result<String, AliasError> {
+    render_with_preemption(alias, false)
+}
+
+fn render_with_preemption(alias: &AliasRecord, preempt: bool) -> Result<String, AliasError> {
     // Validation stays with the executor; argument tokens are rendered below so the
     // `{{args}}` placeholder keeps its position instead of collapsing to the end.
     render_argv(alias, &[])?;
     let mut output = String::new();
-    output.push_str(&render_preemption(&alias.name));
+    if preempt {
+        output.push_str(&render_preemption(&alias.name));
+    }
     if is_simple_alias(alias) {
         output.push_str(&format!(
             "{}\n",

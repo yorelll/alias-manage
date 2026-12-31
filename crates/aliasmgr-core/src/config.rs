@@ -404,7 +404,19 @@ impl AppPaths {
         if !self.config_file().exists() {
             return Ok(AppConfig::default());
         }
-        let content = fs::read_to_string(self.config_file())?;
+        // A file that exists but is not valid UTF-8 is malformed configuration,
+        // not a transient I/O failure: uninstall/doctor treat `Config` as
+        // "leave untouched, best-effort", while permission/other I/O errors
+        // stay `Io` so an ACL-denied config is still reported (F2-04).
+        let content = match fs::read_to_string(self.config_file()) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(AliasError::Config(format!(
+                    "config.toml is not valid UTF-8: {error}"
+                )));
+            }
+            Err(error) => return Err(AliasError::Io(error)),
+        };
         let value: toml::Value =
             toml::from_str(&content).map_err(|error| AliasError::Config(error.to_string()))?;
         let table = value
@@ -660,6 +672,26 @@ mod tests {
         let config = AppConfig::default();
         config.save(&paths).unwrap();
         assert_eq!(paths.load_config().unwrap().backups.rc_keep, 10);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn non_utf8_config_file_is_reported_as_malformed_config() {
+        let root = std::env::temp_dir().join(format!(
+            "aliasmgr-config-non-utf8-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("config.toml"), [0xFFu8, 0xFE]).unwrap();
+        let error = AppPaths { root: root.clone() }.load_config().unwrap_err();
+        assert!(
+            matches!(&error, AliasError::Config(message) if message.contains("not valid UTF-8")),
+            "non-UTF-8 config must be a malformed Config error, got {error:?}"
+        );
         let _ = fs::remove_dir_all(root);
     }
 

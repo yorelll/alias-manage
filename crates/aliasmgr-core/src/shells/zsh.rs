@@ -7,6 +7,12 @@ use crate::{
 pub fn render(alias: &AliasRecord, names: &ManagedNameSet) -> Result<String, AliasError> {
     bash::render(alias, names)
 }
+/// Definition for a zsh sync file: shares the bash adapter and, like it, omits
+/// per-alias preemption because the generated file starts with one cleanup
+/// block for every managed/retired name (F2-16).
+pub(crate) fn render_sync_definition(alias: &AliasRecord) -> Result<String, AliasError> {
+    bash::render_sync_definition(alias)
+}
 pub fn render_preemption(name: &str) -> String {
     format!("\nunalias {} 2>/dev/null\n", quote_posix(name))
 }

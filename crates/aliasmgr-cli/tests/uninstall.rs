@@ -396,3 +396,76 @@ fn cli_uninstall_aborts_before_purge_on_unsafe_markers_and_succeeds_when_empty()
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(empty);
 }
+
+fn unique_root(label: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "aliasmgr-cli-uninstall-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ))
+}
+
+fn managed_rc_block() -> String {
+    format!("user before\n{START_MARKER}\n# managed\n{END_MARKER}\nuser after\n")
+}
+
+#[test]
+fn cli_uninstall_reports_config_update_failed_with_nonzero_exit() {
+    let root = unique_root("config-failed");
+    let home = root.join("home");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    // The legacy config-root fallback profile is still resolved and cleaned.
+    let rc = root.join(".bashrc");
+    std::fs::write(&rc, managed_rc_block()).unwrap();
+    // A directory at config.toml models an unreadable existing config: the
+    // profiles are cleaned, then saving shells.enabled fails (F2-04).
+    std::fs::create_dir(root.join("config.toml")).unwrap();
+
+    let output = isolated_command(&root, &home, &["uninstall", "--retain", "--yes"]);
+    assert!(
+        !output.status.success(),
+        "partial config failure must not exit 0; stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(output.status.code(), Some(13));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("config_update_failed"),
+        "stderr must name the partial failure: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&rc).unwrap(),
+        "user before\nuser after\n",
+        "profiles were already cleaned before the config save failed"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn cli_uninstall_treats_non_utf8_config_as_malformed_and_keeps_it() {
+    let root = unique_root("non-utf8-config");
+    let home = root.join("home");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let rc = root.join(".bashrc");
+    std::fs::write(&rc, managed_rc_block()).unwrap();
+    let bytes = [0xFFu8, 0xFE];
+    std::fs::write(root.join("config.toml"), bytes).unwrap();
+
+    let output = isolated_command(&root, &home, &["uninstall", "--retain", "--yes"]);
+    assert!(
+        output.status.success(),
+        "malformed (non-UTF-8) config stays best-effort exit 0; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&rc).unwrap(),
+        "user before\nuser after\n"
+    );
+    assert_eq!(std::fs::read(root.join("config.toml")).unwrap(), bytes);
+    let _ = std::fs::remove_dir_all(root);
+}
