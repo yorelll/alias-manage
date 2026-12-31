@@ -3,6 +3,10 @@
 ;   1. Var AliasMgrExistingInstall + DetectAliasMgrExistingInstall (after MULTIUSER_INIT)
 ;   2. SkipWelcomeIfPassiveOrInstalled used by Welcome/License/Directory pages
 ;   3. Call DetectAliasMgrExistingInstall from .onInit
+;   4. Language selection never prompts in silent/passive/update modes; the
+;      uninstaller never shows a language dialog (honors saved HKCU
+;      Installer Language, otherwise OS default) - F2-01/F2-11
+;   5. Includes the taller-message reinstall page fork from nsis-pages/ (F2-02)
 Target {{installer_target}}
 Unicode {{unicode}}
 ManifestDPIAware true
@@ -250,8 +254,13 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !endif
 
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
-;    only if a previous installation was detected
+;    only if a previous installation was detected. Alias Manager uses a forked
+;    copy with a taller message label (F2-02) from the crate directory.
+{{#if tauri_dir}}
+!include "${TAURIDIR}\nsis-pages\reinstall.nsh"
+{{else}}
 !include "pages\reinstall.nsh"
+{{/if}}
 
 ; Alias Manager: detect an existing NSIS or WiX install before any page is
 ; shown so Welcome/Directory can be skipped and maintenance lands first.
@@ -366,7 +375,12 @@ Function .onInit
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
-    !insertmacro MUI_LANGDLL_DISPLAY
+    ; Never block silent/passive/update installs with a language dialog.
+    ${IfNot} ${Silent}
+    ${AndIf} $PassiveMode <> 1
+    ${AndIf} $UpdateMode <> 1
+      !insertmacro MUI_LANGDLL_DISPLAY
+    ${EndIf}
   !endif
 
   !insertmacro SetContext
@@ -575,8 +589,6 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
-  !insertmacro MUI_UNGETLANGUAGE
-
   ${un.GetParameters} $InstallerArgs
   ${GetOptions} $InstallerArgs "/P" $PassiveMode
   ${IfNot} ${Errors}
@@ -593,6 +605,15 @@ Function un.onInit
   ${GetOptions} $InstallerArgs "/DELETEAPPDATA" $DeleteAppDataCheckboxState
   ${IfNot} ${Errors}
     StrCpy $DeleteAppDataCheckboxState 1
+  ${EndIf}
+
+  ; Alias Manager (F2-01/F2-11): never show the modal "Installer Language"
+  ; dialog, especially not for passive (/P) or silent (/S) uninstalls. Honor a
+  ; previously saved installer language when present; otherwise keep the OS
+  ; default $LANGUAGE chosen by NSIS for the declared language list.
+  ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
+  ${If} $0 != ""
+    StrCpy $LANGUAGE $0
   ${EndIf}
 FunctionEnd
 

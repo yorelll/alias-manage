@@ -207,55 +207,115 @@ fn nsis_template_skips_welcome_and_directory_when_already_installed() {
     assert!(template.contains("!insertmacro NSIS_HOOK_PREUNINSTALL"));
 }
 
+fn lang_string_line<'a>(content: &'a str, name: &str) -> &'a str {
+    content
+        .lines()
+        .find(|line| line.starts_with(&format!("LangString {name} ")))
+        .unwrap_or_else(|| panic!("missing LangString {name}"))
+}
+
+fn message_body<'a>(line: &'a str) -> &'a str {
+    let open = line.find('"').expect("LangString has quoted text");
+    let close = line.rfind('"').expect("LangString has closing quote");
+    &line[open + 1..close]
+}
+
+/// Flattens explicit `$\r$\n` breaks into spaces so phrasing can be asserted.
+fn flattened_message(body: &str) -> String {
+    body.replace("$\\r$\\n", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[test]
 fn nsis_language_files_localize_maintenance_copy_and_delete_data_checkbox() {
     let en = read("nsis-languages/English.nsh");
     let zh = read("nsis-languages/SimpChinese.nsh");
+    // F2-02: long maintenance paragraphs are explicitly line-broken so the
+    // 60u label never clips them; each visible line stays within a safe width
+    // (placeholders are expanded to representative values before measuring).
+    fn visible_len(segment: &str) -> usize {
+        segment
+            .replace("${PRODUCTNAME}", "Alias Manager")
+            .replace("${VERSION}", "0.1.0-ci.20261230-1")
+            .replace("$ExistingVersionKind", "unknown")
+            .chars()
+            .map(|character| if character.is_ascii() { 1 } else { 2 })
+            .sum()
+    }
+    for (label, content, max_visible) in [
+        ("English", en.as_str(), 46usize),
+        ("SimpChinese", zh.as_str(), 40usize),
+    ] {
+        for name in ["alreadyInstalledLong", "olderOrUnknownVersionInstalled"] {
+            let line = lang_string_line(content, name);
+            let body = message_body(line);
+            let breaks = body.matches("$\\r$\\n").count();
+            assert!(
+                breaks >= 5,
+                "{label} {name}: expected explicit line breaks, got {breaks}: {body}"
+            );
+            for segment in body.split("$\\r$\\n") {
+                let trimmed = segment.trim();
+                assert!(
+                    !trimmed.is_empty(),
+                    "{label} {name}: empty segment in {body}"
+                );
+                assert!(
+                    visible_len(trimmed) <= max_visible,
+                    "{label} {name}: line too long ({} visible chars): {trimmed}",
+                    visible_len(trimmed)
+                );
+            }
+        }
+    }
+    let en_installed =
+        flattened_message(message_body(lang_string_line(&en, "alreadyInstalledLong")));
+    let zh_installed =
+        message_body(lang_string_line(&zh, "alreadyInstalledLong")).replace("$\\r$\\n", "");
     // Maintenance page explains Add/Reinstall keeps data/loaders and does not
     // run the old cleanup helper (W-R12).
-    assert!(en.contains(
-        "Add/Reinstall keeps your aliases, settings, backups and existing shell loader blocks"
+    assert!(en_installed.contains(
+        "Add/Reinstall keeps aliases, settings, backups and existing shell loader blocks"
     ));
-    assert!(en.contains("does NOT run the previous version"));
-    assert!(zh.contains("“添加/重新安装组件”会保留别名数据、设置、备份和现有 Shell 加载器"));
-    assert!(zh.contains("不会运行旧版本的卸载清理"));
-    assert!(zh.contains("不运行旧版本的清理程序"));
+    assert!(en_installed.contains("uninstall cleanup is NOT run"));
+    assert!(zh_installed.contains("“添加/重新安装组件”保留别名、设置、备份和现有 Shell 加载器"));
+    assert!(zh_installed.contains("不运行旧版卸载清理"));
+    assert!(zh_installed.contains("如需移除 Shell 集成，请先选择“卸载”"));
     // Upgrade/downgrade page radios are Uninstall before installing / Do not
     // uninstall; the copy must name those options and not mention Add/Reinstall.
-    let en_upgrade = en
-        .lines()
-        .find(|line| line.starts_with("LangString olderOrUnknownVersionInstalled "))
-        .expect("English upgrade copy");
+    let en_upgrade = flattened_message(message_body(lang_string_line(
+        &en,
+        "olderOrUnknownVersionInstalled",
+    )));
+    assert!(
+        en_upgrade.contains("Uninstall before installing runs the old uninstaller first"),
+        "{en_upgrade}"
+    );
+    assert!(
+        en_upgrade.contains("then installs the new one"),
+        "{en_upgrade}"
+    );
     assert!(
         en_upgrade
-            .contains("Uninstall before installing runs the previous version's uninstaller first"),
+            .contains("Do not uninstall keeps aliases, settings, backups and shell loader blocks"),
         "{en_upgrade}"
     );
     assert!(
-        en_upgrade.contains("its prompts decide what happens to loader blocks and alias data"),
-        "{en_upgrade}"
-    );
-    assert!(
-        en_upgrade.contains(
-            "Do not uninstall keeps aliases, settings, backups and existing shell loader blocks"
-        ),
-        "{en_upgrade}"
-    );
-    assert!(
-        en_upgrade.contains("previous cleanup helper is not run"),
+        en_upgrade.contains("skips the old cleanup helper"),
         "{en_upgrade}"
     );
     assert!(!en_upgrade.contains("Add/Reinstall"), "{en_upgrade}");
-    let zh_upgrade = zh
-        .lines()
-        .find(|line| line.starts_with("LangString olderOrUnknownVersionInstalled "))
-        .expect("Chinese upgrade copy");
+    let zh_upgrade = message_body(lang_string_line(&zh, "olderOrUnknownVersionInstalled"))
+        .replace("$\\r$\\n", "");
     assert!(
-        zh_upgrade.contains("“安装前卸载”会先运行旧版本的卸载程序"),
+        zh_upgrade.contains("“安装前卸载”：先运行旧版卸载程序"),
         "{zh_upgrade}"
     );
+    assert!(zh_upgrade.contains("再安装"), "{zh_upgrade}");
     assert!(
-        zh_upgrade.contains("“请勿卸载”会保留别名、设置、备份和现有 Shell 加载器"),
+        zh_upgrade.contains("“请勿卸载”：保留别名、设置、备份和现有 Shell 加载器"),
         "{zh_upgrade}"
     );
     assert!(
@@ -480,6 +540,52 @@ fn nsis_hook_prompt_defaults_to_retain_and_calls_helper_before_removal() {
         assert!(
             !hook.contains(forbidden),
             "hook must not log secrets/environment: {forbidden}"
+        );
+    }
+
+    // F2-12: the helper presence check comes before the Retain/Purge choice,
+    // and the missing-helper branch is a single OK warning with no choice.
+    let helper_check = hook
+        .find("${IfNot} ${FileExists} \"$INSTDIR\\${MAINBINARYNAME}.exe\"")
+        .expect("helper existence check");
+    let chinese_prompt_at = hook
+        .find("选择如何处理 Alias Manager 数据")
+        .expect("Chinese prompt");
+    let choice_yesno_at = hook[..chinese_prompt_at]
+        .rfind("MessageBox MB_YESNO")
+        .expect("choice prompt line");
+    assert!(
+        helper_check < choice_yesno_at,
+        "F2-12: helper check must precede the Retain/Purge prompt"
+    );
+    let purge_switch = helper_check
+        + hook[helper_check..]
+            .find("/ALIASMGR_PURGE=")
+            .expect("purge switch");
+    assert!(
+        purge_switch > helper_check,
+        "the missing-helper warning happens before any purge branch"
+    );
+    let helper_branch_start = hook[helper_check..]
+        .find("Goto aliasmgr_cleanup_done")
+        .map(|offset| helper_check + offset)
+        .expect("missing-helper branch exits to cleanup done");
+    let missing_branch = &hook[helper_check..helper_branch_start];
+    assert!(
+        !missing_branch.contains("MessageBox MB_YESNO"),
+        "{missing_branch}"
+    );
+    assert!(missing_branch.contains("MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST"));
+    // DetailPrint lines are localized (no English-only progress log on zh-CN).
+    for localized_detail in [
+        "Alias Manager：更新期间跳过卸载清理。",
+        "Alias Manager：缺少清理程序，未更改加载器或数据。",
+        "Alias Manager 清理失败（退出代码 $AliasMgrCleanupExit）；程序文件仍会被移除。",
+        "Alias Manager 清理完成（$AliasMgrCleanupMode）。",
+    ] {
+        assert!(
+            hook.contains(localized_detail),
+            "missing localized DetailPrint: {localized_detail}"
         );
     }
 }
