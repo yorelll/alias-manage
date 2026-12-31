@@ -2231,23 +2231,30 @@ pub fn uninstall_preview(purge: bool) -> Result<UninstallPreviewDto, String> {
     Ok(uninstall_preview_dto(&plan))
 }
 
-/// Confirmed uninstall via the shared core plan/apply. Loader failures keep
-/// their stable `loader_*` code (matching the existing GUI contract) and a
-/// blocked plan aborts before any profile or data file is touched.
+/// Result of a confirmed uninstall. Post-apply failures (for example
+/// `config_update_failed`) are returned as data rather than a command error:
+/// loader blocks (and purge targets) may already be removed, so the GUI must
+/// finish the flow and surface localized warnings instead of staying on the
+/// review step with a raw English error (F2-04).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallConfirmDto {
+    pub errors: Vec<UninstallIssueDto>,
+}
+
+/// Confirmed uninstall via the shared core plan/apply. Pre-apply loader
+/// failures keep their stable `loader_*` code (matching the existing GUI
+/// contract) and a blocked plan aborts before any profile or data file is
+/// touched. Errors recorded after the apply started are returned in
+/// [`UninstallConfirmDto::errors`].
 #[tauri::command(async)]
-pub fn uninstall_confirm(purge: bool) -> Result<Vec<String>, String> {
+pub fn uninstall_confirm(purge: bool) -> Result<UninstallConfirmDto, String> {
     let paths = AppPaths::discover(None);
     let report = aliasmgr_core::uninstall::apply_uninstall_for(&paths, uninstall_mode(purge))
         .map_err(|error| loader_error_code(&error))?;
-    if let Some(error) = report.errors.first() {
-        // Keep runtime failure detail visible in the GUI instead of collapsing
-        // it into a generic loader code.
-        return Err(format!(
-            "uninstall failed ({}): {}",
-            error.code, error.detail
-        ));
-    }
-    Ok(vec!["卸载清理已完成；引用目标文件未处理".into()])
+    Ok(UninstallConfirmDto {
+        errors: report.errors.iter().map(uninstall_issue_dto).collect(),
+    })
 }
 
 #[tauri::command(async)]
@@ -4655,7 +4662,7 @@ mod tests {
         assert!(loaded.contains(aliasmgr_core::shells::common::START_MARKER));
 
         let outcome = uninstall_confirm(true).unwrap();
-        assert_eq!(outcome, vec!["卸载清理已完成；引用目标文件未处理"]);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
         assert!(target.exists());
         assert!(config.root.join("backups/rc/old.bak").exists());
         assert!(config.root.join("config.toml").exists());
@@ -4675,6 +4682,77 @@ mod tests {
             .unwrap()
             .count();
         assert_eq!(profile_backups, 3);
+    }
+
+    #[test]
+    fn uninstall_confirm_reports_config_update_failure_as_partial_result() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("uninstall-partial-config");
+        configure_powershell_profiles(&config.root);
+        let profile = config.root.join("bashrc");
+        std::fs::write(&profile, "user line\n").unwrap();
+        shell_install("bash".into()).unwrap();
+        shell_set_shell_enabled("bash".into(), true).unwrap();
+        let config_file = config.root.join("config.toml");
+        let before = std::fs::read_to_string(&config_file).unwrap();
+        assert!(before.contains("\"bash\""), "{before}");
+        let original_permissions = std::fs::metadata(&config_file).unwrap().permissions();
+        let mut permissions = original_permissions.clone();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&config_file, permissions).unwrap();
+
+        // The profiles are cleaned first and only the config save fails: the
+        // command must report a completed-with-errors result rather than Err,
+        // so the GUI leaves the review step and refreshes (F2-04).
+        let outcome = uninstall_confirm(false).unwrap();
+        assert_eq!(outcome.errors.len(), 1, "{:?}", outcome.errors);
+        assert_eq!(outcome.errors[0].code, "config_update_failed");
+        assert_eq!(
+            outcome.errors[0].path.as_deref(),
+            Some(config_file.to_string_lossy().as_ref())
+        );
+        assert!(!std::fs::read_to_string(&profile)
+            .unwrap()
+            .contains(aliasmgr_core::shells::common::START_MARKER));
+        assert!(
+            std::fs::read_to_string(&config_file)
+                .unwrap()
+                .contains("\"bash\""),
+            "failed config save must leave the existing config untouched"
+        );
+
+        // Restore write permission so the temp directory can be removed.
+        std::fs::set_permissions(&config_file, original_permissions).unwrap();
+    }
+
+    #[test]
+    fn uninstall_confirm_leaves_non_utf8_config_untouched_best_effort() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let config = TempConfig::new("uninstall-non-utf8-config");
+        // Without a readable config the legacy config-root fallback profile is
+        // still resolved and cleaned.
+        let profile = config.root.join(".bashrc");
+        let marked = format!(
+            "user line\n{}\n# managed\n{}\n",
+            aliasmgr_core::shells::common::START_MARKER,
+            aliasmgr_core::shells::common::END_MARKER
+        );
+        std::fs::write(&profile, marked).unwrap();
+        let config_file = config.root.join("config.toml");
+        let bytes = vec![0xFFu8, 0xFE];
+        std::fs::write(&config_file, &bytes).unwrap();
+
+        // Invalid UTF-8 is malformed configuration, not an unreadable-config
+        // partial failure: profiles are still cleaned best-effort and the file
+        // is left byte-for-byte untouched (F2-04 review).
+        let outcome = uninstall_confirm(false).unwrap();
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), "user line\n");
+        assert_eq!(std::fs::read(&config_file).unwrap(), bytes);
     }
 
     #[test]

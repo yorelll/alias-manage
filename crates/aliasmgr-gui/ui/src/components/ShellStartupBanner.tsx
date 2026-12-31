@@ -261,7 +261,6 @@ export function ShellStartupBanner({
             </div>
             {outcomes.map((outcome) => {
               const shellText = shellLabel(outcome.shell, language);
-              const failed = setupOutcomeFailed(outcome);
               return (
                 <div className="shell-result-actions" key={outcome.shell}>
                   {outcomes.length > 1 && <p className="shell-result-shell">{shellText}</p>}

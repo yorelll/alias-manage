@@ -25,7 +25,6 @@ import {
   shellSetupOutcomeLines,
   shellSourceLabel,
   setupErrorMessage,
-  setupOutcomeFailed,
   setupOutcomeHasSyncResults,
   setupOutcomeLoaderErrorText,
   setupOutcomeShowsReload,
@@ -257,6 +256,9 @@ export function ShellSetupWizard({
 
   const stepIndex = step === "choose" ? 0 : step === "preview" ? 1 : 2;
   const stepLabels = [t("shellSetup.stepChoose"), t("shellSetup.stepPreview"), t("shellSetup.stepResult")];
+  // First-run Done copy reflects whether any shell actually synced: a fresh
+  // config with zero aliases has no generated file to reload yet (F2-06).
+  const hasSyncedShells = outcomes.some((outcome) => setupOutcomeHasSyncResults(outcome));
 
   return (
     <Modal
@@ -277,7 +279,9 @@ export function ShellSetupWizard({
               : t("shellSetup.title")}
           </h2>
           <p id="shell-setup-desc" className="modal-description">
-            {firstRun ? t("shellSetup.firstRunIntro") : t("shellSetup.settingsHint")}
+            {firstRun
+              ? (step === "result" ? t("shellSetup.firstRunDoneIntro") : t("shellSetup.firstRunIntro"))
+              : t("shellSetup.settingsHint")}
           </p>
         </div>
         <button
@@ -445,11 +449,14 @@ export function ShellSetupWizard({
         {step === "result" && outcomes.length > 0 && (
           <section className="shell-result" aria-labelledby="shell-result-title">
             <span className="empty-state-icon is-success" aria-hidden="true"><Icon name="circle-check" size={24} /></span>
-            <h3 id="shell-result-title" className="section-title">{t("shellSetup.resultDone")}</h3>
-            <p className="hint">{t("shellSetup.resultDoneBody")}</p>
+            <h3 id="shell-result-title" className="section-title">
+              {firstRun ? t("shellSetup.resultSummaryTitle") : t("shellSetup.resultDone")}
+            </h3>
+            <p className="hint">
+              {hasSyncedShells ? t("shellSetup.resultDoneBody") : t("shellSetup.resultDoneBodyEmpty")}
+            </p>
             {outcomes.map((outcome) => {
               const shellText = shellLabel(outcome.shell, language);
-              const failed = setupOutcomeFailed(outcome);
               const syncFailures = outcome.sync
                 ? outcome.sync.results.filter((result) => result.status === "failed")
                 : [];

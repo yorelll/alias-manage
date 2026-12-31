@@ -3,6 +3,7 @@ import type { LocalizedMessage } from "../lib";
 import {
   localized,
   dedupeUninstallLoaderSummaries,
+  normalizeUninstallConfirm,
   normalizeUninstallPreview,
   resolveBusyTrigger,
   tauriInvoke,
@@ -13,6 +14,7 @@ import {
   uninstallOutcomeText,
   uninstallRetainedDataFiles,
   uninstallRiskSummary,
+  type UninstallIssue,
   type UninstallPreview,
 } from "../lib";
 import { useI18n } from "../language";
@@ -35,6 +37,8 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
   const [purge, setPurge] = useState(false);
   const [stage, setStage] = useState<Stage>("idle");
   const [error, setError] = useState<LocalizedMessage | null>(null);
+  /** Post-apply warnings (for example config_update_failed): the cleanup ran. */
+  const [postErrors, setPostErrors] = useState<UninstallIssue[]>([]);
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<UninstallPreview | null>(null);
   const [purgeAcknowledged, setPurgeAcknowledged] = useState(false);
@@ -78,6 +82,7 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     requestToken.current += 1;
     setStage("idle");
     setError(null);
+    setPostErrors([]);
     setBusy(false);
     setImpact(null);
     setPurgeAcknowledged(false);
@@ -133,8 +138,13 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
     setBusy(true);
     setError(null);
     try {
-      await tauriInvoke("uninstall_confirm", { purge });
+      // Profiles (and purge targets) are already removed when post-apply
+      // warnings such as config_update_failed come back, so this is a
+      // completed-with-errors result: finish the flow, notify the owner and
+      // show localized warnings instead of failing back to the review step.
+      const result = normalizeUninstallConfirm(await tauriInvoke("uninstall_confirm", { purge }));
       if (requestToken.current !== token) return;
+      setPostErrors(result.errors);
       setStage("done");
       onUninstalled?.();
     } catch (reason) {
@@ -322,11 +332,28 @@ export function UninstallPanel({ onUninstalled }: { onUninstalled?: () => void }
             )}
 
             {stage === "done" && (
-              <div className="review-block uninstall-done" role="status">
-                <span className="empty-state-icon is-success" aria-hidden="true"><Icon name="circle-check" size={24} /></span>
-                <h3 ref={doneHeadingRef} tabIndex={-1}>{t("uninstall.doneTitle")}</h3>
-                <p>{uninstallOutcomeText(purge, language)}</p>
-              </div>
+              <>
+                <div className="review-block uninstall-done" role="status">
+                  <span className="empty-state-icon is-success" aria-hidden="true"><Icon name="circle-check" size={24} /></span>
+                  <h3 ref={doneHeadingRef} tabIndex={-1}>{t("uninstall.doneTitle")}</h3>
+                  <p>{uninstallOutcomeText(purge, language)}</p>
+                </div>
+                {postErrors.length > 0 && (
+                  <div className="form-error" role="alert" data-testid="uninstall-partial-errors">
+                    <p>
+                      {t(
+                        postErrors.length === 1 ? "uninstall.partialHeadingOne" : "uninstall.partialHeadingMany",
+                        { count: postErrors.length },
+                      )}
+                    </p>
+                    <ul>
+                      {postErrors.map((issue, index) => (
+                        <li key={`uninstall-post-error-${index}`}>{uninstallIssueText(issue, language)}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </>
             )}
 
             {error && <p ref={errorRef} className="form-error" role="alert" tabIndex={-1}>{error.render(language, t)}</p>}

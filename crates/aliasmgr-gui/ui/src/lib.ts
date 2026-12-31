@@ -527,6 +527,18 @@ export function defaultAliasShells(statuses: ShellStatus[]): string[] {
   return SHELLS.filter((shell) => statuses.some((status) => status.shell === shell && status.enabled && !status.wsl));
 }
 
+/**
+ * Initial draft for a brand-new alias, used both as the form state and as the
+ * unsaved-changes snapshot. Sharing one initializer keeps an untouched dialog
+ * clean so Cancel/Esc/X closes it without a "Discard changes?" prompt (F2-07).
+ */
+export function defaultNewAliasDraft(statuses: ShellStatus[]): AliasDto {
+  return {
+    ...emptyAliasDraft(),
+    shells: defaultAliasShells(normalizeShellStatuses(statuses)),
+  };
+}
+
 /** Build the payload for `create_alias`; the Rust layer replaces the placeholder id. */
 export function createAliasPayload(draft: AliasDto): AliasDto {
   return { ...finalizeAliasDraft(draft), id: NEW_ALIAS_ID };
@@ -1846,11 +1858,20 @@ export function loaderErrorMessage(reason: unknown, language: Language = DEFAULT
 
 /**
  * Uninstall failures may be loader-code failures or other backend errors.
- * Localize the loader codes and leave other messages visible.
+ * Localize the loader codes, and keep a legacy formatted
+ * `config_update_failed` rejection localized too; other messages stay visible.
+ * Post-apply warnings normally arrive as structured issues (see
+ * `normalizeUninstallConfirm`) and are rendered by `uninstallIssueText`.
  */
 export function uninstallErrorMessage(reason: unknown, language: Language = DEFAULT_LANGUAGE): string {
   const text = typeof reason === "string" ? reason : String(reason);
-  return text.startsWith("loader_") ? loaderErrorMessage(text, language) : text;
+  if (text.startsWith("loader_")) return loaderErrorMessage(text, language);
+  const configFailure = "uninstall failed (config_update_failed):";
+  if (text === "config_update_failed" || text.startsWith(configFailure)) {
+    const detail = text.startsWith(configFailure) ? text.slice(configFailure.length).trim() : "";
+    return t(language, "uninstall.issue.configUpdate", { detail });
+  }
+  return text;
 }
 
 /** Copy-paste command that points a new process at another config directory. */
@@ -2882,6 +2903,25 @@ export interface UninstallIssue {
   detail: string;
 }
 
+/** Confirmed-uninstall result: post-apply warnings only, never a total failure. */
+export interface UninstallConfirmResult {
+  errors: UninstallIssue[];
+}
+
+/**
+ * Defensive normalization of `uninstall_confirm`. Pre-apply blockers still
+ * arrive as command errors; this payload carries post-apply warnings such as
+ * `config_update_failed` after profiles were already cleaned (F2-04). Older
+ * backends returned `Vec<String>`, treated as a clean result.
+ */
+export function normalizeUninstallConfirm(value: unknown): UninstallConfirmResult {
+  if (Array.isArray(value)) return { errors: [] };
+  const source = isRecord(value) ? value : {};
+  return {
+    errors: Array.isArray(source.errors) ? source.errors.map(normalizeUninstallIssue) : [],
+  };
+}
+
 export interface UninstallPreview {
   mode: string;
   loaders: UninstallLoaderTarget[];
@@ -3005,6 +3045,8 @@ export function uninstallIssueText(issue: UninstallIssue, language: Language = D
       return t(language, "uninstall.issue.unreadable", { path, detail: issue.detail });
     case "config_invalid":
       return t(language, "uninstall.issue.config", { detail: issue.detail });
+    case "config_update_failed":
+      return t(language, "uninstall.issue.configUpdate", { detail: issue.detail });
     default:
       return t(language, "uninstall.issue.generic", { code: issue.code, detail: issue.detail });
   }

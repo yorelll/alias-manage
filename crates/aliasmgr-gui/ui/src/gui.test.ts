@@ -12,6 +12,7 @@ import {
   claimAliasBusy,
   dedupeUninstallLoaderSummaries,
   defaultAliasShells,
+  defaultNewAliasDraft,
   clearAliasFilters,
   configDirExampleCommand,
   configDirExplanation,
@@ -62,6 +63,7 @@ import {
   normalizeShellStatuses,
   normalizeShellValue,
   normalizeSyncRun,
+  normalizeUninstallConfirm,
   normalizeUninstallPreview,
   orderedSeverities,
   overrideMetadataText,
@@ -5819,17 +5821,47 @@ test("F2-07: new aliases default to shells enabled in shell integration", async 
   assert.deepEqual(defaultAliasShells(statuses), ["zsh", "powershell7"]);
   assert.deepEqual(defaultAliasShells([]), [], "no statuses means no pre-checked shell");
   assert.deepEqual(defaultAliasShells([statuses[0]]), [], "a disabled Bash is never checked by default");
+
+  // Regression (review of F2-07): the dirty snapshot must be built from the
+  // same default-shell draft as the form state. Previously initialSnapshot used
+  // emptyAliasDraft() (shells: ["bash"]) while the form defaulted to enabled
+  // shells, so an untouched new-alias dialog was dirty and Cancel/Esc/X popped
+  // the "Discard changes?" confirmation.
+  const snapshot = (draft: ReturnType<typeof defaultNewAliasDraft>) =>
+    JSON.stringify(finalizeAliasDraft(draft));
+  const fresh = defaultNewAliasDraft(statuses);
+  assert.deepEqual(fresh.shells, ["zsh", "powershell7"]);
+  assert.deepEqual(defaultNewAliasDraft([]).shells, [], "no statuses means an empty default selection");
+  assert.notEqual(
+    snapshot(emptyAliasDraft()),
+    snapshot(fresh),
+    "the old emptyAliasDraft() snapshot differs from the enabled-shell draft",
+  );
   const wizard = await source("AliasWizard");
   for (const fragment of [
-    "defaultAliasShells(normalizeShellStatuses(initialShellStatuses))",
+    "initial ?? defaultNewAliasDraft(initialShellStatuses)",
     "const shellsTouchedRef = useRef(false);",
     "shellsTouchedRef.current = true;",
-    "setDraft((current) => ({ ...current, shells: defaultAliasShells(normalized) }));",
-    "if (!initial && !shellsTouchedRef.current)",
+    "const adoptDefaultShells = (normalized: ShellStatus[]) => {",
+    "const defaults = defaultNewAliasDraft(normalized);",
+    "initialSnapshot.current = draftSnapshot(defaults);",
+    "setDraft((current) => ({ ...current, shells: defaults.shells }));",
+    "if (initial || shellsTouchedRef.current) return;",
+    "adoptDefaultShells(normalized);",
   ]) {
     assert.ok(wizard.includes(fragment), `F2-07: AliasWizard is missing ${fragment}`);
   }
-  assert.ok(wizard.includes("emptyAliasDraft(),\n      shells: defaultAliasShells("));
+  const snapshotStart = wizard.indexOf("const initialSnapshot = useRef<string>");
+  const snapshotInit = wizard.slice(snapshotStart, wizard.indexOf("));", snapshotStart));
+  assert.ok(
+    snapshotInit.includes("defaultNewAliasDraft(initialShellStatuses)"),
+    "initialSnapshot must use the same default-shell initializer as the draft state",
+  );
+  assert.equal(
+    snapshotInit.includes("emptyAliasDraft()"),
+    false,
+    "initialSnapshot must not fall back to emptyAliasDraft(), which marks a fresh dialog dirty",
+  );
 });
 
 test("F2-08: blocked preflight names shells, Enable action and checkbox aria wiring", async () => {
@@ -5927,8 +5959,15 @@ test("F2-09/F2-10/F2-14/F2-17: fuzzy copy, picking status, single language notic
   const shellPanel = await source("ShellSettingsPanel");
   assert.ok(shellPanel.includes('t("shellSetup.overrideOldProfileKept")'));
   assert.ok(shellPanel.includes('data-testid="shell-override-old-profile-note"'));
+  assert.ok(shellPanel.includes("const replacesProfile = Boolean(override.clearProfile)"));
+  assert.ok(shellPanel.includes('typedProfile.length > 0 && typedProfile !== (status.loader_target ?? "")'));
+  assert.ok(shellPanel.includes("{replacesProfile && ("));
   assert.match(t("en", "shellSetup.overrideOldProfileKept"), /uninstall/i);
   assert.match(t("zh", "shellSetup.overrideOldProfileKept"), /卸载/);
+  assert.doesNotMatch(t("en", "shellSetup.overrideOldProfileKept"), /clean it via Doctor/i,
+    "Doctor only diagnoses/suggests; the note must not claim it cleans the block");
+  assert.match(t("en", "shellSetup.overrideOldProfileKept"), /Doctor reports it/);
+  assert.match(t("zh", "shellSetup.overrideOldProfileKept"), /诊断页会在旧位置/);
   assert.match(t("en", "doctor.code.legacy_loader_block.action"), /GUI Settings > Danger zone/);
   assert.match(t("zh", "doctor.code.legacy_loader_block.action"), /危险区域/);
 });
@@ -5942,4 +5981,99 @@ test("F2-15: clicking the current page navigation refreshes shared data", async 
   assert.ok(body.indexOf("refreshSharedData();") < body.indexOf("setPage(id);"));
   assert.ok(body.includes("focusPageHeading.current = id !== page;"),
     "focus still moves to the heading only when the page actually changes");
+});
+
+test("F2-04 review: GUI uninstall reports post-apply config failures as completed with errors", async () => {
+  const result = normalizeUninstallConfirm({
+    errors: [{
+      code: "config_update_failed",
+      shell: null,
+      path: "/cfg/config.toml",
+      detail: "target is read-only: /cfg/config.toml",
+    }],
+  });
+  assert.equal(result.errors.length, 1);
+  assert.deepEqual(normalizeUninstallConfirm(["legacy success string"]), { errors: [] },
+    "legacy Vec<String> replies stay a clean result");
+  assert.deepEqual(normalizeUninstallConfirm(null), { errors: [] });
+
+  const en = uninstallIssueText(result.errors[0], "en");
+  assert.match(en, /config\.toml could not be updated/);
+  assert.match(en, /target is read-only/);
+  assert.doesNotMatch(en, /config_update_failed/, "the raw code is not shown as an English sentence");
+  const zh = uninstallIssueText(result.errors[0], "zh");
+  assert.match(zh, /无法更新 config\.toml/);
+  assert.doesNotMatch(zh, /could not be updated/);
+  assert.equal(t("en", "uninstall.partialHeadingOne", { count: 1 }), "Uninstall completed with 1 error:");
+  assert.equal(t("en", "uninstall.partialHeadingMany", { count: 2 }), "Uninstall completed with 2 errors:");
+  assert.equal(t("zh", "uninstall.partialHeadingOne", { count: 1 }), "卸载完成，但有 1 个错误：");
+  assert.equal(t("zh", "uninstall.partialHeadingMany", { count: 2 }), "卸载完成，但有 2 个错误：");
+
+  // Legacy formatted command errors are localized too, never rendered raw.
+  const legacyError = "uninstall failed (config_update_failed): target is read-only: /cfg/config.toml";
+  assert.match(uninstallErrorMessage(legacyError, "en"), /config\.toml could not be updated/);
+  assert.match(uninstallErrorMessage(legacyError, "zh"), /无法更新 config\.toml/);
+  assert.doesNotMatch(uninstallErrorMessage(legacyError, "zh"), /uninstall failed/);
+
+  const panel = await source("UninstallPanel");
+  for (const fragment of [
+    'normalizeUninstallConfirm(await tauriInvoke("uninstall_confirm", { purge }))',
+    "setPostErrors(result.errors);",
+    "setPostErrors([]);",
+    "setStage(\"done\");",
+    "onUninstalled?.();",
+    'data-testid="uninstall-partial-errors"',
+    'postErrors.length === 1 ? "uninstall.partialHeadingOne" : "uninstall.partialHeadingMany"',
+    "postErrors.map((issue, index) => (",
+    "uninstallIssueText(issue, language)",
+  ]) {
+    assert.ok(panel.includes(fragment), `F2-04: UninstallPanel is missing ${fragment}`);
+  }
+  // The partial result must still call onUninstalled after the confirm command.
+  const confirmStart = panel.indexOf("const confirm = async");
+  const confirmBody = panel.slice(confirmStart, panel.indexOf("const retainedData", confirmStart));
+  assert.ok(
+    confirmBody.indexOf('tauriInvoke("uninstall_confirm", { purge })') < confirmBody.indexOf("onUninstalled?.()"),
+    "onUninstalled runs after a partial (completed-with-errors) confirm too",
+  );
+  assert.equal(confirmBody.includes("return Err"), false);
+
+  const commands = await readFile(new URL("../../src-tauri/src/commands.rs", import.meta.url), "utf8");
+  for (const fragment of [
+    "pub struct UninstallConfirmDto",
+    "pub errors: Vec<UninstallIssueDto>",
+    "pub fn uninstall_confirm(purge: bool) -> Result<UninstallConfirmDto, String>",
+    "Ok(UninstallConfirmDto {",
+    "errors: report.errors.iter().map(uninstall_issue_dto).collect()",
+  ]) {
+    assert.ok(commands.includes(fragment), `F2-04: commands.rs is missing ${fragment}`);
+  }
+  assert.equal(commands.includes("uninstall failed ({}): {}"), false,
+    "post-apply errors are no longer collapsed into an English Err string");
+});
+
+test("F2-06/F2-07 review: Done-step copy and unused UI leftovers", async () => {
+  const wizard = await source("ShellSetupWizard");
+  for (const fragment of [
+    'step === "result" ? t("shellSetup.firstRunDoneIntro") : t("shellSetup.firstRunIntro")',
+    'const hasSyncedShells = outcomes.some((outcome) => setupOutcomeHasSyncResults(outcome));',
+    'firstRun ? t("shellSetup.resultSummaryTitle") : t("shellSetup.resultDone")',
+    'hasSyncedShells ? t("shellSetup.resultDoneBody") : t("shellSetup.resultDoneBodyEmpty")',
+  ]) {
+    assert.ok(wizard.includes(fragment), `F2-06: ShellSetupWizard is missing ${fragment}`);
+  }
+  assert.notEqual(t("en", "shellSetup.firstRunDoneIntro"), t("en", "shellSetup.firstRunIntro"));
+  assert.notEqual(t("zh", "shellSetup.firstRunDoneIntro"), t("zh", "shellSetup.firstRunIntro"));
+  assert.notEqual(t("en", "shellSetup.resultDoneBodyEmpty"), t("en", "shellSetup.resultDoneBody"));
+  assert.match(t("en", "shellSetup.resultDoneBodyEmpty"), /first alias/i);
+  assert.match(t("zh", "shellSetup.resultDoneBodyEmpty"), /第一个别名/);
+  assert.notEqual(t("en", "shellSetup.resultSummaryTitle"), t("en", "shellSetup.firstRunDoneTitle"),
+    "first-run Done body heading must not duplicate the header title");
+
+  // Unused `failed` locals and the dead preflight.noShellEnabled key are gone.
+  assert.equal(wizard.includes("const failed = setupOutcomeFailed(outcome);"), false);
+  const banner = await source("ShellStartupBanner");
+  assert.equal(banner.includes("const failed = setupOutcomeFailed(outcome);"), false);
+  const i18n = await readFile(new URL("./i18n.ts", import.meta.url), "utf8");
+  assert.equal(i18n.includes('"preflight.noShellEnabled"'), false);
 });

@@ -467,6 +467,12 @@ export function ShellSettingsPanel({
           const state = shellOptionState(status);
           const override = overrides[status.shell] ?? {};
           const isEditing = editing === status.shell;
+          // Clearing the override OR typing a different profile path leaves
+          // any existing marker block at the old location until uninstall
+          // (F2-17); both cases show the old-profile note below.
+          const typedProfile = override.profile?.trim() ?? "";
+          const replacesProfile = Boolean(override.clearProfile)
+            || (typedProfile.length > 0 && typedProfile !== (status.loader_target ?? ""));
           // A disabled loader action keeps its reason visible and referenced,
           // not only in a title tooltip.
           const loaderReasonId = `shell-loader-reason-${status.shell}`;
@@ -716,7 +722,7 @@ export function ShellSettingsPanel({
                         {plan?.defaultProfile ? ` ${t("shellSetup.defaultProfile", { path: plan.defaultProfile })}` : ""}
                       </p>
                     )}
-                    {override.clearProfile && (
+                    {replacesProfile && (
                       <p className="hint field-full" data-testid="shell-override-old-profile-note">
                         {t("shellSetup.overrideOldProfileKept")}
                       </p>

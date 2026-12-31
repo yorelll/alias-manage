@@ -21,7 +21,7 @@ import {
   aliasSaveErrorMessage,
   aliasSaveFocusTarget,
   cwdPlaceholder,
-  defaultAliasShells,
+  defaultNewAliasDraft,
   detectPathPlatform,
   emptyAliasDraft,
   environmentToRows,
@@ -95,14 +95,10 @@ export function AliasWizard({
 }: AliasWizardProps) {
   const { language, t } = useI18n();
   const [platform] = useState(() => detectPathPlatform());
-  const [draft, setDraft] = useState<AliasDto>(() => {
-    if (initial) return initial;
+  const [draft, setDraft] = useState<AliasDto>(() => (
     // New alias: start with only shells enabled in shell integration (F2-07).
-    return {
-      ...emptyAliasDraft(),
-      shells: defaultAliasShells(normalizeShellStatuses(initialShellStatuses)),
-    };
-  });
+    initial ?? defaultNewAliasDraft(initialShellStatuses)
+  ));
   /** Set once the user toggles any shell checkbox; stops default re-adoption. */
   const shellsTouchedRef = useRef(false);
   const [envRows, setEnvRows] = useState<EnvRow[]>(() => environmentToRows((initial ?? emptyAliasDraft()).environment));
@@ -129,8 +125,10 @@ export function AliasWizard({
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const discardReturnFocus = useRef(false);
+  // The initial snapshot uses the same default-shell initializer as the draft
+  // state; using emptyAliasDraft() here marked an untouched new dialog dirty.
   const initialSnapshot = useRef<string>(draftSnapshot(
-    initial ?? emptyAliasDraft(),
+    initial ?? defaultNewAliasDraft(initialShellStatuses),
   ));
   const previewToken = useRef(0);
   const savingRef = useRef(false);
@@ -184,6 +182,16 @@ export function AliasWizard({
   // to the button when the preview settles unless focus moved elsewhere.
   useBusyFocus(previewing, previewFocusRef);
 
+  // Adopt the enabled-shell defaults for a new alias whose statuses arrive
+  // after mount. The untouched snapshot moves with them so Cancel/Esc/X on a
+  // form the user has not edited closes cleanly (F2-07 regression).
+  const adoptDefaultShells = (normalized: ShellStatus[]) => {
+    if (initial || shellsTouchedRef.current) return;
+    const defaults = defaultNewAliasDraft(normalized);
+    initialSnapshot.current = draftSnapshot(defaults);
+    setDraft((current) => ({ ...current, shells: defaults.shells }));
+  };
+
   // Shell availability labels (enabled / disabled / not installed) come from
   // the same core-backed status command the setup panels use. Prefer App's
   // shared rows; only fetch when they are unavailable.
@@ -191,9 +199,7 @@ export function AliasWizard({
     if (initialShellStatuses.length > 0) {
       const normalized = normalizeShellStatuses(initialShellStatuses);
       setShellStatuses(normalized);
-      if (!initial && !shellsTouchedRef.current) {
-        setDraft((current) => ({ ...current, shells: defaultAliasShells(normalized) }));
-      }
+      adoptDefaultShells(normalized);
       return;
     }
     let cancelled = false;
@@ -202,9 +208,7 @@ export function AliasWizard({
         if (cancelled) return;
         const normalized = normalizeShellStatuses(value);
         setShellStatuses(normalized);
-        if (!initial && !shellsTouchedRef.current) {
-          setDraft((current) => ({ ...current, shells: defaultAliasShells(normalized) }));
-        }
+        adoptDefaultShells(normalized);
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
