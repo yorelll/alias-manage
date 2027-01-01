@@ -35,6 +35,6 @@ pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod tests {
     #[test]
     fn workspace_builds() {
-        assert_eq!(super::version(), "0.1.0");
+        assert_eq!(super::version(), "0.0.1");
     }
 }

@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "aliasmgr-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "chrono",
  "fs4",
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "aliasmgr-gui"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aliasmgr-core",
  "rfd",
